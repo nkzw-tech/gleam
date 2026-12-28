@@ -1,0 +1,79 @@
+.studio .questionPanel {
+  padding: 14px 16px;
+  margin-bottom: 10px;
+  background: var(--sheet);
+  border-radius: calc(var(--frame) - 4px);
+  box-shadow:
+    0 0 0 1px var(--bd),
+    0 4px 18px #00000009;
+  overflow-wrap: anywhere;
+}
+.questionBody,
+.approvalDetail {
+  max-height: min(34cqh, 280px);
+  overflow: auto;
+  scrollbar-width: thin;
+  margin-bottom: 12px;
+}
+.approvalDetail {
+  white-space: pre-wrap;
+}
+.questionTitle,
+.answerBar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.questionTitle {
+  justify-content: space-between;
+  align-items: baseline;
+  font-size: 14px;
+}
+.questionStep,
+.questionSource {
+  flex: none;
+  color: var(--mut);
+  font-size: 12px;
+}
+.questionBody .nkzw-choices {
+  margin-top: 8px;
+}
+.questionBody .nkzw-choices > legend {
+  position: absolute;
+  clip-path: inset(50%);
+  height: 1px;
+  width: 1px;
+  overflow: hidden;
+}
+.studio .questionBody .nkzw-stack {
+  gap: 2px;
+}
+.studio .questionBody .nkzw-radio {
+  padding: 6px 8px;
+  border-radius: var(--curve);
+  border: 0;
+  background: transparent;
+}
+.questionBody .nkzw-radio:hover {
+  background: var(--hover);
+}
+.questionBody .nkzw-radio:has(:checked) {
+  background: var(--nkzw-selected);
+}
+.answerBar input {
+  flex: 1;
+  min-width: 0;
+}
+.answerBar button {
+  flex: none;
+}
+.questionPanel [role='alert'] {
+  color: var(--nkzw-danger);
+  margin-top: 8px;
+}
+.studio .dock:has(.questionPanel) .queueItems {
+  max-height: 10cqh;
+}
+.studio .dock:has(.questionPanel) .nkzw-markdown-content {
+  max-height: 14cqh;
+}

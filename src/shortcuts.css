@@ -1,0 +1,127 @@
+.shortcutList .shortcut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.shortcutList [role='alert'] {
+  font-size: 12px;
+  color: var(--nkzw-danger);
+}
+.shortcutList .shortcut-binding {
+  border: 0;
+  background: none;
+  cursor: pointer;
+  color: var(--mut);
+}
+.shortcut-row {
+  min-height: 38px;
+  flex: none;
+}
+.shortcut-display,
+.shortcut-field,
+.shortcut-actions,
+.shortcut-preview,
+.shortcut-binding > span,
+.key-combo {
+  display: flex;
+  align-items: center;
+}
+.shortcut-display,
+.shortcut-binding > span {
+  gap: 8px;
+  justify-content: flex-end;
+  min-width: 0;
+}
+.shortcut-binding {
+  min-width: 0;
+  min-height: 32px;
+  border-radius: 12px;
+  padding: 5px 2px;
+}
+.shortcut-binding > span {
+  flex-wrap: wrap;
+}
+.key-combo {
+  gap: 3px;
+}
+.key-combo .shortcut-muted {
+  margin-right: 5px;
+}
+.key-combo kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 25px;
+  height: 24px;
+  padding-inline: 5px;
+  background: var(--back);
+  border: 1px solid var(--bd);
+  border-radius: calc(10px * var(--nkzw-radius-scale));
+  corner-shape: var(--nkzw-shape);
+  box-shadow: 0 1px var(--bd);
+  color: var(--nkzw-muted);
+  font: 500 13px/1 var(--nkzw-font);
+}
+.shortcut-binding:hover kbd {
+  background: var(--hover);
+  color: var(--nkzw-text);
+}
+@media (hover: hover) {
+  .shortcut-row:not(:hover, :focus-within) .shortcut-type {
+    opacity: 0;
+  }
+}
+.shortcut-field {
+  gap: 4px;
+  width: 54%;
+  min-width: 0;
+  height: 33px;
+  padding: 0 4px 0 10px;
+  border: 1px solid var(--nkzw-accent);
+  border-radius: var(--nkzw-radius);
+  corner-shape: var(--nkzw-shape);
+  background: var(--sheet);
+}
+.shortcut-field input,
+.shortcut-preview {
+  color: var(--nkzw-text);
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  outline: none;
+  font: 400 12.5px var(--nkzw-font);
+}
+.shortcut-preview {
+  overflow: auto;
+  scrollbar-width: none;
+  color: var(--nkzw-muted);
+}
+.shortcut-preview kbd {
+  min-width: 21px;
+  height: 21px;
+  font-size: 12px;
+}
+.shortcut-actions {
+  flex: none;
+  gap: 2px;
+}
+.shortcut-row .nkzw-button {
+  width: 25px;
+  min-height: 25px;
+  height: 25px;
+  padding: 0;
+  border-radius: 10px;
+  color: var(--nkzw-muted);
+}
+.shortcut-row .shortcut-apply {
+  color: var(--nkzw-success, #218454);
+  background: color-mix(in srgb, var(--nkzw-success, #218454) 10%, transparent);
+}
+.shortcut-row .shortcut-apply:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--nkzw-success, #218454) 17%, transparent);
+}

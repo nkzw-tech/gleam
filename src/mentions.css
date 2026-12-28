@@ -1,0 +1,56 @@
+.studio .mentionOptions.folderOptions {
+  width: min(296px, 100%);
+  max-height: min(252px, 36vh);
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.studio .mentionOptions.folderOptions button {
+  gap: 10px;
+  padding: 6px 9px;
+  height: 48px;
+  text-align: left;
+}
+.studio .mentionOptions button i {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 10px;
+  background: var(--nkzw-selected);
+  color: var(--accent);
+  flex: none;
+}
+.studio .mentionOptions button > svg {
+  margin-left: auto;
+  flex: none;
+}
+.studio .mentionOptions :is(strong, small) {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 18px;
+}
+.studio .mentionOptions strong {
+  font-size: 13px;
+  font-weight: 550;
+}
+.studio .mentionOptions small {
+  font-size: 12px;
+  color: var(--mut);
+}
+.studio .promptToken [data-tag] {
+  min-height: 24px;
+  max-width: 100%;
+  white-space: nowrap;
+  height: 24px;
+  padding: 2px 1px 2px 6px;
+  vertical-align: baseline;
+  font-size: 13px;
+  line-height: 20px;
+  gap: 2px;
+}
+
+.studio .promptToken [data-tag] > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

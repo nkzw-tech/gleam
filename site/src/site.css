@@ -1,0 +1,502 @@
+.gs {
+  --paper: light-dark(#fff, #202128);
+  --wash: light-dark(#f2f4fa, #2c2d38);
+  --ink: light-dark(#141727, #f8f8ff);
+  --sub: light-dark(#515671, #c0c3de);
+  color: var(--ink);
+  background: light-dark(#fafaff, #15151b);
+  position: relative;
+  isolation: isolate;
+  container-type: inline-size;
+  min-height: 100vh;
+  font: 16px/1.5 var(--nkzw-font);
+  overflow: clip;
+}
+.gs :is(h1, h2, h3, p) {
+  margin: 0;
+  letter-spacing: -0.035em;
+}
+.gs p {
+  letter-spacing: -0.015em;
+}
+.gs a {
+  text-decoration: none;
+  color: inherit;
+}
+.gs button {
+  cursor: pointer;
+}
+.gs > header {
+  background: transparent;
+  max-width: 1240px;
+  margin: auto;
+  padding-inline: 4%;
+  border: 0;
+}
+.gs > header a,
+.gsTools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.gs main {
+  width: min(1112px, 92%);
+  margin: auto;
+  padding-bottom: 64px;
+}
+.gsSky,
+.gsSky:after {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 900px;
+  z-index: -1;
+  pointer-events: none;
+  overflow: hidden;
+}
+.gsSky {
+  background: linear-gradient(182deg, light-dark(#dcdeff, #222644), transparent 92%);
+}
+.gsSky:after {
+  content: '';
+  background:
+    radial-gradient(ellipse at 66% 20%, light-dark(#fff, #474273), transparent 39%),
+    radial-gradient(ellipse at 4% 44%, #62b5ff6b, transparent 42%),
+    radial-gradient(ellipse at 95% 48%, #a087ff88, transparent 52%);
+  filter: blur(18px);
+  animation: gleamSky 10s ease-in-out infinite alternate;
+}
+@keyframes gleamSky {
+  to {
+    transform: scale(1.32) translate(-6%, 4%);
+  }
+}
+.gs video {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16/9;
+  border-radius: var(--nkzw-panel-radius);
+  background: var(--wash);
+}
+.gsSheet img {
+  border-radius: 28%;
+}
+
+.gsBars button,
+.gsRequest,
+.gsTalk {
+  background: none;
+  border: 0;
+  color: inherit;
+  font: inherit;
+}
+.gsArtifact {
+  height: 480px;
+  overflow: auto;
+  border-radius: 24px;
+  scrollbar-width: thin;
+}
+.gsArtifact .mock-host {
+  height: 100%;
+  min-height: 0;
+}
+.gsForecast {
+  display: grid;
+  height: 100%;
+  grid-template-rows: minmax(88px, 1fr) auto;
+}
+.gsForecast .gsSummit {
+  height: 100%;
+  border-radius: 0;
+}
+.gsForecast .gsGraph {
+  margin: 0;
+}
+.gsReport {
+  display: grid;
+  align-content: center;
+  gap: 12px;
+  padding: 16px;
+  background: var(--wash);
+  border-radius: 24px;
+  min-height: 100%;
+}
+.gsReport > .nkzw-segments {
+  justify-self: start;
+}
+.gsReport .nkzw-chart {
+  gap: 6px;
+  padding: 12px;
+}
+.gsWind {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 16px 20px;
+  color: white;
+  background:
+    linear-gradient(100deg, #11275bf2, #31417433),
+    url('/summit.jpg') center/cover;
+}
+.gsWind strong {
+  font-size: 34px;
+  line-height: 1.2;
+  letter-spacing: -0.05em;
+}
+.gsChanges {
+  display: grid;
+  gap: 16px;
+  width: 100%;
+  grid-template-columns: minmax(0, 1fr);
+}
+.gsChanges p {
+  margin: 0;
+}
+.gsChanges .gleamChanges {
+  box-shadow: 0 0 0 1px var(--nkzw-border);
+}
+.gsReview {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--paper);
+}
+.gsReview .reviewHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: var(--bar-size);
+  padding-inline: 14px;
+  border-bottom: 1px solid var(--bd);
+}
+.gsReview .backChat {
+  appearance: none;
+  background: transparent;
+  border: 0;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  min-height: 30px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  font-size: 14px;
+  border-radius: 12px;
+}
+.gsReview .backChat:hover {
+  background: var(--wash);
+}
+.gsReviewFrame {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  border: 0;
+}
+.gsReport .gsVerdict strong {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 23px;
+}
+.gsBubble {
+  overflow-wrap: anywhere;
+  max-height: 95px;
+  overflow: auto;
+}
+.gsSummit {
+  background:
+    linear-gradient(transparent 30%, #131b4edb),
+    url('/summit.jpg') center/cover;
+  display: flex;
+  flex-direction: column;
+  justify-content: end;
+  align-items: start;
+  padding: 16px;
+  color: white;
+  border-radius: 20px;
+  height: 130px;
+}
+.gsSummit strong {
+  font-size: 28px;
+  letter-spacing: -0.05em;
+  line-height: 1.15;
+}
+.gsGraph {
+  background: var(--paper);
+  border-radius: 20px;
+  text-align: left;
+  padding: 10px 14px;
+  margin: 8px 0;
+}
+.gsGraph strong {
+  font-size: 18px;
+  letter-spacing: -0.04em;
+}
+.gsBars {
+  display: flex;
+  height: 86px;
+  gap: 6px;
+  align-items: stretch;
+}
+.gsBars button {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: end;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  padding: 0;
+}
+.gsBars span {
+  display: block;
+  width: 100%;
+  border-radius: 9px;
+  background: linear-gradient(#8bc3ff, #535ae3);
+  opacity: 0.43;
+  transition:
+    height 0.18s,
+    opacity 0.14s;
+}
+.gsBars button:is(:hover, [aria-pressed='true']) span {
+  opacity: 1;
+}
+.gsPhone {
+  position: relative;
+  justify-self: center;
+  margin: auto;
+  border: 7px solid #171723;
+  box-shadow:
+    0 0 0 2px #858399,
+    0 30px 66px #33307d40;
+  background: #eff1fa;
+  color: #141727;
+  width: min(100%, 280px);
+  height: 535px;
+  border-radius: 47px;
+  corner-shape: round;
+  overflow: hidden;
+  font-size: 14px;
+  --paper: white;
+}
+.gsPhone .gsSummit {
+  height: 180px;
+  border-radius: 0;
+}
+.gsPhone .gsGraph,
+.gsWeather,
+.gsPhone p {
+  margin: 10px;
+  padding: 12px;
+  border-radius: 19px;
+  background: white;
+  color: #202134;
+  font-size: 14px;
+}
+.gsWeather {
+  background: linear-gradient(125deg, #355c95, #467bbb 64%, #668fce);
+  color: white;
+  padding: 0;
+  overflow: hidden;
+}
+.gsWeather strong {
+  display: flex;
+  justify-content: space-between;
+  padding-block: 10px 7px;
+  margin-inline: 12px;
+  font-size: 12px;
+  border-bottom: 1px solid #ffffff42;
+}
+.gsWeather strong span {
+  font-weight: 500;
+  color: #e1efff;
+}
+.gsHours {
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    black 10px,
+    black calc(100% - 10px),
+    transparent
+  );
+  display: flex;
+  overflow-x: auto;
+  padding: 8px 4px 10px;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  cursor: grab;
+  user-select: none;
+  outline-offset: -3px;
+}
+.gsHours:active {
+  cursor: grabbing;
+}
+.gsHours span {
+  display: grid;
+  flex: 0 0 44px;
+  justify-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 1.2;
+}
+.gsHours b {
+  font-size: 15px;
+  font-weight: 620;
+}
+.gsPhone p b {
+  float: right;
+}
+.gsRequest {
+  position: absolute;
+  bottom: 14px;
+  left: 50%;
+  translate: -50% 0;
+  white-space: nowrap;
+  color: #4545bc;
+  font-weight: 630;
+}
+.gsIsland {
+  position: absolute;
+  width: 74px;
+  height: 19px;
+  background: #060713;
+  top: 9px;
+  left: 50%;
+  translate: -50%;
+  border-radius: 20px;
+  corner-shape: round;
+}
+.gsTalk {
+  background: #ffffffcf;
+  position: absolute;
+  top: 38px;
+  right: 12px;
+  border-radius: 18px;
+  display: grid;
+  padding: 8px;
+}
+.gsSheet {
+  position: absolute;
+  inset: 32px 6px auto;
+  padding: 12px;
+  text-align: center;
+  border-radius: 32px;
+  background: #fcfcff;
+  box-shadow: 0 16px 42px #13184547;
+}
+.gsSheet h3 {
+  margin: 12px 0 20px;
+}
+.gsSheet .nkzw-button {
+  font-size: 13px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .gsSky:after {
+    animation: none;
+  }
+  .gsBars span {
+    transition: none;
+  }
+}
+@font-face {
+  font-family: Inter;
+  src: url('@fontsource-variable/inter/files/inter-latin-wght-normal.woff2') format('woff2');
+  font-weight: 100 900;
+  font-display: swap;
+}
+body {
+  margin: 0;
+}
+.gs,
+.gs * {
+  box-sizing: border-box;
+}
+.gs {
+  --nkzw-font: Inter, system-ui, sans-serif;
+}
+.gs > header {
+  width: 100%;
+}
+.gs h1 {
+  letter-spacing: -0.065em;
+}
+.gs .gsPhone p {
+  margin: 10px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .gsSheet {
+    animation: gsReveal 200ms ease-out;
+  }
+  .gsWeather {
+    animation: gsReveal 240ms ease-out;
+  }
+  @keyframes gsReveal {
+    from {
+      opacity: 0;
+      transform: translateY(-10px);
+    }
+  }
+}
+.forecastCompare {
+  container-type: inline-size;
+  display: grid;
+  gap: 12px;
+  align-content: center;
+  min-height: 100%;
+  padding: 16px;
+  color: white;
+  background:
+    radial-gradient(ellipse at 92% 0%, #315d82, transparent 70%),
+    linear-gradient(125deg, #191943, #162443);
+}
+.forecastCompare > strong {
+  font-size: 16px;
+}
+.forecastTrends,
+.forecastWeek {
+  display: flex;
+  gap: 8px;
+}
+.forecastTrends > div {
+  flex: 1;
+  min-width: 0;
+  padding: clamp(8px, 3cqw, 16px);
+  background: #ffffff12;
+  border-radius: 20px;
+  color: #a2ecff;
+  font-size: 13px;
+}
+.forecastTrends > div + div {
+  color: #d5bdff;
+}
+.forecastTrends b {
+  font-size: clamp(22px, 7cqw, 36px);
+  letter-spacing: -0.05em;
+  color: white;
+}
+.forecastTrends svg {
+  display: block;
+  width: 100%;
+  max-height: 64px;
+  margin-top: 8px;
+}
+.forecastWeek {
+  gap: 2px;
+}
+.forecastWeek button {
+  flex: 1;
+  border: 0;
+  padding: 6px 0;
+  border-radius: 12px;
+  background: none;
+  color: inherit;
+  font: 550 12px var(--nkzw-font);
+}
+.forecastWeek button:hover {
+  background: #ffffff18;
+}
+.forecastWeek button[aria-pressed='true'] {
+  background: white;
+  color: #182344;
+}

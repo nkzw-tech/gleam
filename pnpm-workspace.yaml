@@ -1,0 +1,15 @@
+packages:
+  - mobile
+  - site
+allowBuilds:
+  electron: true
+  workerd: true
+  esbuild: true
+overrides:
+  vite: npm:@voidzero-dev/vite-plus-core@8.4.5000
+  vitest: 5.1.2
+minimumReleaseAgeExclude:
+  - '@nkzw/*'
+  - react-fate
+  - '@cloudflare/workers-types@5.20261227.1'
+  - electron@45.8.3

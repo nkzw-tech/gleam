@@ -1,0 +1,396 @@
+import assert from 'node:assert/strict';
+import { createCipheriv, randomBytes } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { Registry } from '../registry.mjs';
+import { deliver } from '../relay.mjs';
+import { Routes } from '../routes.mjs';
+
+function fixture(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'gleam-relay-'));
+  const previous = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = dir;
+  t.after(() => {
+    if (previous === undefined) {
+      delete process.env.CODEX_HOME;
+    } else {
+      process.env.CODEX_HOME = previous;
+    }
+  });
+  const db = new Registry(dir);
+  const routes = new Routes(dir);
+  t.after(() => {
+    db.close();
+    routes.close();
+    rmSync(dir, { force: true, recursive: true });
+  });
+  const thread = '12345678-abcd-4567-abcd-123456789abc';
+  const item = db.publish({
+    files: { 'index.html': 'eA==' },
+    icon: 'square',
+    id: 'review',
+    kind: 'report',
+    pinned: false,
+    subtitle: '',
+    thread,
+    title: 'Review',
+  });
+  return { db, item, routes, thread };
+}
+
+function reviewTarget({ id, revision }, thread, submission, key) {
+  const nonce = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', key, nonce);
+  cipher.setAAD(Buffer.from('gleam-route-v1'));
+  return Buffer.concat([
+    nonce,
+    cipher.update(JSON.stringify({ id, revision, submission, thread })),
+    cipher.final(),
+    cipher.getAuthTag(),
+  ]).toString('base64');
+}
+void test('only an explicit submission for the published revision can resume a thread', async (t) => {
+  const { db, item, routes, thread } = fixture(t);
+  const input = { note: 'private note' };
+  db.save(item, input, false);
+  assert.deepEqual(db.pending(), []);
+  const key = randomBytes(32);
+  const { receipt } = db.save(item, input, true, 'send', reviewTarget(item, thread, 'send', key));
+  const [event] = db.pending();
+  await deliver(routes, event, assert.fail);
+  routes.register(item, thread);
+  await deliver(routes, { ...event, target: undefined }, assert.fail, key);
+  await deliver(routes, { ...event, thread: '12345678-abcd-4567-abcd-123456789fff' }, assert.fail);
+  await deliver(routes, { ...event, revision: 'a'.repeat(64) }, assert.fail);
+  assert.equal(db.delivery(item, receipt).state, 'received');
+  const calls = [];
+  let clientId;
+  async function rpc(method, params) {
+    if (method !== 'thread/list') {
+      assert.equal(params.threadId, thread);
+    }
+    calls.push(method);
+    if (method === 'thread/list') {
+      return { data: [{ id: thread }] };
+    }
+    if (method === 'thread/read') {
+      return { thread: { id: thread, status: { type: 'notLoaded' } } };
+    }
+    if (method === 'thread/queue/list') {
+      return { data: [] };
+    }
+    if (method === 'thread/turns/list') {
+      return { data: clientId ? [{ items: [{ clientId, type: 'userMessage' }] }] : [] };
+    }
+    if (method === 'thread/queue/add') {
+      assert(!params.input[0].text.includes(input.note));
+      assert(params.input[0].text.includes(receipt));
+      clientId = params.clientUserMessageId;
+    }
+  }
+  db.acknowledge(receipt, await deliver(routes, event, rpc, key));
+  assert.equal(db.delivery(item, receipt).state, 'queued');
+  db.acknowledge(receipt, await deliver(routes, db.pending()[0], rpc, key));
+  db.acknowledge(receipt, 'queued');
+  assert.equal(db.delivery(item, receipt).state, 'started');
+  assert.deepEqual(db.pending(), []);
+  assert.equal(await deliver(routes, event, assert.fail, key), 'started');
+  assert.deepEqual(routes.recentStarts(), [receipt]);
+  assert.equal(calls.filter((x) => x === 'thread/queue/add').length, 1);
+  assert.equal(calls.filter((x) => x === 'thread/resume').length, 1);
+});
+
+void test('recover a lost queue response without starting a second turn', async (t) => {
+  const { db, item, routes, thread } = fixture(t);
+  routes.register(item, thread);
+  const key = randomBytes(32);
+  db.save(item, { note: 'foo' }, true, 'one', reviewTarget(item, thread, 'one', key));
+  const [event] = db.pending();
+  let adds = 0,
+    queued;
+  const rpc = async (method, params) => {
+    if (method === 'thread/list') {
+      return { data: [{ id: thread }] };
+    }
+    if (method === 'thread/read') {
+      return { thread: { id: thread, status: { type: 'active' } } };
+    }
+    if (method === 'thread/queue/list') {
+      return { data: queued ? [queued] : [] };
+    }
+    if (method === 'thread/turns/list') {
+      return { data: [] };
+    }
+    if (method === 'thread/queue/add') {
+      adds++;
+      queued = params;
+      throw Error('Lost acknowledgement');
+    }
+    assert.fail(method);
+  };
+  await assert.rejects(deliver(routes, event, rpc, key), /Lost acknowledgement/);
+  assert.equal(await deliver(routes, event, rpc, key), 'queued');
+  assert.equal(adds, 1);
+});
+
+void test('only a paired device can submit a direct turn to a current thread', async (t) => {
+  const { db, routes, thread } = fixture(t);
+  const { createCipheriv, randomBytes } = await import('node:crypto');
+  const key = randomBytes(32),
+    nonce = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', key, nonce);
+  cipher.setAAD(Buffer.from('gleam-message-v1'));
+  const text = 'Test only';
+  const sealed = Buffer.concat([
+    nonce,
+    cipher.update(JSON.stringify({ text, thread })),
+    cipher.final(),
+    cipher.getAuthTag(),
+  ]).toString('base64');
+  const { receipt } = db.message({ sealed });
+  assert.equal(db.message({ sealed }).receipt, receipt);
+  const other = db.addAgent('other', 'second', 'studio');
+  other.message({ sealed });
+  const [scoped] = other.pending();
+  const { readCommand } = await import('../messages.mjs');
+  assert.throws(() => readCommand(scoped, key));
+  assert.equal(readCommand(scoped, key, 'other').text, text);
+  const [event] = db.pending();
+  assert.equal(db.pending().length, 1);
+  await assert.rejects(deliver(routes, event, assert.fail, randomBytes(32)));
+  await assert.rejects(deliver(routes, { ...event, receipt: 'a'.repeat(64) }, assert.fail, key));
+  assert.equal(await deliver(routes, event, async () => ({ data: [] }), key), undefined);
+  let added = false;
+  const state = await deliver(
+    routes,
+    event,
+    async (method, params) => {
+      if (method === 'thread/list') {
+        return { data: [{ id: thread }] };
+      }
+      assert.equal(params.threadId, thread);
+      if (method === 'thread/read') {
+        return { thread: { id: thread, status: { type: 'idle' } } };
+      }
+      if (method === 'thread/queue/add') {
+        added = true;
+        assert.ok(params.input[0].text.startsWith('[Gleam iPhone'));
+        assert.ok(params.input[0].text.endsWith('\n\n' + text));
+        return {};
+      }
+      return { data: [] };
+    },
+    key,
+  );
+  assert(added);
+  db.acknowledge(receipt, state);
+  assert.equal(db.messageState(receipt).state, 'queued');
+  db.acknowledge(receipt, 'started');
+  assert.deepEqual(db.pending(), []);
+});
+
+void test('review overrides stay on one receipt, never on the published revision', async (t) => {
+  const { db, item, routes, thread } = fixture(t);
+  routes.register(item, thread);
+  const { createCipheriv, randomBytes } = await import('node:crypto');
+  const key = randomBytes(32);
+  const alternate = '22222222-2222-4222-8222-222222222222';
+  const project = '33333333-3333-4333-8333-333333333333';
+  let created = 0,
+    starts = 0,
+    queued = 0;
+  async function rpc(method, params) {
+    if (method === 'project/list') {
+      return { data: [{ id: project, roots: [{ path: '/isolated' }] }] };
+    }
+    if (method === 'thread/start') {
+      created++;
+      assert.equal(params.cwd, '/isolated');
+      assert.equal(params.projectId, project);
+      return { thread: { id: alternate, name: 'Test' } };
+    }
+    if (method === 'thread/list') {
+      return { data: [{ id: alternate }] };
+    }
+    assert.equal(params.threadId, alternate);
+    if (method === 'turn/start') {
+      starts++;
+      return {};
+    }
+    if (method === 'thread/read') {
+      return { thread: { id: alternate, status: { type: 'idle' } } };
+    }
+    if (method === 'thread/queue/add') {
+      queued++;
+      assert.match(params.input[0].text, /--receipt/);
+      return {};
+    }
+    return { data: [] };
+  }
+  for (const destination of [alternate, 'new:' + project]) {
+    const nonce = randomBytes(12);
+    const cipher = createCipheriv('aes-256-gcm', key, nonce);
+    cipher.setAAD(Buffer.from('gleam-route-v1'));
+    const submission = crypto.randomUUID();
+    const target = Buffer.concat([
+      nonce,
+      cipher.update(
+        JSON.stringify({ id: item.id, revision: item.revision, submission, thread: destination }),
+      ),
+      cipher.final(),
+      cipher.getAuthTag(),
+    ]).toString('base64');
+    const body = { note: 'Review this' };
+    const { receipt } = db.save(item, body, true, submission, target);
+    assert.throws(() => db.save(item, body, true, submission), /different feedback/);
+    assert.equal(db.save(item, body, true, submission, target).receipt, receipt);
+    const event = db.pending().find((e) => e.receipt === receipt);
+    await assert.rejects(deliver(routes, { ...event, receipt: 'f'.repeat(64) }, rpc, key));
+    const state = await deliver(routes, event, rpc, key);
+    assert.equal(state, destination === alternate ? 'queued' : 'started');
+    db.acknowledge(receipt, state);
+    await deliver(routes, event, rpc, key);
+    assert.equal(routes.origins()[item.id + ':' + item.revision], thread);
+  }
+  assert.deepEqual([created, starts, queued], [1, 1, 1]);
+});
+
+void test('app agents use the local workspace and one chat per app across revisions', async (t) => {
+  const { db, routes, thread } = fixture(t);
+  const { createCipheriv, randomBytes } = await import('node:crypto');
+  const { conversationDirectory } = await import('../messages.mjs');
+  const { fileURLToPath } = await import('node:url');
+  const key = randomBytes(32);
+  function event(destination, revision) {
+    const nonce = randomBytes(12);
+    const cipher = createCipheriv('aes-256-gcm', key, nonce);
+    cipher.setAAD(Buffer.from('gleam-message-v1'));
+    const sealed = Buffer.concat([
+      nonce,
+      cipher.update(
+        JSON.stringify({ appRevision: revision, text: 'Add a chart', thread: destination }),
+      ),
+      cipher.final(),
+      cipher.getAuthTag(),
+    ]).toString('base64');
+    const { receipt } = db.message({ sealed });
+    return { receipt, sealed };
+  }
+  const root = (process.env.GLEAM_APPS_HOME = fileURLToPath(
+    new URL('../..', import.meta.url),
+  ).replace(/\/$/, ''));
+  const sent = [];
+  const start = [];
+  let archived = false;
+  async function rpc(method, params) {
+    if (method === 'project/list') {
+      return { data: [] };
+    }
+    if (method === 'thread/start') {
+      start.push(params);
+      return { thread: { id: thread, name: 'Forecast' } };
+    }
+    if (method === 'thread/list') {
+      return { data: archived ? [] : [{ id: thread }] };
+    }
+    assert.equal(params.threadId, thread);
+    if (method === 'thread/read') {
+      return { thread: { id: thread, status: { type: 'idle' } } };
+    }
+    if (method === 'turn/start' || method === 'thread/queue/add') {
+      sent.push(params.input[0].text);
+      return {};
+    }
+    return { data: [] };
+  }
+  const first = event('new:app:forecast', 'a'.repeat(64));
+  assert.equal(await deliver(routes, first, rpc, key), 'started');
+  assert.equal(await deliver(routes, first, assert.fail, key), 'started');
+  const second = event('new:app:forecast', 'b'.repeat(64));
+  assert.equal(await deliver(routes, second, rpc, key), 'queued');
+  assert.equal(routes.created(second.receipt), thread);
+  assert.equal(await deliver(routes, event(thread, 'c'.repeat(64)), rpc, key), 'queued');
+  assert.deepEqual(
+    start.map((s) => s.runtimeWorkspaceRoots),
+    [[root]],
+  );
+  assert.equal(start[0].cwd, root);
+  assert.equal(sent.length, 3);
+  for (const [i, r] of ['a', 'b', 'c'].entries()) {
+    assert.ok(sent[i].startsWith(`[Gleam app forecast at revision ${r.repeat(64)}]\n`));
+    assert.ok(sent[i].includes('gleam data forecast --version'));
+    assert.ok(sent[i].endsWith('\n\nAdd a chart'));
+  }
+  const directory = await conversationDirectory(rpc, routes);
+  assert.deepEqual(directory.apps, { forecast: thread });
+  assert.deepEqual(directory.started, [first.receipt]);
+  archived = true;
+  assert.deepEqual((await conversationDirectory(rpc, routes)).apps, {});
+  await assert.rejects(
+    deliver(routes, event('new:app:../other', 'a'.repeat(64)), assert.fail, key),
+    /Invalid destination/,
+  );
+  await assert.rejects(
+    deliver(routes, event('new:app:forecast', 'oops'), assert.fail, key),
+    /Invalid app revision/,
+  );
+});
+
+void test('desktop appearance only enriches existing projects and never sends their paths', async (t) => {
+  const { routes, thread } = fixture(t);
+  const { conversationDirectory } = await import('../messages.mjs');
+  const meta = { artwork: 'abc', id: thread, name: 'Trips', template: true, tint: 'blue' };
+  const result = await conversationDirectory(
+    async (method) => ({
+      data:
+        method === 'project/list'
+          ? [{ id: thread, name: 'Original', roots: [{ path: '/private/path' }] }]
+          : [],
+    }),
+    routes,
+    [
+      { ...meta, id: 'orphan' },
+      { ...meta, folders: ['/private/path'] },
+    ],
+  );
+  assert.deepEqual(result.projects, [meta]);
+  assert.ok(!JSON.stringify(result).includes('/private/path'));
+});
+
+void test('unassigned chats use the Mac home without looking up or assigning a project', async (t) => {
+  const { db, routes, thread } = fixture(t);
+  const { homedir } = await import('node:os');
+  const { createCipheriv, randomBytes } = await import('node:crypto');
+  const key = randomBytes(32);
+  const nonce = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', key, nonce);
+  cipher.setAAD(Buffer.from('gleam-message-v1'));
+  const sealed = Buffer.concat([
+    nonce,
+    cipher.update(
+      JSON.stringify({ cwd: '/ignored', text: 'Plan a trip', thread: 'new:unassigned' }),
+    ),
+    cipher.final(),
+    cipher.getAuthTag(),
+  ]).toString('base64');
+  const event = { receipt: db.message({ sealed }).receipt, sealed };
+  const calls = [];
+  const rpc = async (method, params) => {
+    calls.push(method);
+    if (method === 'thread/start') {
+      assert.equal(params.projectId, undefined);
+      assert.equal(params.cwd, homedir());
+      assert.deepEqual(params.runtimeWorkspaceRoots, [homedir()]);
+      return { thread: { id: thread, name: 'Plan a trip' } };
+    }
+    assert.equal(method, 'turn/start');
+    assert.equal(params.threadId, thread);
+    assert.ok(params.input[0].text.endsWith('\n\nPlan a trip'));
+  };
+  assert.equal(await deliver(routes, event, rpc, key), 'started');
+  assert.equal(routes.created(event.receipt), thread);
+  await deliver(routes, event, rpc, key);
+  assert.deepEqual(calls, ['thread/start', 'turn/start']);
+});

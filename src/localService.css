@@ -1,0 +1,153 @@
+.servicePlaceholder {
+  display: inline-block;
+  width: 78px;
+  height: 23px;
+  vertical-align: middle;
+}
+:is(.studio, .tour) .serviceBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  vertical-align: middle;
+  width: 72px;
+  height: 23px;
+  margin-inline-start: 6px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--nkzw-radius);
+  font: 12px/1 var(--nkzw-mono);
+  color: var(--mut, var(--nkzw-muted));
+  background: color-mix(in srgb, currentColor 7%, transparent);
+  cursor: pointer;
+}
+:is(.studio, .tour) .serviceBadge:is(:hover, [aria-expanded='true']) {
+  color: var(--nkzw-text);
+  background: color-mix(in srgb, currentColor 11%, transparent);
+}
+:is(.studio, .tour) .serviceBadge[data-start='true'] {
+  color: var(--nkzw-accent);
+  font: 550 12px var(--nkzw-font);
+}
+.servicePopup.nkzw-popover {
+  width: min(332px, var(--available-width));
+  padding: 0;
+  gap: 0;
+  font-size: 13px;
+}
+.serviceChrome {
+  background: color-mix(in srgb, var(--nkzw-text) 5%, transparent);
+  padding: 10px;
+  border-bottom: 1px solid var(--nkzw-border);
+}
+.serviceAddress,
+.serviceCommand,
+.serviceFolder,
+.serviceButtons {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.serviceAddress {
+  width: 100%;
+  border: 0;
+  cursor: pointer;
+  border-radius: var(--nkzw-radius);
+  padding: 8px 10px;
+  background: light-dark(white, #26262a);
+  font: 540 13px var(--nkzw-font);
+  color: var(--nkzw-text);
+  box-shadow:
+    0 1px 3px #0001,
+    inset 0 0 0 1px var(--nkzw-border);
+}
+.serviceAddress > span {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.serviceAddress svg,
+.serviceAddress img,
+.serviceCommand svg {
+  flex: none;
+}
+.serviceAddress svg:last-child {
+  margin-left: auto;
+}
+.serviceAddress:enabled:hover,
+.serviceFolder button:hover {
+  color: var(--nkzw-accent);
+}
+.serviceAddress:disabled {
+  cursor: default;
+}
+.serviceRows {
+  display: grid;
+  gap: 10px;
+  padding: 16px 18px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.serviceFolder,
+.serviceAddress span span,
+.serviceAddress svg,
+.serviceCommand {
+  color: var(--nkzw-muted);
+}
+.serviceFolder {
+  gap: 2px;
+  flex-wrap: wrap;
+}
+.serviceFolder svg {
+  margin-right: 6px;
+}
+.serviceFolder > span {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.serviceFolder button {
+  display: flex;
+  min-width: 0;
+  background: none;
+  border: none;
+  cursor: pointer;
+  color: var(--nkzw-text);
+  padding: 2px;
+  border-radius: 6px;
+}
+.serviceFolder button:hover {
+  background: var(--nkzw-selected);
+}
+.serviceFolder .nkzw-path {
+  font-size: 12px;
+  color: inherit;
+}
+.servicePopup .commandPreview {
+  font: 12px/1.5 var(--nkzw-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.servicePopup .commandPreview span {
+  color: light-dark(var(--hls-light, currentColor), var(--hls-dark, currentColor));
+}
+.serviceButtons {
+  padding: 0 12px 12px;
+}
+.serviceButtons button {
+  height: 32px;
+  flex: 1;
+}
+.servicePopup [role='alert'] {
+  color: var(--nkzw-danger);
+  overflow-wrap: anywhere;
+}
+
+.serviceFolder > span:not(:last-child) .nkzw-path-name {
+  font-weight: 400;
+  color: var(--nkzw-muted);
+}
+.serviceFolder button:is(:hover, :focus-visible) .nkzw-path-name {
+  color: var(--nkzw-accent);
+}

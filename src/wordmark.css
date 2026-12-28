@@ -1,0 +1,19 @@
+.gleamWord .nkzw-holo {
+  --nkzw-holo-x: 40%;
+  --nkzw-holo-finish: linear-gradient(
+    var(--nkzw-holo-angle, 116deg),
+    light-dark(#6824ce, #a69fff),
+    light-dark(#4472fc, #75cdff) 48%,
+    light-dark(#5352ff, #9d9aff) 74%,
+    light-dark(#6824ce, #b591ff)
+  );
+}
+.gleamWord .nkzw-holo > span {
+  background-size: 175% 100%;
+  background-position: 90% 50%;
+  mask-image: radial-gradient(
+    ellipse 3.6em 2em at var(--nkzw-holo-x) var(--nkzw-holo-y, 50%),
+    #000 15%,
+    transparent 100%
+  );
+}

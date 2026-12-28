@@ -1,0 +1,149 @@
+.agentList,
+.agentDetail,
+.agentLog {
+  display: grid;
+  min-width: 0;
+  gap: var(--nkzw-space-12);
+  font-size: 13px;
+  line-height: 1.45;
+}
+.studio .top .agentTrigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  padding: 3px 8px;
+  background: var(--back);
+  color: var(--mut);
+  font-size: 12px;
+  font-weight: 520;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.agentGroup.nkzw-popover {
+  width: min(420px, var(--available-width));
+  container: agents/inline-size;
+}
+.agentList {
+  gap: var(--nkzw-space-4);
+  max-height: min(440px, 60vh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.agentGroup .agentRow {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 12px;
+  text-align: left;
+  min-width: 0;
+  width: 100%;
+  padding: var(--nkzw-space-12);
+  outline-offset: -2px;
+  font-size: 13px;
+}
+.agentGroup .agentRow > svg {
+  flex: none;
+  color: var(--nkzw-muted);
+}
+.agentSummary {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: var(--nkzw-space-tight);
+  color: var(--nkzw-muted);
+}
+.agentSummary > * {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.agentSummary .nkzw-text-shimmer {
+  justify-self: start;
+  font-size: 12px;
+  font-weight: 400;
+}
+.agentSymbol {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  flex: none;
+  color: var(--nkzw-accent);
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  border-radius: calc(14px * var(--nkzw-radius-scale));
+}
+.agentSymbol[data-state='Completed'] {
+  color: var(--nkzw-success);
+}
+.agentSymbol[data-state='Failed'] {
+  color: var(--nkzw-danger);
+}
+.agentSymbol[data-state='Stopped'] {
+  color: var(--nkzw-muted);
+}
+.agentGroup .agentDetail {
+  padding: var(--nkzw-space-8);
+  overflow-wrap: anywhere;
+}
+.agentDetailTitle,
+.agentControls,
+.agentSteer {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 8px;
+}
+.agentDetailTitle > strong {
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.agentControls {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+.agentDetail .agentControls > :first-child {
+  margin-right: auto;
+}
+.agentSteer input {
+  flex: 1;
+  min-width: 0;
+}
+.agentLog {
+  max-height: min(320px, 42vh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+  scrollbar-width: thin;
+  color: var(--nkzw-muted);
+  --nkzw-size: 13px;
+}
+.agentLog p {
+  margin: 0;
+}
+.agentLog [role='alert'] {
+  color: var(--nkzw-danger);
+}
+.agentLog > .nkzw-button {
+  justify-self: center;
+}
+.agentDetail .nkzw-button {
+  font-size: 12px;
+}
+.agentSummary > strong,
+.agentDetailTitle > strong {
+  color: var(--nkzw-text);
+  font-weight: 600;
+}
+@container agents (width < 350px) {
+  .agentAskLabel {
+    display: none;
+  }
+  .agentDetail .agentControls > :first-child {
+    gap: 0;
+  }
+}

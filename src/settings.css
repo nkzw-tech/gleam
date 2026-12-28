@@ -1,0 +1,330 @@
+.studio .nkzw-settings {
+  height: 100%;
+  width: 100%;
+  font-size: 13px;
+}
+.studio .nkzw-settings > section {
+  gap: 18px;
+  padding: 20px 24px;
+  overflow: hidden;
+}
+.studio .nkzw-settings > section > :not(.settingsScroll) {
+  flex: none;
+}
+.studio .settingsScroll {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: inherit;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  margin: -4px -12px -4px -4px;
+  padding: 4px 12px 4px 4px;
+}
+.studio .settingsScroll > * {
+  flex: none;
+}
+.studio .restoreList {
+  margin-block-start: 0;
+  padding-block-start: 0;
+  scroll-padding-block: 36px 6px;
+}
+.studio .restoreGroup h3 {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  margin: 0;
+  padding: 6px 0;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 600;
+  background: var(--sheet);
+}
+.studio .restoreGroup .row {
+  gap: 12px;
+  min-height: 44px;
+}
+.studio .restoreGroup .row > span {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.studio .restoreGroup .deleteArchived {
+  color: var(--nkzw-danger);
+}
+.studio .restoreGroup .nkzw-button {
+  flex: none;
+  font-size: 12px;
+}
+.studio .nkzw-settings > section > .nkzw-row {
+  margin-bottom: 6px;
+}
+.studio .nkzw-settings > section h2 {
+  font-size: 21px;
+  letter-spacing: -0.046em;
+}
+.studio .nkzw-settings nav {
+  background: color-mix(in srgb, var(--nkzw-accent-fill) 6%, var(--back));
+}
+.studio .nkzw-settings nav .nkzw-button {
+  font-size: 13px;
+  gap: 8px;
+  min-height: 33px;
+}
+.studio .nkzw-settings nav svg {
+  width: 17px;
+  height: 17px;
+}
+.studio .preferences :is(.settingLine, .nkzw-switch, .shortcut-row label),
+.studio .modelChoice {
+  font-size: 13px;
+  font-weight: 500;
+}
+.studio .settingLine {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.studio .settingLine .swatches {
+  margin: 0;
+  gap: 10px;
+}
+.studio .settingLine .swatches button {
+  width: 24px;
+  height: 24px;
+}
+.studio .tintSample {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  position: relative;
+  isolation: isolate;
+  background: var(--chrome-top);
+  padding: 14px 16px;
+  border-radius: var(--round);
+}
+.studio .tintSample > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 530;
+}
+.studio .tintSample > span:last-child {
+  background: var(--sheet);
+  padding: 6px 12px 6px 34px;
+  border-radius: var(--curve);
+}
+.studio .modelControls {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+.studio .modelChoice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  min-width: 0;
+  gap: 6px;
+}
+.studio .modelChoice .nkzw-adaptive {
+  width: min(280px, 100%);
+}
+.studio .modelControls .nkzw-switch,
+.studio .overrideOption .nkzw-switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-direction: row;
+  width: 100%;
+}
+.studio .speedLabel {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.studio .speedLabel svg {
+  width: 16px;
+  height: 16px;
+}
+.studio .overrideOption {
+  border-top: 1px solid var(--bd);
+  padding-block-start: 18px;
+}
+.studio .overrideOption p {
+  margin: 4px 0 0;
+  color: var(--mut);
+  font-size: 12px;
+}
+.studio .threadModel {
+  min-width: 0;
+}
+.studio .threadModel .model {
+  max-width: 100%;
+  gap: 6px;
+}
+.studio .model span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.studio .model .modelEffort {
+  font-weight: 400;
+}
+.studio .model svg {
+  flex: none;
+}
+.studio .sendKeys {
+  display: grid;
+  gap: 7px;
+}
+.studio .sendKeys span {
+  font-weight: 400;
+  font-size: 12px;
+  color: var(--mut);
+}
+.studio .sendKeys kbd {
+  font: inherit;
+  color: var(--nkzw-text);
+  padding: 2px 5px;
+  background: var(--back);
+  border-radius: var(--nkzw-radius);
+  box-shadow: inset 0 0 0 1px var(--bd);
+}
+
+.pairActions {
+  display: flex;
+  gap: 8px;
+}
+.deviceSetup {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  margin-block: 4px;
+  padding: 16px;
+  border-radius: var(--nkzw-panel-radius);
+  background: var(--nkzw-surface);
+  text-align: center;
+}
+.deviceSetup code {
+  font-size: 26px;
+  letter-spacing: 0.12em;
+}
+.deviceSetup .pairQR {
+  width: min(232px, 100%);
+  background: white;
+  border-radius: var(--nkzw-panel-radius);
+  box-shadow: 0 3px 16px #19204612;
+}
+.deviceLine {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+}
+.deviceLine > div {
+  flex: 1;
+}
+.studio .connectionGroup {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.studio .connectionGroup + .connectionGroup {
+  border-top: 1px solid var(--nkzw-border);
+  padding-top: 16px;
+}
+.studio .connectionGroup :is(h3, p) {
+  margin: 0;
+}
+.studio .connectionGroup h3 {
+  font-size: 16px;
+  letter-spacing: -0.03em;
+}
+.studio .connectionGroup p {
+  color: var(--nkzw-muted);
+  line-height: 1.5;
+}
+.studio .cloudHost strong {
+  overflow-wrap: anywhere;
+}
+.studio :is(.cloudTitle, .cloudActions, .cloudArt) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.studio .cloudTitle span {
+  color: var(--nkzw-accent);
+  font-size: 12px;
+}
+.studio .cloudActions {
+  flex-wrap: wrap;
+}
+.studio .cloudArt {
+  justify-content: center;
+  min-height: 100px;
+  color: var(--nkzw-accent);
+  border-radius: var(--nkzw-panel-radius);
+  background:
+    radial-gradient(ellipse at 50% 140%, #ffa4778c, transparent 55%),
+    radial-gradient(ellipse at 85% 0%, #8a77ff4f, transparent 76%),
+    linear-gradient(125deg, #60b8ff50, #bdb3ff28);
+}
+.studio .cloudArt i {
+  width: 12%;
+  border-top: 2px dotted currentColor;
+  opacity: 0.45;
+}
+.studio .cloudArt span {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  background: var(--nkzw-surface);
+  border-radius: var(--nkzw-radius);
+  font-size: 22px;
+  box-shadow: 0 4px 14px #40378917;
+}
+.studio .cloudArt span:nth-child(3) {
+  width: 60px;
+  height: 60px;
+  font-size: 36px;
+  border-radius: var(--nkzw-panel-radius);
+}
+.studio .skillHint {
+  color: var(--mut);
+  margin: 0;
+}
+.studio .skillLine {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  padding-block: 8px;
+}
+.studio .skillLine > div:first-child {
+  min-width: 0;
+  flex: 1;
+}
+.studio .skillLine :is(strong, small) {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.studio .skillLine strong {
+  font-weight: 500;
+}
+.studio .skillLine small {
+  color: var(--mut);
+  font-size: 12px;
+}

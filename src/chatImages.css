@@ -1,0 +1,191 @@
+:is(.studio, .tour) .chatImages {
+  background: var(--back);
+  border-radius: var(--round);
+  min-width: 0;
+  overflow: hidden;
+  outline: none;
+}
+:is(.studio, .tour) .chatImages > .row:not(.reviewHead) {
+  gap: var(--nkzw-space-4);
+  padding: var(--nkzw-space-4) var(--nkzw-space-8);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+:is(.studio, .tour) .chatImages strong {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-inline: var(--nkzw-space-8);
+}
+:is(.studio, .tour) .chatImages .imageStage {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: min(54cqh, 560px);
+  padding: 0 var(--nkzw-space-8) var(--nkzw-space-8);
+  grid-template-rows: minmax(0, 1fr);
+  color: var(--mut);
+}
+:is(.studio, .tour) .chatImages video,
+:is(.studio, .tour) .chatImages img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+:is(.studio, .tour) .chatImages .comparisonModes .nkzw-adaptive-trigger {
+  width: 34px;
+  justify-content: center;
+}
+:is(.studio, .tour) .chatImages .comparisonModes [aria-pressed='true'] {
+  color: var(--accent);
+  background: var(--hover);
+}
+:is(.studio, .tour) .chatImages .gallerySlide,
+:is(.studio, .tour) .chatImages .nkzw-comparison-lens {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  grid-template-rows: minmax(0, 1fr);
+  padding: 0;
+  background: var(--back);
+  overflow: hidden;
+}
+:is(.studio, .tour) .chatImages .nkzw-lens-frame {
+  display: grid;
+  place-items: center;
+  background: var(--back);
+}
+:is(.studio, .tour) .chatImages .imageStage[data-mode='pair'] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+:is(.studio, .tour) .chatImages :is(.gallerySlide, .imageStage[data-mode='split']) {
+  position: relative;
+}
+:is(.studio, .tour) .reviewHead .imageScale {
+  -webkit-app-region: no-drag;
+}
+:is(.studio, .tour) .chatImages .imageScale {
+  flex: none;
+  font-size: 12px;
+}
+:is(.studio, .tour) .chatImages .nkzw-scrub-handle[aria-valuenow='100'] {
+  font-size: 0;
+}
+:is(.studio, .tour) .chatImages .nkzw-scrub-handle[aria-valuenow='100']::after {
+  content: 'Fit';
+  font-size: 12px;
+}
+:is(.studio, .tour) .chatImages .nkzw-scrub-handle[aria-valuenow='100'] svg {
+  font-size: 12px;
+}
+:is(.studio, .tour) .chatImages .nkzw-scrub-handle {
+  height: 24px;
+}
+:is(.studio, .tour) .chatImages .row:has(.comparisonModes) {
+  flex-wrap: wrap;
+}
+:is(.studio, .tour) .chatImages .comparisonModes {
+  max-width: 100%;
+}
+:is(.studio, .tour) .imageStage[data-mode='linked'] {
+  container-type: size;
+  grid-template-columns: minmax(0, 1fr);
+}
+:is(.studio, .tour) .linkedZoom {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--nkzw-space-12);
+  width: min(96cqw, calc((100cqh - 36px) * var(--ratio) * 0.61));
+}
+:is(.studio, .tour) .linkedZoom .zoomOverview {
+  position: relative;
+  grid-column: span 2;
+  justify-self: center;
+  width: 100%;
+  aspect-ratio: var(--ratio);
+  padding: 0;
+  cursor: crosshair;
+  touch-action: none;
+}
+:is(.studio, .tour) .linkedZoom .zoomOverview,
+:is(.studio, .tour) .linkedZoom figure div {
+  overflow: hidden;
+  border-radius: var(--nkzw-radius);
+  box-shadow: 0 2px 8px #10103314;
+}
+:is(.studio, .tour) .linkedZoom img {
+  position: absolute;
+  top: 0;
+  left: 0;
+  max-width: none;
+  pointer-events: none;
+}
+:is(.studio, .tour) .zoomOverview span {
+  position: absolute;
+  translate: -50% -50%;
+  border: 2px solid white;
+  border-radius: var(--nkzw-radius);
+  box-shadow:
+    0 0 0 100vmax #10153244,
+    0 1px 4px #16132888;
+}
+:is(.studio, .tour) .linkedZoom figure {
+  margin: 0;
+  min-width: 0;
+  text-align: center;
+  font-size: 12px;
+  line-height: 20px;
+}
+:is(.studio, .tour) .linkedZoom figure div {
+  position: relative;
+  aspect-ratio: var(--crop-ratio);
+  margin-bottom: 4px;
+}
+:is(.studio, .tour) .linkedZoom[data-portrait='true'] {
+  width: min(96cqw, calc((100cqh - 60px) * var(--ratio) * 1.72));
+  grid-template-columns: 1fr 0.73333fr;
+  align-items: center;
+}
+:is(.studio, .tour) .linkedZoom[data-portrait='true'] .zoomOverview {
+  grid-column: 1;
+  grid-row: span 2;
+}
+
+:is(.studio, .tour) .filmFrame {
+  container-type: size;
+  position: absolute;
+  inset: 0;
+  display: flex;
+  overflow: hidden;
+  touch-action: none;
+}
+:is(.studio, .tour) .filmFrame .filmPhoto,
+:is(.studio, .tour) .filmFrame .zoomSplit {
+  flex: none;
+  max-width: none;
+  max-height: none;
+  margin: auto;
+  padding: 0;
+  overflow: hidden;
+  cursor: zoom-in;
+}
+:is(.studio, .tour) .filmFrame .filmPhoto {
+  height: auto;
+  align-self: center;
+}
+:is(.studio, .tour) .filmPhoto img {
+  display: block;
+  pointer-events: none;
+  user-select: none;
+}
+:is(.studio, .tour) .filmFrame[data-zoom='true'] .filmPhoto {
+  cursor: grab;
+}
+:is(.studio, .tour) .filmFrame[data-zoom='true'] .filmPhoto:active {
+  cursor: grabbing;
+}

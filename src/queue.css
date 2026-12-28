@@ -1,0 +1,108 @@
+.studio .queueItems {
+  --peek: 28px;
+  --under: 18px;
+  --queue-radius: var(--round) var(--round) 0 0;
+  flex: none;
+  max-height: calc(4 * var(--peek) + var(--under) + 1px);
+  overflow: auto;
+  scrollbar-width: none;
+  overscroll-behavior: contain;
+  padding-bottom: var(--under);
+  margin: 0 5px calc(-1 * var(--under));
+  border: 1px solid var(--bd);
+  border-bottom: none;
+  border-radius: var(--queue-radius);
+  background: color-mix(in srgb, var(--sheet) 46%, var(--back));
+  position: relative;
+  isolation: isolate;
+}
+.studio .queuedCard {
+  position: relative;
+  height: var(--peek);
+  padding-inline: 13px 7px;
+}
+.studio .queuedCard + .queuedCard::before,
+.studio .queuedCard:last-child::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 calc(-1 * var(--under));
+  border-radius: var(--queue-radius);
+  pointer-events: none;
+  z-index: -1;
+}
+.studio .queuedCard + .queuedCard::before {
+  box-shadow: 0 -1px var(--bd);
+}
+.studio .queuedCard:last-child::before {
+  background: color-mix(in srgb, var(--nkzw-accent-fill) 4%, var(--sheet));
+}
+.studio .queuedCard > .row {
+  height: var(--peek);
+  gap: 2px;
+  color: var(--mut);
+  font-size: 12px;
+}
+.studio .queuedCard > .row > svg {
+  flex: none;
+  margin-right: 6px;
+}
+.studio .queuedCard .messagePreview {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  flex: 1;
+  min-width: 0;
+  line-height: 20px;
+}
+.studio .messagePreview strong {
+  font-weight: 640;
+  color: var(--nkzw-text);
+}
+.studio .messagePreview code {
+  font: 11px var(--nkzw-mono);
+  color: var(--nkzw-text);
+  background: var(--hover);
+  border-radius: var(--nkzw-radius);
+  padding: 1px 4px;
+}
+.studio .queuedCard .ic {
+  width: 24px;
+  height: 24px;
+  min-height: 24px;
+  flex: none;
+}
+.studio .queuedCard .ic {
+  --nkzw-button-icon: 14px;
+}
+.studio .queuedCard .ic:hover {
+  color: var(--nkzw-text);
+}
+.studio .chat > .queueItems {
+  max-width: 680px;
+  width: 94%;
+  margin-inline: auto;
+}
+@container chat (width < 500px) {
+  .studio .queueItems {
+    --peek: 32px;
+    margin-inline: 3px;
+  }
+  .studio .queuedCard {
+    padding-inline: 8px 3px;
+  }
+  .studio .queuedCard .ic {
+    width: 30px;
+    height: 30px;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .studio .queuedCard {
+    animation: peekUp 120ms ease-out;
+  }
+  @keyframes peekUp {
+    from {
+      translate: 0 6px;
+      opacity: 0.4;
+    }
+  }
+}

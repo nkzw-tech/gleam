@@ -1,0 +1,574 @@
+import { mkdirSync } from 'node:fs';
+import { lstat, readFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join, resolve, extname, delimiter } from 'node:path';
+import { pathToFileURL, fileURLToPath } from 'node:url';
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  Menu,
+  nativeImage,
+  nativeTheme,
+  net,
+  protocol,
+  session,
+  shell,
+} from 'electron';
+import { blockerInstruction } from '../codex/blocker.ts';
+import { Blockers } from '../codex/blockers.ts';
+import { Codex } from '../codex/index.ts';
+import { runner } from '../codex/runner.ts';
+import type { CodexEvent, CodexAPI } from '../codex/types.ts';
+import { handleNotes } from '../notes/main.ts';
+import { review } from '../review/main.ts';
+import { appOrigin, artifactPolicy, Artifacts, inside } from './artifacts.ts';
+import { clipboardImage } from './clipboardImage.ts';
+import { cloudAgents, openCloudWindow } from './cloud.ts';
+import { folderSearch } from './folders.ts';
+import { desktopCompanion, mobileDevices, mobileRelay } from './mobile.ts';
+import { ThreadSearch } from './search.ts';
+import { Services, type ServiceRequest } from './services.ts';
+import { clearVideos, previewVideo, releaseVideo, streamVideo } from './video.ts';
+
+// Keep even the first frame of an automated run off the user's desktop.
+const background =
+  process.env.GLEAM_TEST === '1' ||
+  (!!process.env.GLEAM_DATA && app.commandLine.hasSwitch('remote-debugging-port'));
+if (background && process.platform === 'darwin') {
+  app.setActivationPolicy('prohibited');
+}
+app.setName('Gleam');
+if (runner) {
+  const profile = join(process.env.GLEAM_DATA || app.getPath('userData'), 'runners', runner.id);
+  mkdirSync(profile, { recursive: true });
+  app.setPath('userData', profile);
+} else if (process.env.GLEAM_DATA) {
+  mkdirSync(process.env.GLEAM_DATA, { recursive: true });
+  app.setPath('userData', process.env.GLEAM_DATA);
+}
+const home = homedir(),
+  dir = import.meta.dirname,
+  data = app.getPath('userData');
+process.env.PATH = [
+  process.env.PATH,
+  '/opt/homebrew/bin',
+  '/usr/local/bin',
+  join(home, '.local/bin'),
+  join(home, 'Library/pnpm'),
+].join(delimiter);
+const services = new Services(data);
+const output = join(data, 'reviews');
+const visualizations = join(process.env.CODEX_HOME || join(home, '.codex'), 'visualizations');
+const artifacts = new Artifacts([output, visualizations]);
+const instructions = runner
+  ? blockerInstruction
+  : `${blockerInstruction} Gleam is a desktop client for Codex. Keep simple replies in Markdown. For design choices use the Apollo mockup skill. For decisions, comparisons or technical investigations that benefit from interaction use the report skill. No explicit invocation is needed. Use Apollo components for interactive replies. A small live example can be a single standalone HTML file. Keep all styles, fonts and scripts self-contained. Omit data-nkzw-accent to inherit Gleam’s accent unless the user requests another color. Open sources in the system browser. Write standalone HTML in ${output} using unique filenames. Include a Markdown link with an absolute file path in angle brackets, e.g. [Review](<${output}/review.html>). For screenshot comparisons, link the two local images as Before and After in one reply. For reports, use the main conclusion as the link label so the collapsed card stays useful. Gleam renders this inline and hosts the HTML itself. Do not start another server for standalone pages. Read the sibling .decisions.json for mockup feedback before applying it. Only apply decisions when the user asks to continue. Respect the mockup skill’s revision rules. Keep pinned Markdown notes read-only unless the user explicitly asks to write that note.`;
+let win: BrowserWindow | undefined;
+let allowClose = false;
+const working = new Map<string, string>();
+const update = (event: CodexEvent) => {
+  if (win && !win.isDestroyed()) {
+    win.webContents.send('codex-event', event);
+  }
+};
+const git = (method: string, params: unknown) => review(method, params, data);
+let search: ThreadSearch | undefined;
+function handleEvent(event: CodexEvent) {
+  if (event.type === 'completed' || event.type === 'title') {
+    search?.refresh(event.threadId);
+  }
+  companion.update(event);
+  if (event.type === 'completed' && working.has(event.threadId)) {
+    const threadId = event.threadId,
+      cwd = working.get(threadId);
+    working.delete(threadId);
+    void git('finish', { cwd, threadId })
+      .catch(() => {})
+      .finally(() => update(event));
+  } else {
+    update(event);
+  }
+}
+const blockerFile = join(data, 'blockers.sqlite');
+const blockers = new Blockers(blockerFile);
+const codex = new Codex(handleEvent, {
+  binary: process.env.GLEAM_CODEX_BIN,
+  blockers,
+  instructions,
+  skillRoots: runner ? ['/opt/gleam/skills'] : [join(dir, 'skills')],
+});
+// A large history response may close its WebSocket. Never share that
+// failure domain with turns, usage, pending questions or submissions.
+// The in-memory test fixture only exists inside its original child process.
+const reader =
+  process.env.GLEAM_TEST === '1' && process.env.GLEAM_CODEX_BIN
+    ? codex
+    : new Codex(
+        (event) => {
+          if (event.type === 'disconnected') {
+            search?.disconnected();
+          }
+        },
+        { binary: process.env.GLEAM_CODEX_BIN },
+      );
+function refreshBlocker(threadId: string) {
+  const { blocker: reason, blockerID } = blockers.visible(threadId);
+  update({ blockerID, reason, threadId, type: 'blocker' });
+}
+const companion = desktopCompanion((response) => codex.call('respond', response), refreshBlocker);
+protocol.registerSchemesAsPrivileged([
+  {
+    privileges: { secure: true, standard: true, stream: true, supportFetchAPI: true },
+    scheme: 'gleam',
+  },
+]);
+function trusted(event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent) {
+  return (
+    !!win &&
+    event.sender === win.webContents &&
+    event.senderFrame === win.webContents.mainFrame &&
+    event.senderFrame.url === appOrigin + '/index.html'
+  );
+}
+function allowClipboardWrite(
+  contents: Electron.WebContents | null,
+  permission: string,
+  frame: { isMainFrame: boolean; requestingUrl?: string },
+) {
+  return (
+    permission === 'clipboard-sanitized-write' &&
+    contents === win?.webContents &&
+    frame.isMainFrame &&
+    frame.requestingUrl === appOrigin + '/index.html'
+  );
+}
+async function image(path: string) {
+  const meta = await lstat(path);
+  if (!meta.isFile() || meta.size > 2_000_000) {
+    return null;
+  }
+  if (extname(path) === '.svg') {
+    return 'data:image/svg+xml;base64,' + (await readFile(path)).toString('base64');
+  }
+  const img = nativeImage.createFromPath(path);
+  return img.isEmpty() ? null : img.resize({ width: 96 }).toDataURL();
+}
+async function projectImage(path: string) {
+  const roots = [
+    'public',
+    'web/public',
+    'site/public',
+    'docs/public',
+    'src/assets',
+    'app',
+    'assets',
+    '',
+  ];
+  const names = [
+    'apple-touch-icon.png',
+    'icon-512.png',
+    'icon-192.png',
+    'icon.png',
+    'favicon.svg',
+    'favicon.png',
+    'logo.svg',
+    'logo.png',
+    'favicon.ico',
+  ];
+  for (const root of roots) {
+    for (const file of names) {
+      const icon = await image(join(path, root, file)).catch(() => null);
+      if (icon) {
+        return icon;
+      }
+    }
+  }
+  return null;
+}
+function resolvePath(target: string, cwd = home) {
+  if (target.startsWith('file:')) {
+    target = fileURLToPath(target);
+  }
+  if (target.startsWith('~/')) {
+    target = join(home, target.slice(2));
+  }
+  if (/^\w+:/i.test(target) && process.platform !== 'win32') {
+    throw Error('Unsupported link');
+  }
+  return resolve(cwd, target.replace(/(:\d+){1,2}$|#L\d+.*$/, ''));
+}
+async function open(target: string, cwd = home) {
+  if (/^https?:\/\//i.test(target)) {
+    await shell.openExternal(new URL(target).href);
+    return;
+  }
+  return openFile(resolvePath(target, cwd));
+}
+async function openFile(file: string, folder = false) {
+  const metadata = await lstat(file);
+  if (
+    (folder && !metadata.isDirectory()) ||
+    /\.(app|exe|command|desktop|lnk|bat|cmd|sh|ps1|url|webloc|workflow|pkg|action|scpt)$/i.test(
+      file,
+    ) ||
+    (!metadata.isDirectory() &&
+      (!metadata.isFile() || (process.platform !== 'win32' && metadata.mode & 0o111)))
+  ) {
+    shell.showItemInFolder(file);
+    return;
+  }
+  const problem = await shell.openPath(file);
+  if (problem) {
+    throw Error(problem);
+  }
+}
+function handle<Args extends Array<unknown>, Result>(
+  name: string,
+  handler: (...args: Args) => Result,
+) {
+  ipcMain.handle(name, (event, ...args: Args) => {
+    if (!trusted(event)) {
+      throw Error('Unexpected caller');
+    }
+    if (
+      runner &&
+      [
+        'folder',
+        'service',
+        'review',
+        'previewImage',
+        'previewVideo',
+        'openFolder',
+        'artifact',
+        'remainingChoices',
+        'feedback',
+        'image',
+        'folders',
+        'icon',
+        'mobileRelay',
+        'mobileDevices',
+        'mobileProjects',
+      ].includes(name)
+    ) {
+      throw Error('This action needs a local workspace.');
+    }
+    if (runner && name === 'open' && !/^https:\/\//i.test(String(args[0]))) {
+      throw Error('Cannot open a remote path on this Mac.');
+    }
+    return handler(...args);
+  });
+}
+function getSearch() {
+  if (!search) {
+    search = new ThreadSearch(reader.call.bind(reader), data, visualizations, dir);
+  }
+  return search;
+}
+const accents = new Set(['blue', 'purple', 'pink', 'red', 'orange', 'green', 'teal']);
+let reviewTheme = { bottom: 'purple', top: 'blue' };
+
+function themeReview(frame: Electron.WebFrameMain) {
+  if (frame.isDestroyed() || !frame.url || !artifacts.has(frame.url)) {
+    return;
+  }
+  // Only supply defaults. A document or a nested demo can own its own accent.
+  void frame
+    .executeJavaScript(`(() => {
+    const root = document.documentElement.dataset;
+    if (root.nkzwAccent !== undefined && root.nkzwAccent !== root.gleamAccent) return;
+    root.nkzwAccent = root.gleamAccent = '${reviewTheme.top}';
+    root.gleamAccentEnd = '${reviewTheme.bottom}';
+  })()`)
+    .catch(() => {
+      /* The user navigated away. */
+    });
+}
+function register() {
+  ipcMain.on('review-accents', (event, top: string, bottom: string) => {
+    if (!trusted(event) || !accents.has(top) || !accents.has(bottom)) {
+      return;
+    }
+    reviewTheme = { bottom, top };
+    for (const frame of event.sender.mainFrame.frames) {
+      themeReview(frame);
+    }
+  });
+  handle('search', (request: import('./searchIndex.ts').SearchRequest) =>
+    getSearch().find(request),
+  );
+  handle(
+    'cloudAgents',
+    cloudAgents(
+      data,
+      async () => {
+        const result = await dialog.showOpenDialog({
+          filters: [{ extensions: ['json'], name: 'Gleam agent profile' }],
+          properties: ['openFile', 'showHiddenFiles'],
+          title: 'Select a trusted cloud agent profile',
+        });
+        return result.filePaths[0];
+      },
+      (path) => openCloudWindow(path, app.isPackaged ? [] : [app.getAppPath()]),
+    ),
+  );
+  handle('mobileDevices', mobileDevices);
+  handle('mobileRelay', mobileRelay);
+  handle('mobileProjects', companion.projects);
+  handle('artifact', (path: string) => artifacts.load(path));
+  handle('codex', async (method: keyof CodexAPI, params: CodexAPI[keyof CodexAPI]['params']) => {
+    if (!runner && method === 'send' && 'threadId' in params && 'cwd' in params && params.cwd) {
+      const { cwd, threadId } = params;
+      working.set(threadId, cwd);
+      await git('begin', { cwd, threadId }).catch(() => {});
+    }
+    try {
+      const response = await codex.call(method, params);
+      if (
+        (method === 'archive' ||
+          method === 'delete' ||
+          method === 'restore' ||
+          method === 'assign') &&
+        'threadId' in params &&
+        params.threadId
+      ) {
+        search?.refresh(params.threadId, method !== 'assign');
+      }
+      return response;
+    } catch (error) {
+      if (!runner && method === 'send' && 'threadId' in params && 'cwd' in params) {
+        working.delete(params.threadId);
+        await git('cancel', { cwd: params.cwd, threadId: params.threadId }).catch(() => {});
+      }
+      throw error;
+    }
+  });
+  handle('clipboardImage', clipboardImage);
+  handle('dismissBlocker', (threadId: string, turn: string) => {
+    blockers.dismiss(threadId, turn);
+    refreshBlocker(threadId);
+  });
+  handle('remainingChoices', (path: string) => artifacts.progress(path));
+  handle('feedback', (url: string) => artifacts.feedback(url));
+  handle(
+    'folder',
+    async (multi = false) =>
+      (
+        await dialog.showOpenDialog({
+          properties: multi
+            ? ['openDirectory', 'multiSelections', 'createDirectory']
+            : ['openDirectory', 'createDirectory'],
+        })
+      ).filePaths,
+  );
+  handle('folders', folderSearch());
+  handle('service', (request: ServiceRequest) => services.request(request));
+  handle('icon', projectImage);
+  handle('image', async () => {
+    const { filePaths } = await dialog.showOpenDialog({
+      filters: [{ extensions: ['png', 'jpg', 'jpeg', 'webp', 'svg', 'ico'], name: 'Images' }],
+      properties: ['openFile'],
+    });
+    return filePaths.length ? image(filePaths[0]) : null;
+  });
+  handle('info', () => ({ artifacts: output, home: runner ? '/home/node' : home, visualizations }));
+  handle('notes', handleNotes);
+  handle('open', open);
+  handle('openFolder', (path: string) => openFile(path, true));
+  handle('previewVideo', (target: string, cwd: string) => previewVideo(resolvePath(target, cwd)));
+  handle('releaseVideo', releaseVideo);
+  handle('previewImage', async (target: string, cwd: string, thumbnail = false) => {
+    const path = resolvePath(target, cwd);
+    const format = extname(path).slice(1).toLowerCase();
+    if (!/^(png|jpe?g|gif|webp|avif|svg|bmp|ico)$/.test(format)) {
+      throw Error('Unsupported image.');
+    }
+    const meta = await lstat(path);
+    if (!meta.isFile() || meta.size > 32 * 1024 * 1024) {
+      throw Error('Cannot preview this image.');
+    }
+    if (
+      thumbnail &&
+      (process.platform === 'darwin' || process.platform === 'win32') &&
+      format !== 'svg'
+    ) {
+      const thumb = await nativeImage
+        .createThumbnailFromPath(path, { height: 128, width: 96 })
+        .catch(() => null);
+      if (thumb && !thumb.isEmpty()) {
+        return thumb.toDataURL();
+      }
+    }
+    const mime = format === 'svg' ? 'svg+xml' : format === 'jpg' ? 'jpeg' : format;
+    return 'data:image/' + mime + ';base64,' + (await readFile(path)).toString('base64');
+  });
+  handle('resolvePath', resolvePath);
+  handle('review', git);
+  ipcMain.on('close-ready', (e, ready) => {
+    if (trusted(e) && ready) {
+      e.sender.session.flushStorageData();
+      allowClose = true;
+      win?.close();
+    }
+  });
+}
+function launch() {
+  allowClose = false;
+  const w = new BrowserWindow({
+    autoHideMenuBar: true,
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#121316' : '#f1f2f6',
+    focusable: !background,
+    height: 910,
+    minHeight: 430,
+    minWidth: 540,
+    show: false,
+    title: 'Gleam',
+    titleBarStyle: 'hidden',
+    ...(process.platform === 'darwin'
+      ? // Leave 14pt inside the 8pt inset chat frame when projects are collapsed.
+        { titleBarOverlay: true, trafficLightPosition: { x: 22, y: 25 } }
+      : { titleBarOverlay: { color: '#00000000', height: 48 } }),
+    webPreferences: {
+      backgroundThrottling: !background,
+      contextIsolation: true,
+      nodeIntegration: false,
+      preload: join(dir, 'preload.cjs'),
+      sandbox: true,
+      webSecurity: true,
+      webviewTag: false,
+    },
+    width: 1360,
+  });
+  win = w;
+  if (!background) {
+    w.once('ready-to-show', () => w.show());
+  }
+  w.webContents.on('frame-created', (_, { frame }) => {
+    if (frame && frame.parent === w.webContents.mainFrame) {
+      frame.on('dom-ready', () => themeReview(frame));
+    }
+  });
+  w.webContents.on('did-navigate', clearVideos);
+  w.once('closed', clearVideos);
+  w.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//.test(url)) {
+      void open(url).catch(() => {});
+    }
+    return { action: 'deny' };
+  });
+  w.webContents.on('will-navigate', (e) => e.preventDefault());
+  w.webContents.on('will-attach-webview', (e) => e.preventDefault());
+  w.webContents.on('will-frame-navigate', (e) => {
+    const url = e.url;
+    if (
+      !e.isMainFrame &&
+      !(
+        url === 'gleam://review/review/frame.html' ||
+        url.startsWith('about:') ||
+        url.startsWith('blob:') ||
+        artifacts.has(url)
+      )
+    ) {
+      e.preventDefault();
+    }
+  });
+  w.on('close', (e) => {
+    if (
+      !allowClose &&
+      !w.webContents.isCrashed() &&
+      w.webContents.getURL() === appOrigin + '/index.html'
+    ) {
+      e.preventDefault();
+      w.webContents.send('before-close');
+    }
+  });
+  w.once('closed', () => {
+    win = undefined;
+  });
+  void w.loadURL(appOrigin + '/index.html');
+}
+if (!background && !app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  if (!background) {
+    app.on('second-instance', () => {
+      win?.show();
+      win?.focus();
+    });
+  }
+  app.on('window-all-closed', () => app.quit());
+  app.on('will-quit', () => {
+    companion.close();
+    services.close();
+    search?.close();
+    if (reader !== codex) {
+      reader.close();
+    }
+    codex.close();
+    artifacts.close();
+  });
+  app.once('ready', () => {
+    mkdirSync(output, { mode: 0o700, recursive: true });
+    protocol.handle('gleam', (req) => {
+      const u = new URL(req.url);
+      if (u.host === 'media') {
+        return streamVideo(req);
+      }
+      const path = resolve(dir, '.' + decodeURIComponent(u.pathname));
+      if (
+        !['app', 'review'].includes(u.host) ||
+        (u.host === 'review' && u.pathname === '/index.html') ||
+        !inside(dir, path) ||
+        !/^\/(index\.html|review\/frame\.html|assets\/[a-zA-Z0-9._-]+)$/.test(u.pathname)
+      ) {
+        return new Response('Not found', { status: 404 });
+      }
+      return net.fetch(pathToFileURL(path).href);
+    });
+    session.defaultSession.setPermissionRequestHandler((contents, permission, done, frame) =>
+      done(allowClipboardWrite(contents, permission, frame)),
+    );
+    session.defaultSession.setPermissionCheckHandler((contents, permission, _origin, frame) =>
+      allowClipboardWrite(contents, permission, frame),
+    );
+    session.defaultSession.webRequest.onHeadersReceived(
+      { urls: ['http://127.0.0.1/*'] },
+      (details, cb) => {
+        if (!artifacts.has(details.url)) {
+          return cb({});
+        }
+        cb({
+          responseHeaders: {
+            ...details.responseHeaders,
+            'Content-Security-Policy': [artifactPolicy],
+          },
+        });
+      },
+    );
+    session.defaultSession.on('will-download', (e) => e.preventDefault());
+    Menu.setApplicationMenu(
+      Menu.buildFromTemplate([
+        ...(process.platform === 'darwin' ? [{ role: 'appMenu' as const }] : []),
+        { role: 'fileMenu' },
+        { role: 'editMenu' },
+        {
+          label: 'View',
+          submenu: [
+            { role: 'resetZoom' },
+            { role: 'zoomIn' },
+            { role: 'zoomOut' },
+            { role: 'togglefullscreen' },
+            ...(!app.isPackaged ? [{ role: 'toggleDevTools' as const }] : []),
+          ],
+        },
+        { role: 'windowMenu' },
+      ]),
+    );
+    register();
+    if (!background && !runner) {
+      companion.start();
+    }
+    launch();
+  });
+}

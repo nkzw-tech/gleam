@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <style>
+    /* Use gleam.svg#mark for the bare wordmark symbol. */
+    #mark:target ~ use { display: none; }
+    #mark:target ~ g { transform: scale(16); }
+  </style>
+  <view id="mark" viewBox="0 0 1024 1024"/>
+  <defs>
+    <linearGradient id="surface" x2="0.55" y2="1">
+      <stop stop-color="#fff"/>
+      <stop offset="0.5" stop-color="#f4f7ff"/>
+      <stop offset="1" stop-color="#dce4fc"/>
+    </linearGradient>
+    <linearGradient id="edge" x2="0.55" y2="1">
+      <stop stop-color="#fff" stop-opacity="0.71"/>
+      <stop offset="0.5" stop-color="#fff" stop-opacity="0.11"/>
+      <stop offset="1" stop-color="#0b1542" stop-opacity="0.09"/>
+    </linearGradient>
+    <linearGradient id="upper" x1="1" x2="0" y2="1">
+      <stop stop-color="#55d7ff"/>
+      <stop offset="0.5" stop-color="#4472fc"/>
+      <stop offset="1" stop-color="#6824ce"/>
+    </linearGradient>
+    <linearGradient id="lower" x2="0.55" y2="1">
+      <stop stop-color="#9346fc"/>
+      <stop offset="0.5" stop-color="#5352ff"/>
+      <stop offset="1" stop-color="#3ab6ff"/>
+    </linearGradient>
+    <path id="shape" d="M512 100C703 100 799 100 862 162C924 225 924 321 924 512S924 799 862 862C799 924 703 924 512 924S225 924 162 862C100 799 100 703 100 512S100 225 162 162C225 100 321 100 512 100Z"/>
+  </defs>
+  <use href="#shape" fill="#bbc4e0" transform="translate(0 8)"/>
+  <use href="#shape" fill="url(#surface)" stroke="url(#edge)" stroke-width="7"/>
+  <g transform="translate(100 100) scale(8.24) translate(12 12) scale(1.22)">
+    <path d="M3 53C9 31 23 14 59 4C45 15 42 32 25 39C15 43 9 46 3 53Z" fill="url(#upper)"/>
+    <path d="M6 59C18 42 32 47 56 29C47 49 34 54 20 55C14 55.5 10 57 6 59Z" fill="url(#lower)"/>
+    <path d="M3 53Q19 20 59 4C45 15 42 32 25 39C15 43 9 46 3 53Z" fill="#30269d" opacity="0.28"/>
+    <path d="M6 59Q39 51 56 29C47 49 34 54 20 55C14 55.5 10 57 6 59Z" fill="#3727bb" opacity="0.42"/>
+  </g>
+</svg>

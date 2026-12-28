@@ -1,0 +1,1654 @@
+@import './send.css';
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+html,
+body,
+#root {
+  height: 100%;
+}
+button:where(:not(.nkzw-contents button, .nkzw-button)),
+input,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+.studio {
+  --nkzw-size: 13px;
+  --nkzw-editor-size: 14px;
+  --reading-line: 22px;
+  --unread: light-dark(#0173f5, #79affe);
+  --choices: light-dark(#e5aa00, #ffda56);
+  --mut: var(--nkzw-muted);
+  --bd: color-mix(in srgb, var(--nkzw-text) 10%, transparent);
+  --accent: var(--nkzw-accent);
+  --sheet: light-dark(#fff, #1d1d1f);
+  --back: light-dark(#f1f2f6, #121316);
+  --hover: var(--nkzw-hover);
+  --curve: var(--nkzw-radius);
+  --round: var(--nkzw-panel-radius);
+  --bar-size: 48px;
+  --notes-size: 30px;
+  --inset: 8px;
+  --window-left: env(titlebar-area-x, 0px);
+  --window-right: max(
+    0px,
+    100vw - env(titlebar-area-width, 100vw) - var(--window-left) - var(--inset)
+  );
+  --notes-inset: calc(10px + var(--window-right));
+  font: var(--nkzw-size) / 20px var(--nkzw-font);
+  color: var(--nkzw-text);
+  height: 100%;
+  display: flex;
+  isolation: isolate;
+  position: relative;
+  container: studio/inline-size;
+  overflow: hidden;
+  padding: var(--inset) var(--inset) var(--inset) 0;
+}
+.studio strong {
+  font-weight: 600;
+}
+.studio .row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.studio .row > i {
+  flex: 1;
+}
+.studio .ic {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  background: none;
+  border: 0;
+  box-shadow: none;
+  color: var(--mut);
+  width: 30px;
+  height: 30px;
+  min-height: 0;
+  min-width: 0;
+  padding: 0;
+  border-radius: var(--curve);
+  --nkzw-button-icon: 17px;
+}
+.studio .flat {
+  border: 0;
+  cursor: pointer;
+  background: none;
+  padding: 0;
+  text-align: start;
+  border-radius: var(--curve);
+}
+.studio .ic:hover,
+.studio .flat:is(:hover, [aria-expanded='true']:not(.navButton)) {
+  color: var(--nkzw-text);
+  background: var(--hover);
+}
+.studio .flat:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.studio .nkzw-menu-item {
+  font-size: 13px;
+  font-weight: 500;
+}
+.studio .nkzw-menu-item > svg {
+  font-size: 16px;
+  color: var(--mut);
+}
+.studio .nkzw-menu-item:is(.danger, [data-tone='danger']),
+.studio .nkzw-menu-item:is(.danger, [data-tone='danger']) > svg {
+  color: var(--nkzw-danger);
+}
+.studio .nkzw-menu-item kbd {
+  font: inherit;
+  font-size: 12px;
+  color: var(--mut);
+}
+.studio .projects {
+  --projects-gap: 10px;
+  --projects-padding: 12px;
+  timeline-scope: --project-scroll;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  gap: var(--projects-gap);
+  padding: 0 var(--projects-padding) 4px;
+}
+.studio .sidebarResizer {
+  -webkit-app-region: no-drag;
+  position: absolute;
+  inset-block: 0;
+  z-index: 6;
+  width: 10px;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+}
+.projects > .sidebarResizer {
+  right: -5px;
+}
+.pad > .sidebarResizer {
+  left: -6px;
+}
+.studio .sidebarResizer:is(:hover, :active, :focus-visible)::after {
+  content: '';
+  position: absolute;
+  inset: 10px 4px;
+  border-radius: var(--curve);
+  background: color-mix(in srgb, var(--accent) 65%, transparent);
+}
+.studio .sidebarResizer:focus-visible {
+  outline: none;
+}
+.studio .navTools {
+  position: relative;
+  min-height: var(--bar-size);
+  gap: 2px;
+}
+/* The existing headers double as the window's drag surface. */
+.studio :is(.navTools, .top, .reviewHead, .padHead),
+.studio .start::before {
+  -webkit-app-region: drag;
+}
+.studio .start::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  height: var(--bar-size);
+}
+.studio :is(.navTools, .top, .reviewHead, .padHead) :is(button, input, a),
+.studio .notesToggle,
+.studio [role='alert'],
+body:has(.nkzw-backdrop) .studio .start::before,
+body:has(.nkzw-backdrop) .studio :is(.navTools, .top, .reviewHead, .padHead),
+.studio[data-mobile='true'] .threadRoot :is(.top, .reviewHead, .padHead) {
+  -webkit-app-region: no-drag;
+}
+.studio .threadSearch {
+  position: relative;
+  margin: -10px 2px 0;
+}
+.studio .threadSearch kbd {
+  position: absolute;
+  inset-inline-end: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--mut);
+  pointer-events: none;
+}
+.studio .threadSearch:focus-within kbd {
+  display: none;
+}
+.studio .threadSearch input {
+  font: inherit;
+  min-height: 32px;
+  background: color-mix(in srgb, var(--sheet) 70%, transparent);
+  padding-block: 4px;
+}
+.studio .groups {
+  scroll-timeline: --project-scroll block;
+  overflow: auto;
+  scrollbar-width: thin;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 2px 4px 8px;
+  margin-inline: -4px;
+}
+/* An inactive scroll timeline leaves the shadow transparent when every row fits. */
+.studio .groups + .row {
+  position: relative;
+}
+.studio .groups + .row::before {
+  content: '';
+  position: absolute;
+  inset-inline: calc(-1 * var(--projects-padding));
+  bottom: calc(100% + var(--projects-gap));
+  height: 12px;
+  background: linear-gradient(transparent, light-dark(#17234414, #0004));
+  pointer-events: none;
+  opacity: 0;
+  animation: project-shadow linear both;
+  animation-timeline: --project-scroll;
+  animation-range: max(0%, 100% - 16px) 100%;
+}
+@keyframes project-shadow {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+.studio .navEntry {
+  position: relative;
+  border-radius: var(--curve);
+}
+.studio .navButton {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  width: 100%;
+  padding: 5px 28px 5px 43px;
+  line-height: 20px;
+  min-height: 30px;
+  border-radius: var(--curve);
+  font-size: var(--nkzw-size);
+  user-select: none;
+}
+.studio .usageButton {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+}
+.studio .usageButton span {
+  width: 17px;
+  height: 17px;
+  mask: radial-gradient(circle closest-side, transparent 64%, black 71%);
+}
+.studio .usageDetails {
+  display: grid;
+  width: min(222px, var(--available-width));
+  gap: 16px;
+  padding: 16px;
+}
+.studio .usageDetails small {
+  display: block;
+  margin-top: 4px;
+  color: var(--mut);
+  font-size: 12px;
+}
+.studio .groupEntry > .navButton {
+  padding: 4px 31px 4px 9px;
+  min-height: 34px;
+}
+.studio .groupEntry:has(.projectName) > .navButton {
+  padding-right: 56px;
+}
+.studio .groupEntry {
+  margin-bottom: 2px;
+}
+.studio .groupEntry:has(.threadLimit) {
+  display: flex;
+  align-items: center;
+  padding-right: 28px;
+}
+.studio .groupEntry:has(.threadLimit) .navButton {
+  flex: 1;
+  padding-right: 4px;
+}
+.studio .threadLimit {
+  flex: none;
+  min-width: 56px;
+  min-height: 26px;
+  justify-content: flex-end;
+  padding: 0 5px;
+  gap: 4px;
+  color: var(--mut);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.studio .threadLimit:hover {
+  color: var(--nkzw-text);
+}
+/* Keep the header width and hidden-chat activity stable while revealing the toggle. */
+.studio .groupEntry:not(:hover) .threadLimit:not(:focus-visible) > :is(.threadCount, svg) {
+  visibility: hidden;
+}
+.studio .threadLimit:has(.replyBadge) .threadCount {
+  display: none;
+}
+.studio .threadLimit .threadStatus {
+  margin: 0;
+  display: flex;
+}
+.studio .projectName {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+  padding-block: 2px;
+}
+.studio .projectName small {
+  font-size: 12px;
+  color: var(--mut);
+  line-height: 16px;
+}
+.studio .navButton > :is(span:not(.markBox), strong),
+.studio .projectName > * {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.studio .navButton:has(.threadNameEdit) {
+  padding-right: 12px;
+}
+.studio .threadNameEdit {
+  display: block;
+  min-width: 0;
+  width: 100%;
+  height: 1lh;
+  padding: 0;
+  border: 0;
+  font: inherit;
+  color: var(--nkzw-text);
+  background: transparent;
+  outline: none;
+  box-shadow: none;
+  caret-color: var(--accent);
+  user-select: text;
+}
+.studio .navEntry[data-current] .navButton {
+  background: var(--sheet);
+  box-shadow: 0 1px 4px #0001;
+  font-weight: 560;
+}
+.studio .threadStatus {
+  pointer-events: none;
+  flex: none;
+  margin-left: auto;
+}
+.studio .navEntry > .navButton:has(.replyBadge) {
+  padding-right: 6px;
+}
+.studio .replyBadge {
+  color: var(--nkzw-accent);
+  background: color-mix(in srgb, var(--nkzw-accent-fill) 12%, transparent);
+  font-size: 11px;
+  padding: 2px 7px;
+}
+.studio .replyBadge .nkzw-text-shimmer {
+  --nkzw-shimmer-ink: var(--nkzw-accent);
+  --nkzw-shimmer-light: white;
+}
+.studio .navButton .threadStatus:not(:has(.replyBadge)) {
+  position: absolute;
+  right: 1px;
+  top: 50%;
+  translate: 0 -50%;
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  color: var(--mut);
+}
+.studio .unreadDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--unread);
+}
+@keyframes thread-spin {
+  to {
+    rotate: 1turn;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .studio .threadSpinner {
+    animation: thread-spin 900ms linear infinite;
+  }
+}
+.studio .navEntry:is(:hover, :has(.rowActions :focus-visible)) .navButton .threadStatus {
+  opacity: 0;
+}
+.studio .rowActions {
+  position: absolute;
+  right: 1px;
+  top: 50%;
+  translate: 0 -50%;
+  display: flex;
+  gap: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+.studio .rowActions .ic {
+  width: 26px;
+  height: 27px;
+  --nkzw-button-icon: 16px;
+}
+.studio .navEntry:is(:hover, :has(.rowActions :focus-visible)) .rowActions {
+  opacity: 1;
+  pointer-events: auto;
+}
+.studio .projectBlock[data-drop] {
+  box-shadow: 0 0 0 2px var(--accent);
+  border-radius: var(--curve);
+}
+.studio .markBox {
+  --tile: oklch(from var(--nkzw-accent-fill) min(l, 0.58) max(c, 0.16) h);
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 25px;
+  aspect-ratio: 1;
+  flex: none;
+  overflow: hidden;
+  border-radius: calc(47% * var(--nkzw-radius-scale));
+  background: linear-gradient(
+    160deg,
+    color-mix(in oklch, var(--tile), white 33%),
+    var(--tile) 56%,
+    color-mix(in oklch, var(--tile), #171633 26%)
+  );
+  box-shadow:
+    0 1px 2px #1017372b,
+    0 2px 5px color-mix(in srgb, var(--tile) 16%, transparent);
+  color: white;
+}
+.studio .markBox::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  corner-shape: inherit;
+  box-shadow:
+    inset 0 1px 1px #ffffff8a,
+    inset 0 -1px 1px #10173738,
+    inset 0 0 0 1px #10173713;
+  pointer-events: none;
+}
+.studio .markBox :is(svg, .projectGlyph) {
+  width: 74%;
+  height: 74%;
+  filter: drop-shadow(0 1px 0.6px #10173745);
+}
+.studio .projectGlyph {
+  display: block;
+  background: currentColor;
+  mask: center / contain no-repeat;
+}
+.studio .markBox:has(img) {
+  background: color-mix(in srgb, var(--tile) 10%, var(--sheet));
+}
+.studio .markBox img {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.studio .iconPreview {
+  flex-wrap: wrap;
+}
+.studio .iconPreview .markBox {
+  width: 48px;
+}
+.studio .iconPreview strong {
+  flex: 1;
+  min-width: 75px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.studio .swatches {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.studio .swatches button {
+  width: 23px;
+  height: 23px;
+  border: 0;
+  background: var(--nkzw-accent-fill);
+  border-radius: var(--curve);
+  cursor: pointer;
+}
+.studio .swatches button[aria-pressed='true'] {
+  box-shadow:
+    0 0 0 2px var(--sheet),
+    0 0 0 4px var(--nkzw-accent);
+}
+.studio .folderList {
+  max-height: 210px;
+  overflow: auto;
+}
+.studio .iconLoading {
+  height: calc(min(30vh, 254px) + 48px);
+}
+.studio .iconGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(38px, 1fr));
+  gap: 4px;
+  align-content: start;
+  height: min(30vh, 254px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+}
+.studio .iconGrid button {
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  height: 38px;
+  border: none;
+  background: transparent;
+  border-radius: var(--curve);
+}
+.studio .iconGrid button:hover {
+  background: var(--hover);
+}
+.studio .iconGrid [aria-pressed='true'] {
+  color: var(--nkzw-accent);
+  background: color-mix(in srgb, currentColor 13%, transparent);
+}
+.studio .iconGrid .projectGlyph {
+  width: 24px;
+  height: 24px;
+}
+.studio .iconGrid [role='status'] {
+  grid-column: 1/-1;
+  text-align: center;
+  color: var(--mut);
+  padding: 16px;
+}
+.studio .preferences {
+  width: min(740px, 96%);
+  height: min(560px, 92%);
+  padding: 0;
+  overflow: hidden;
+  background: var(--sheet);
+}
+.studio .preferences > .nkzw-dialog-header {
+  display: none;
+}
+.studio .preferences > .nkzw-dialog-content {
+  height: 100%;
+  overflow: hidden;
+  padding: 0;
+}
+.studio .preferences .nkzw-switch {
+  width: 100%;
+  justify-content: space-between;
+}
+.studio .threadRoot {
+  --frame: calc(28px * var(--nkzw-radius-scale));
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  position: relative;
+  background: var(--sheet);
+  overflow: hidden;
+  border-radius: var(--frame);
+  box-shadow:
+    0 0 0 1px var(--bd),
+    0 2px 6px #00000004;
+}
+/* AppKit gives this titlebar a continuous 16pt radius. Subtract the inset in
+   native points before converting to the extent of Apollo's superellipse. */
+.studio[data-platform='darwin'] .threadRoot {
+  --inner-radius: max(0px, 16px - var(--inset));
+  border-radius: var(--inner-radius);
+}
+@supports (corner-shape: superellipse(1.74)) {
+  .studio[data-platform='darwin'] .threadRoot {
+    border-radius: calc(var(--inner-radius) * 1.529);
+    corner-shape: superellipse(1.74);
+  }
+}
+.studio:not(:has(> .projects)) {
+  padding-left: var(--inset);
+}
+.studio .chat {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+  position: relative;
+  container: chat/size;
+}
+.studio .notesToggle {
+  position: absolute;
+  right: var(--notes-inset);
+  top: calc((var(--bar-size) - var(--notes-size)) / 2);
+  z-index: 5;
+}
+.studio .notesToggle.opened svg {
+  scale: -1 1;
+}
+.studio .top,
+.studio .reviewHead {
+  height: var(--bar-size);
+  flex: none;
+  gap: 6px;
+  padding-inline: 20px 12px;
+  border-bottom: 1px solid var(--bd);
+}
+.studio:not(:has(> .projects)) :is(.top, .reviewHead) {
+  padding-left: max(20px, var(--window-left));
+}
+.studio .threadRoot[data-note='false'] :is(.top, .reviewHead) {
+  padding-right: calc(var(--notes-inset) + var(--notes-size) + 4px);
+}
+.studio .top .chatTitle,
+.studio .backChat,
+.studio .repoTrigger,
+.studio .model {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 30px;
+  padding: 4px 8px;
+}
+.studio .chatTitle:first-of-type,
+.studio .backChat {
+  margin-inline-start: -8px;
+}
+.studio .chatTitle svg,
+.studio .model svg,
+.studio .repoTrigger svg {
+  flex: none;
+  color: var(--mut);
+}
+.studio .top .chatTitle strong,
+.studio .reviewHead strong,
+.studio .repoTrigger span,
+.studio .model span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.studio .top .nkzw-button:not(.ic) {
+  font-size: 12px;
+  white-space: nowrap;
+}
+.studio .repoTrigger,
+.studio .model {
+  color: var(--mut);
+  font-size: 12px;
+  font-weight: 520;
+}
+.studio .repoTrigger {
+  max-width: 30%;
+}
+.studio .repoDetails {
+  width: min(270px, 84vw);
+  padding: 8px;
+}
+.studio .repoDetails .row,
+.studio .repoDetails .lastCommit {
+  padding: 6px 9px;
+  gap: 8px;
+  width: 100%;
+  font-size: var(--nkzw-size);
+}
+.studio .repoDetails .row > :is(span, small, strong) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.studio .repoDetails svg {
+  font-size: 16px;
+  flex: none;
+  color: var(--mut);
+}
+.studio .repoDetails .lastCommit {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) 16px;
+  row-gap: 3px;
+  align-items: center;
+}
+.studio .repoDetails .lastCommit small {
+  grid-column: 2/-1;
+  line-height: 1.4;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+.studio .repoDetails small {
+  font-size: 12px;
+  color: var(--mut);
+}
+.studio .transcript {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+}
+.studio .filePreview {
+  position: fixed;
+  inset: auto;
+  position-area: top;
+  position-try-fallbacks: flip-block;
+  justify-self: anchor-center;
+  margin: 4px 12px;
+  width: max-content;
+  max-width: min(680px, 100vw - 32px);
+  padding: 6px 10px;
+  background: var(--sheet);
+  border: 1px solid var(--bd);
+  border-radius: var(--curve);
+  box-shadow: var(--nkzw-shadow-popup);
+  color: var(--mut);
+  font: 13px var(--nkzw-mono);
+}
+.studio .filePreview:popover-open {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.studio .filePreview > svg {
+  margin-right: 6px;
+}
+.studio .filePreview > span {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.studio .filePreview button {
+  cursor: pointer;
+  background: none;
+  padding: 0 2px;
+  border: none;
+  min-width: 0;
+  border-radius: var(--curve);
+}
+.studio .filePreview > span:not(:last-child) .nkzw-path-name {
+  font-weight: 400;
+  color: var(--mut);
+}
+.studio .filePreview button:is(:hover, :focus-visible) {
+  background: var(--nkzw-selected);
+}
+.studio .filePreview button:is(:hover, :focus-visible) .nkzw-path-name {
+  color: var(--accent);
+}
+.studio .linkFeedback {
+  bottom: auto;
+  width: max-content;
+  translate: -50% calc(-100% - 10px);
+}
+.studio .chat[data-full='true'] .transcript {
+  position: static;
+}
+.studio .chat[data-full='true'] .nkzw-contents {
+  display: none;
+}
+.studio .transcript .nkzw-contents {
+  --nkzw-surface: var(--sheet);
+  right: 4px;
+  width: 28px;
+}
+.studio .measuringOutline {
+  --nkzw-contents-duration: 0s;
+}
+.studio .transcript .nkzw-contents-list {
+  right: 14px;
+  width: min(280px, 100cqw - 40px);
+}
+.studio .transcript .nkzw-contents::before {
+  width: min(360px, 100cqw);
+}
+.studio .transcript:has(.nkzw-contents) .messages {
+  width: min(680px, 100% - 72px);
+}
+.studio .scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+}
+/* Dropping an old row from the rendered window must not pull the latest reply up. */
+.studio .scroll[data-following='true'] {
+  overflow-anchor: none;
+}
+.studio .messages,
+.studio .dock {
+  width: min(680px, 100% - 40px);
+  margin-inline: auto;
+}
+.studio .messages {
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 24px 0;
+  font-size: var(--nkzw-editor-size);
+}
+.studio :is(.mine, .prose) .nkzw-markdown {
+  line-height: var(--reading-line);
+}
+.studio .nkzw-markdown .nkzw-data-table {
+  --nkzw-table-height: none;
+}
+.studio .nkzw-markdown table {
+  width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.studio .nkzw-markdown :is(th, td) {
+  vertical-align: top;
+  padding: var(--nkzw-space-8);
+}
+.studio .nkzw-markdown blockquote:has(> .quoteCopy) {
+  position: relative;
+  padding-inline-end: var(--nkzw-space-32);
+}
+.studio .nkzw-markdown blockquote > .quoteCopy {
+  position: absolute;
+  margin: 0;
+  inset-block-start: 0;
+  inset-inline-end: 0;
+  color: var(--mut);
+}
+.studio .quoteCopy .nkzw-input {
+  position: absolute;
+  inset-inline-end: 0;
+  inset-block-start: 100%;
+  width: min(280px, 50vw);
+  z-index: 1;
+}
+.studio .messages > * {
+  flex: none;
+}
+.studio .messages > .empty,
+.studio .threadRoot.start {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 24px;
+  font-size: 24px;
+  color: var(--mut);
+  font-weight: 450;
+  letter-spacing: -0.04em;
+}
+.studio .startupMessage {
+  --nkzw-shimmer-ink: var(--mut);
+  font: italic var(--nkzw-size) / var(--reading-line) var(--nkzw-mono);
+  letter-spacing: normal;
+  user-select: none;
+}
+.studio .message {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.studio .mine {
+  justify-self: end;
+  border-radius: var(--round);
+  background: light-dark(
+    color-mix(in srgb, var(--nkzw-accent-fill) 24%, var(--sheet)),
+    color-mix(in srgb, var(--nkzw-accent-fill) 32%, var(--sheet))
+  );
+  padding: 10px 15px;
+  max-width: 87%;
+  min-width: 0;
+}
+.studio .mine .nkzw-markdown a {
+  color: color-mix(in srgb, var(--nkzw-accent) 68%, var(--nkzw-text));
+}
+.studio .prose[data-phase='commentary'] .nkzw-markdown,
+.studio .thinking {
+  color: var(--mut);
+}
+.studio .thinking {
+  align-self: flex-start;
+  font-style: italic;
+}
+.studio .thinking[data-opening] {
+  align-self: center;
+  margin-block: auto;
+}
+.studio :is(.thinking, .agentSummary) .nkzw-text-shimmer {
+  --nkzw-shimmer-ink: var(--mut);
+  --nkzw-shimmer-light: light-dark(#bfc1cb, #fff);
+}
+.studio .nkzw-markdown a {
+  text-decoration: none;
+}
+.studio .nkzw-markdown a:is(:hover, :focus-visible) {
+  text-decoration: underline;
+}
+.studio .nkzw-markdown a:has(> .domainIcon) {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding-inline-start: 1.2em;
+  overflow-wrap: anywhere;
+}
+.studio .nkzw-markdown .domainIcon {
+  position: absolute;
+  inset-inline-start: 0;
+  top: calc((1lh - 1em) / 2);
+  width: 1em;
+  height: 1em;
+  pointer-events: none;
+}
+.studio .nkzw-markdown img {
+  max-width: 100%;
+}
+.studio .activity {
+  overflow: visible;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--mut);
+  font-size: 13px;
+}
+.studio .activity > summary {
+  width: fit-content;
+  max-width: 100%;
+  min-height: 24px;
+  padding: 0;
+  gap: 4px;
+  font-weight: 450;
+  background: transparent;
+  outline-offset: 2px;
+}
+.studio .activity > summary:hover {
+  color: var(--nkzw-text);
+}
+.studio .activity > summary > svg:first-child {
+  width: 12px;
+  color: inherit;
+}
+@media (hover: hover) {
+  .studio .activity:not([open]) > summary:not(:hover, :focus-visible) > svg:first-child {
+    opacity: 0;
+  }
+}
+.studio .activity > summary > svg {
+  flex: none;
+}
+.studio .activity > div {
+  padding: 4px 0 0 20px;
+}
+.studio .activityLine {
+  display: flex;
+  gap: 4px;
+  line-height: 24px;
+}
+.studio .activityLine > svg {
+  flex: none;
+  align-self: center;
+}
+.studio .activityLine > .activityError {
+  white-space: nowrap;
+}
+.studio .activityLine > :not(svg, .activityError),
+.studio .activity > summary > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.studio .commandPreview {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font: 12px/24px var(--nkzw-mono);
+  white-space: pre;
+}
+.studio .commandPreview span {
+  color: light-dark(var(--hls-light, currentColor), var(--hls-dark, currentColor));
+  font-weight: var(--hls-light-font-weight, inherit);
+  font-style: var(--hls-light-font-style, inherit);
+}
+.studio .activityError {
+  color: var(--nkzw-danger);
+}
+.studio .follow {
+  margin: -36px auto 6px;
+  position: relative;
+  z-index: 1;
+  box-shadow: 0 0 0 1px var(--bd);
+  background: var(--sheet);
+}
+.studio .dock {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  padding-bottom: var(--nkzw-space-12);
+}
+.studio .compose {
+  position: relative;
+  background: var(--sheet);
+  border-radius: calc(var(--frame) - 4px);
+  padding: 12px 10px 9px;
+  box-shadow:
+    0 1px 2px #00000006,
+    0 4px 18px #00000009,
+    0 0 0 1px light-dark(#0002, #ffffff26);
+}
+.studio .promptText {
+  min-width: 0;
+  --nkzw-editor-padding: 0 6px;
+}
+.studio .promptText .nkzw-markdown-editor,
+.studio .promptText .nkzw-markdown-content {
+  background: transparent;
+  outline: 0;
+  box-shadow: none;
+  border: none;
+}
+.studio .promptText .nkzw-markdown-content {
+  min-height: 36px;
+  max-height: min(26cqh, 260px);
+  padding: 1px 6px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  line-height: var(--reading-line);
+}
+.studio .promptText .nkzw-markdown-content blockquote {
+  margin-block: 0;
+}
+.studio .compose[data-dragging='true'] {
+  box-shadow: inset 0 0 0 2px var(--nkzw-accent);
+  background: var(--nkzw-selected);
+}
+.studio .promptText .nkzw-markdown-content :is(img, video) {
+  max-height: 64px;
+  max-width: min(100%, 120px);
+  object-fit: contain;
+}
+.studio .promptImage {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 68px;
+  height: 56px;
+  overflow: hidden;
+  border-radius: var(--nkzw-radius);
+  background: var(--back);
+  color: var(--mut);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.studio .promptImage img {
+  width: 100%;
+  height: 100%;
+  position: absolute;
+  object-fit: cover;
+}
+.studio .promptImage .ic {
+  position: absolute;
+  right: 3px;
+  top: 3px;
+  background: var(--sheet);
+  box-shadow: 0 1px 4px #0002;
+  width: 20px;
+  height: 20px;
+  --nkzw-button-icon: 12px;
+}
+.studio .promptAttachments {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--nkzw-space-4);
+  max-height: min(20cqh, 128px);
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding: 0 4px;
+  margin-bottom: var(--nkzw-space-8);
+}
+.studio .promptReferences.nkzw-tags {
+  flex: 1 1 160px;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  box-shadow: none;
+  background: none;
+  font-size: 12px;
+  cursor: default;
+}
+.studio .promptReferences .nkzw-typeahead {
+  display: none;
+}
+.studio .promptReferences [data-tag] {
+  line-height: 1.35;
+  min-height: 26px;
+}
+.studio .threadModelCard {
+  width: min(314px, 86vw);
+  padding: 10px 16px 14px;
+  display: grid;
+  gap: 14px;
+}
+.studio .threadModelCard > .nkzw-button {
+  font-size: 12px;
+}
+.studio .threadModelCard .modelControls {
+  gap: 12px;
+}
+.studio .model {
+  max-width: 75%;
+}
+.studio .error {
+  margin: 6px;
+  padding: 8px 14px;
+  color: var(--nkzw-danger);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.studio .globalError {
+  position: absolute;
+  z-index: 50;
+  /* Electron handles title bar drags before DOM hit testing, regardless of z-index. */
+  top: calc(var(--inset) + var(--bar-size));
+  left: 50%;
+  translate: -50% 0;
+  background: var(--sheet);
+  box-shadow: var(--nkzw-shadow-popup);
+  border-radius: var(--round);
+  max-width: 85%;
+}
+.studio .artifact {
+  padding: 8px;
+  min-width: 0;
+  background: var(--back);
+}
+/* Keep visual previews centered in the chat pane, independent of the sidebars. */
+.studio .artifact:has(> .artifactSpace:not([hidden])),
+.studio .chatImages:not(.reviewShell),
+.studio .nkzw-markdown .nkzw-data-table:has(> .metricChart) {
+  justify-self: unsafe center;
+  max-width: none;
+  width: clamp(100%, 100cqw - 80px, 1280px);
+}
+.studio .artifact > .row {
+  padding-inline-start: 8px;
+  margin-bottom: 6px;
+}
+.studio .artifact[data-compact='true'] > .row {
+  margin-bottom: 0;
+  flex-wrap: wrap;
+}
+.studio .artifact[data-compact='true'] > .row strong {
+  flex: 1 1 160px;
+  overflow-wrap: anywhere;
+}
+.studio .artifact .nkzw-button {
+  font-size: 12px;
+}
+.studio .artifactSpace {
+  /* Keep the mockup navigation and choice bar within the frame. */
+  height: clamp(540px, 65cqh, 800px);
+}
+.studio .artifactSpace[data-size='workspace'] {
+  height: clamp(540px, 72cqh, 960px);
+}
+.studio .artifactSpace[data-size='report'] {
+  height: clamp(320px, 60cqh, 650px);
+}
+.studio .artifactFrame {
+  height: 100%;
+  overflow: hidden;
+  border-radius: var(--curve);
+}
+.studio .artifactFrame iframe {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: none;
+  background: var(--sheet);
+}
+.studio .chat[data-full='true'] {
+  /* Reserve the resting composer and its gutters. Extra lines overlay the viewer. */
+  --review-bottom: 108px;
+  background: var(--back);
+}
+.studio .chat[data-full='true'] .scroll {
+  visibility: hidden;
+  overflow: hidden;
+}
+.studio .reviewShell {
+  position: absolute;
+  inset: 0 0 var(--review-bottom);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: var(--frame);
+  background: var(--sheet);
+  box-shadow: 0 0 0 1px var(--bd);
+}
+/* The window surface already clips the review's top corners. */
+.studio[data-platform='darwin'] .reviewShell {
+  border-start-start-radius: 0;
+  border-start-end-radius: 0;
+}
+.studio .reviewHead {
+  height: var(--bar-size);
+}
+.studio .reviewToolbar {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  justify-content: flex-end;
+}
+.studio .artifactFrame[data-expanded='true'] {
+  visibility: visible;
+  position: absolute;
+  inset: var(--bar-size) 0 var(--review-bottom);
+  height: auto;
+  z-index: 2;
+  border-radius: 0 0 var(--frame) var(--frame);
+}
+.studio .chat[data-full='true'] > .dock {
+  z-index: 3;
+}
+.studio[data-mobile='true'] .projects {
+  position: absolute;
+  inset: 0 auto 0 0;
+  z-index: 10;
+  background: var(--chrome-top);
+  padding-block: var(--inset) 12px;
+  isolation: isolate;
+}
+.studio[data-mobile='true'] .veil {
+  position: absolute;
+  inset: 0;
+  z-index: 9;
+  border: 0;
+  background: #0003;
+}
+@media (width < 730px) {
+  .studio {
+    padding-left: var(--inset);
+  }
+  .studio .nkzw-settings nav {
+    padding: 6px;
+    overflow-x: auto;
+  }
+  .studio .nkzw-settings nav svg {
+    display: none;
+  }
+  .studio .nkzw-settings nav .nkzw-button {
+    padding: 5px;
+    font-size: 12px;
+    gap: 0;
+  }
+  .studio .nkzw-settings > section {
+    padding: 14px;
+    gap: 14px;
+  }
+}
+@container chat (width<470px) {
+  .studio .messages,
+  .studio .dock {
+    width: calc(100% - 24px);
+  }
+  .studio .top,
+  .studio .reviewHead {
+    padding-inline-start: 12px;
+  }
+  .studio .modelEffort,
+  .studio .top:has(.nkzw-button:not(.ic)) .repoTrigger {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .studio .rowActions {
+    transition: opacity var(--nkzw-duration-fast) var(--nkzw-ease);
+  }
+  /* Keep the editor out of the crossfade, including its caret and next draft. */
+  :root:active-view-transition-type(review) .chat > .dock {
+    view-transition-name: composer;
+  }
+  :root:active-view-transition-type(review)::view-transition {
+    pointer-events: none;
+  }
+  ::view-transition-group(composer),
+  ::view-transition-new(composer) {
+    animation: none;
+  }
+  ::view-transition-old(composer) {
+    display: none;
+  }
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation-duration: var(--nkzw-duration-fast);
+    animation-timing-function: var(--nkzw-ease-out);
+  }
+}
+.studio .message:not(:has(.artifactFrame[data-expanded='true'], .chatImages.reviewShell)) {
+  position: relative;
+}
+.studio .replyMenu {
+  position: absolute;
+  top: -5px;
+  right: 100%;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  color: var(--nkzw-text);
+  opacity: 0.55;
+}
+@property --reply-ready {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
+}
+@media (hover: hover) {
+  .studio .replyMenu {
+    opacity: 0;
+    transition: opacity 125ms ease-out;
+  }
+  /* Delay entry only, so pointer movement never restarts the wait. */
+  .studio .message:hover:has(> .replyMenu) {
+    --reply-ready: 1;
+    transition: --reply-ready 0s 100ms;
+  }
+  .studio .message:hover .replyMenu {
+    opacity: calc(var(--reply-ready) * var(--reply-opacity, 0.17));
+    transition: opacity 85ms ease-out;
+  }
+}
+.studio .message .replyMenu:is(:focus-visible, [aria-expanded='true'], [data-copied='true']) {
+  opacity: 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .studio .message .replyMenu,
+  .studio .message:hover .replyMenu {
+    transition: none;
+  }
+}
+.studio .transcript:not(:has(.nkzw-contents)) .messages {
+  width: min(680px, 100% - 64px);
+}
+.studio .sendIssue {
+  padding: 8px 10px 8px 14px;
+  margin-bottom: 8px;
+  border-radius: var(--round);
+  background: var(--back);
+  font-size: var(--nkzw-size);
+  max-height: min(140px, 28cqh);
+  overflow: auto;
+}
+.studio .sendIssue button {
+  flex: none;
+  font-size: 12px;
+}
+.studio .sendIssue span {
+  overflow-wrap: anywhere;
+}
+.studio .sendIssue .row:not([role]) span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.studio .promptText {
+  position: relative;
+}
+.studio .nkzw-data-table:has(> .metricChart[data-table='false']) > div:has(> table) {
+  display: none;
+}
+.studio .metricChart {
+  display: grid;
+  gap: 12px;
+  padding: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.studio .metricChart .row {
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+.studio .metricBars {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.studio .metricBars button {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: end;
+  align-items: stretch;
+  height: 116px;
+  gap: 8px;
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  color: var(--mut);
+}
+.studio .metricBars small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.studio .metricBars span {
+  border-radius: var(--curve);
+  background: color-mix(in srgb, var(--accent) 17%, var(--sheet));
+}
+.studio .metricBars button[aria-pressed='true'] span {
+  background: linear-gradient(
+    160deg,
+    color-mix(in srgb, var(--nkzw-accent-fill) 56%, white),
+    var(--nkzw-accent-fill)
+  );
+}
+
+.studio .chatImages.reviewShell {
+  visibility: visible;
+  z-index: 2;
+  background: var(--sheet);
+}
+.studio .chatImages.reviewShell .imageStage {
+  flex: 1;
+  min-height: 0;
+  height: auto;
+}
+.studio .message:has(> .chatImages.reviewShell)::after {
+  content: '';
+  height: calc(min(54cqh, 560px) + 42px);
+}
+.studio .chatImages .filmBar strong {
+  flex: 0 1 auto;
+}
+.studio .filmBar span {
+  white-space: nowrap;
+  color: var(--mut);
+}
+.studio .chatImages .filmStage {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: 0;
+  width: calc(100% - 16px);
+  margin: 0 8px 8px;
+  isolation: isolate;
+  overflow: hidden;
+  border-radius: calc(var(--round) - 8px);
+}
+.studio .filmStage .filmWash {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  object-fit: cover;
+  transform: scale(1.25);
+  filter: blur(36px) saturate(1.55);
+  opacity: 0.53;
+}
+.studio .filmStage .filmFrame {
+  inset: 4% 0;
+}
+.studio .filmStage:has(.filmThumbs) .filmFrame {
+  bottom: min(76px, 25%);
+}
+.studio .filmStage .ic {
+  position: absolute;
+  background: color-mix(in srgb, var(--nkzw-surface) 86%, transparent);
+  box-shadow: 0 1px 6px #17162d20;
+  border-radius: 50%;
+  corner-shape: round;
+  color: var(--nkzw-text);
+}
+.studio .filmStage .ic:hover {
+  background: var(--nkzw-surface);
+}
+.studio .filmPrev {
+  left: 12px;
+}
+.studio .filmNext {
+  right: 12px;
+}
+.studio .filmThumbs {
+  position: absolute;
+  bottom: 10px;
+  display: flex;
+  gap: 6px;
+  padding: 7px 9px;
+  background: color-mix(in srgb, var(--nkzw-surface) 75%, transparent);
+  backdrop-filter: blur(20px);
+  box-shadow: 0 3px 14px #1318291a;
+  border-radius: var(--nkzw-panel-radius);
+  max-width: calc(100% - 24px);
+  overflow-x: auto;
+  scrollbar-width: none;
+  scroll-padding: 9px;
+}
+.studio .filmThumbs button {
+  width: 32px;
+  height: 41px;
+  flex: none;
+  overflow: hidden;
+  box-shadow: 0 0 0 1px #7773;
+  border-radius: 9px;
+}
+.studio .filmThumbs button[aria-pressed='true'] {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.studio .filmThumbs img {
+  object-fit: cover;
+  object-position: top;
+}
+.studio :is(.choiceDot, .projectDot) {
+  position: absolute;
+  right: 1px;
+  top: 50%;
+  translate: 0 -50%;
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+}
+.studio .choiceDot .unreadDot,
+.studio .unreadDot[data-choices] {
+  background: var(--choices);
+}
+.studio .choiceDot:hover .unreadDot,
+.studio .projectDot:hover .unreadDot[data-choices] {
+  box-shadow: 0 0 0 5px color-mix(in srgb, var(--choices) 12%, transparent);
+}
+.studio .projectDot:hover .unreadDot {
+  box-shadow: 0 0 0 5px color-mix(in srgb, var(--unread) 12%, transparent);
+}
+.studio :is(.choiceDot, .projectDot) .unreadDot[data-blocked] {
+  background: var(--nkzw-danger);
+}
+.studio :is(.choiceDot, .projectDot):hover .unreadDot[data-blocked] {
+  box-shadow: 0 0 0 5px color-mix(in srgb, var(--nkzw-danger) 12%, transparent);
+}
+.studio .groupEntry:has(.projectDot) {
+  padding-right: 56px;
+}
+.studio .navEntry:has(.choiceDot, .projectDot) .rowActions {
+  right: 28px;
+}
+.studio .navEntry:has(.choiceDot) .navButton {
+  padding-right: 56px;
+}
+.studio .groupEntry:has(.choiceDot) .navButton {
+  padding-right: 83px;
+}
+
+.studio .searchMatch > span,
+.studio .searchExcerpt {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.studio .searchExcerpt {
+  color: var(--mut);
+  font-size: 12px;
+  line-height: 17px;
+}
+.studio .searchExcerpt mark {
+  background: transparent;
+  color: var(--nkzw-accent);
+  font-weight: 600;
+}
+
+.studio .projectBlock[data-insert] {
+  position: relative;
+}
+.studio .projectBlock[data-insert]::before {
+  content: '';
+  position: absolute;
+  inset-inline: 4px;
+  height: 2px;
+  top: -7px;
+  border-radius: var(--nkzw-radius);
+  background: var(--nkzw-accent);
+  pointer-events: none;
+}
+.studio .projectBlock[data-insert='before']:first-child::before {
+  top: -2px;
+}
+.studio .projectBlock[data-insert='after']::before {
+  top: auto;
+  bottom: -4px;
+}
+
+.studio .statusDetails {
+  padding: 0;
+  max-height: min(440px, var(--available-height));
+  overflow-y: auto;
+  width: min(336px, var(--available-width));
+  max-width: min(352px, var(--available-width));
+}
+.studio .statusDetails section {
+  padding: 16px;
+  min-width: 0;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.studio .statusDetails section + section {
+  border-top: 1px solid var(--bd);
+}
+.studio .statusDetails p {
+  color: var(--mut);
+  margin: 4px 0 14px;
+  font-size: 13px;
+}
+.studio .statusDetails section > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.studio .reviewMenu {
+  display: grid;
+  place-items: center;
+  color: var(--mut);
+  width: 28px;
+  height: 28px;
+}

@@ -1,0 +1,11 @@
+node_modules/
+.void/
+.void-*
+.cloudflare/
+.wrangler/
+dist/
+.env*
+.dev.vars*
+*.log
+*.sqlite*
+platform.local.json

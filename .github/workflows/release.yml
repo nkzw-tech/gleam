@@ -1,0 +1,181 @@
+name: Release
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        type: choice
+        description: Release target
+        options: [cli, desktop, both]
+        default: cli
+      publish:
+        type: boolean
+        description: Publish the selected version tag
+        default: false
+
+permissions:
+  contents: read
+concurrency: gleam-release
+
+jobs:
+  build:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: voidzero-dev/setup-vp@3496cbd4e491436c9ab28d631857a07692cf5a74
+        with:
+          node-version: '26'
+          run-install: false
+      - name: Verify release inputs
+        if: inputs.publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$GITHUB_REPOSITORY" = nkzw-tech/gleam
+          if [[ "$(gh repo view "$GITHUB_REPOSITORY" --json visibility --jq .visibility)" != PUBLIC ]]; then
+            echo "::error::Make the Gleam repository public before publishing."
+            exit 1
+          fi
+          version=$(node -p "require('./package.json').version")
+          test "$GITHUB_REF" = "refs/tags/v$version"
+          test "$(uname -m)" = arm64
+      - run: |
+          vp install --frozen-lockfile
+          vp run verify:mobile
+          vp check
+          vp test run
+          vp run build
+          node scripts/package.mjs
+          bash scripts/check-package.sh --ios
+      - run: ditto -c -k --keepParent out/Gleam.app out/Gleam.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: tester-build
+          path: |
+            out/Gleam.zip
+            out/nkzw-gleam-*.tgz
+          if-no-files-found: error
+
+  sign:
+    if: inputs.publish && inputs.target != 'cli'
+    needs: build
+    runs-on: macos-26
+    environment: macos-release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: voidzero-dev/setup-vp@3496cbd4e491436c9ab28d631857a07692cf5a74
+        with:
+          node-version: '26'
+          run-install: false
+      - run: vp install --frozen-lockfile
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: tester-build
+      - name: Import Developer ID into a temporary keychain
+        shell: bash
+        env:
+          CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          CERTIFICATE_CHAIN_PEM: ${{ vars.APPLE_CERTIFICATE_CHAIN_PEM }}
+          APPLE_SIGNING_IDENTITY: ${{ vars.APPLE_SIGNING_IDENTITY }}
+        run: |
+          set -euo pipefail
+          : "${CERTIFICATE_BASE64:?Missing APPLE_CERTIFICATE_BASE64}" "${CERTIFICATE_PASSWORD:?Missing APPLE_CERTIFICATE_PASSWORD}"
+          umask 077
+          certificate="$RUNNER_TEMP/gleam.p12"
+          keychain="$RUNNER_TEMP/gleam.keychain-db"
+          trap 'rm -f "$certificate"' EXIT
+          printf '%s' "$CERTIFICATE_BASE64" | base64 -D > "$certificate"
+          password=$(openssl rand -hex 32)
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 7200 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$certificate" -k "$keychain" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security list-keychains -d user -s "$keychain"
+          # Keychain Access can export the private key alone. Pair it with its public certificate chain.
+          if [[ -n "$CERTIFICATE_CHAIN_PEM" ]] && ! security find-identity -v -p codesigning "$keychain" | grep -F "\"$APPLE_SIGNING_IDENTITY\""; then
+            printf '%s\n' "$CERTIFICATE_CHAIN_PEM" > "$RUNNER_TEMP/gleam-chain.pem"
+            security import "$RUNNER_TEMP/gleam-chain.pem" -f pemseq -k "$keychain"
+          fi
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
+          security find-identity -v -p codesigning "$keychain" | grep -F "\"$APPLE_SIGNING_IDENTITY\""
+
+      - name: Sign and notarize
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          APPLE_SIGNING_IDENTITY: ${{ vars.APPLE_SIGNING_IDENTITY }}
+        run: |
+          set -euo pipefail
+          ditto -x -k Gleam.zip .
+          node_modules/.bin/electron-osx-sign Gleam.app --identity="$APPLE_SIGNING_IDENTITY" --platform=darwin
+          codesign --verify --deep --strict Gleam.app
+          codesign -dv --verbose=4 Gleam.app 2>&1 | grep -Fx "TeamIdentifier=$APPLE_TEAM_ID"
+          ditto -c -k --keepParent Gleam.app submission.zip
+          xcrun notarytool submit submission.zip --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_PASSWORD" --wait
+          xcrun stapler staple Gleam.app
+          xcrun stapler validate Gleam.app
+          spctl --assess --type execute Gleam.app
+          ditto -c -k --keepParent Gleam.app "Gleam-darwin-arm64-${GITHUB_REF_NAME#v}.zip"
+      - if: always()
+        run: security delete-keychain "$RUNNER_TEMP/gleam.keychain-db" || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: signed-mac
+          path: Gleam-darwin-arm64-*.zip
+          if-no-files-found: error
+  publish:
+    needs: [build, sign]
+    if: >-
+      !cancelled() && inputs.publish && inputs.target != 'desktop' &&
+      needs.build.result == 'success' &&
+      (inputs.target == 'cli' || needs.sign.result == 'success')
+    runs-on: ubuntu-latest
+    environment: npm-release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: voidzero-dev/setup-vp@3496cbd4e491436c9ab28d631857a07692cf5a74
+        with:
+          node-version: '26'
+          run-install: false
+          cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: tester-build
+      - run: |
+          channel=latest
+          if [[ "$GITHUB_REF_NAME" == *-beta.* ]]; then channel=beta; fi
+          npm publish ./nkzw-gleam-*.tgz --access public --provenance --tag "$channel"
+  desktop:
+    needs: [sign, publish]
+    if: >-
+      !cancelled() && needs.sign.result == 'success' &&
+      (inputs.target == 'desktop' || needs.publish.result == 'success')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          flags=()
+          if [[ "$GITHUB_REF_NAME" == *-beta.* ]]; then flags+=(--prerelease --latest=false); fi
+          gh release create "$GITHUB_REF_NAME" "${flags[@]}" Gleam-darwin-arm64-*.zip nkzw-gleam-*.tgz --verify-tag --generate-notes --repo "$GITHUB_REPOSITORY"
+  homebrew:
+    needs: desktop
+    if: "!cancelled() && needs.desktop.result == 'success'"
+    uses: ./.github/workflows/update-homebrew.yml
+    with:
+      release_tag: ${{ github.ref_name }}

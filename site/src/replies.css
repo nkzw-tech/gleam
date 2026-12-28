@@ -1,0 +1,71 @@
+.runningPreview,
+.hostDiagram {
+  width: 100%;
+  border-radius: 24px;
+  background: var(--wash);
+  padding: 12px;
+}
+.tour .chatImages {
+  --nkzw-size: 13px;
+  --back: var(--wash);
+  --mut: var(--sub);
+  --round: 24px;
+  --accent: var(--nkzw-accent);
+  --hover: var(--nkzw-selected);
+}
+.tour .chatImages .row {
+  display: flex;
+  align-items: center;
+}
+.tour .chatImages .imageScale {
+  margin-left: auto;
+}
+.tour .desk[data-expanded='false'] .chatImages .imageStage {
+  height: min(54cqh, 76cqw, 560px);
+}
+.tour .chatImages .row > i {
+  flex: 1;
+}
+.tour .chatImages .flat {
+  border: 0;
+  background: none;
+}
+.tour .desk[data-expanded='true'] .chatImages .imageStage {
+  height: max(360px, 100cqh - 310px);
+}
+.tour .previewLink .textbtn svg {
+  vertical-align: -0.15em;
+}
+.runningPreview .gsForecast {
+  height: 294px;
+  overflow: hidden;
+  border-radius: 16px;
+}
+.demoHint {
+  font-size: 13px;
+  color: var(--sub);
+}
+.hostDiagram {
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  gap: 8px;
+  background: linear-gradient(130deg, light-dark(#e0ecff, #202d45), light-dark(#eeeaff, #34234a));
+}
+.hostDiagram span {
+  font-size: 24px;
+  color: var(--nkzw-accent);
+}
+.hostDiagram section {
+  background: var(--paper);
+  padding: 18px 26px;
+  text-align: center;
+  border-radius: 22px;
+  box-shadow: 0 6px 20px #13173c13;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .hostDiagram section,
+  .runningPreview {
+    animation: show 0.2s ease-out;
+  }
+}

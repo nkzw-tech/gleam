@@ -1,0 +1,76 @@
+import type { CallCodex, CodexEvent } from '../codex/types.ts';
+import type { NoteMethods } from '../notes/types.ts';
+import type { ReviewMethods } from '../review/types.ts';
+export type Artifact = { path: string; type: 'report' | 'mockup'; url: string };
+export type Feedback = {
+  comments: number;
+  count: number;
+  path: string;
+  total: number;
+  version: number;
+};
+export type MobileProject = {
+  artwork?: string;
+  id: string;
+  name: string;
+  template: boolean;
+  tint?: string;
+};
+export type CloudAction = { type: 'list' | 'add' } | { host: string; type: 'forget' | 'open' };
+export type Gleam = {
+  artifact: (path: string) => Promise<Artifact>;
+  attachmentPath: (file: File) => Promise<string>;
+  cloudAgents: (action: CloudAction) => Promise<{ current?: string; hosts: Array<string> }>;
+  codex: CallCodex;
+  dismissBlocker: (id: string, turn: string) => Promise<void>;
+  feedback: (url: string) => Promise<Feedback | null>;
+  folder: (multi?: boolean) => Promise<Array<string>>;
+  folders: (prefix: string) => Promise<Array<string>>;
+  icon: (path: string) => Promise<string | null>;
+  image: () => Promise<string | null>;
+  info: () => Promise<{
+    artifacts: string;
+    home: string;
+    visualizations: string;
+  }>;
+  listen: (handle: (event: CodexEvent) => void) => () => void;
+  mobileDevices: (
+    action: string,
+    value?: string,
+    mode?: string,
+  ) => Promise<{
+    check?: string;
+    devices?: Array<{ added: number; id: string; mode: string; name: string }>;
+    expires?: number;
+    link?: string;
+    qr?: Array<Array<boolean>>;
+  }>;
+  mobileProjects: (projects?: Array<MobileProject>) => Promise<boolean>;
+  mobileRelay: (enabled?: boolean) => Promise<{ enabled: boolean; installed: boolean }>;
+  notes: <M extends keyof NoteMethods>(
+    method: M,
+    ...args: NoteMethods[M][0]
+  ) => Promise<NoteMethods[M][1]>;
+  onClose: (handle: () => Promise<boolean>) => () => void;
+  open: (target: string, cwd?: string) => Promise<void>;
+  openFolder: (path: string) => Promise<void>;
+  platform: NodeJS.Platform;
+  previewImage: (target: string, cwd: string, thumbnail?: boolean) => Promise<string>;
+  previewVideo: (target: string, cwd: string) => Promise<string>;
+  releaseVideo: (url: string) => Promise<void>;
+  remainingChoices: (
+    path: string,
+  ) => Promise<{ feedback: Feedback | null; remaining: number | null; revision: string }>;
+  resolvePath: (target: string, cwd?: string) => Promise<string>;
+  review: <M extends keyof ReviewMethods>(
+    method: M,
+    params: ReviewMethods[M][0],
+  ) => Promise<ReviewMethods[M][1]>;
+  reviewAccents: (top: string, bottom: string) => void;
+  search: (
+    request: import('./searchIndex.ts').SearchRequest,
+  ) => Promise<import('./searchIndex.ts').SearchPage>;
+  service: (
+    request: import('./services.ts').ServiceRequest,
+  ) => Promise<import('./services.ts').ServiceInfo>;
+};

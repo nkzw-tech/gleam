@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "source": {},
+  "resolved": {
+    "durable_objects": {
+      "bindings": [
+        {
+          "name": "CATALOG",
+          "class_name": "CatalogDurableObject"
+        }
+      ]
+    },
+    "migrations": [
+      {
+        "tag": "void-durable-catalog-v1",
+        "new_sqlite_classes": ["CatalogDurableObject"]
+      }
+    ]
+  },
+  "text": "{\n  \"durable_objects\": {\n    \"bindings\": [\n      {\n        \"name\": \"CATALOG\",\n        \"class_name\": \"CatalogDurableObject\"\n      }\n    ]\n  },\n  \"migrations\": [\n    {\n      \"tag\": \"void-durable-catalog-v1\",\n      \"new_sqlite_classes\": [\n        \"CatalogDurableObject\"\n      ]\n    }\n  ]\n}\n"
+}

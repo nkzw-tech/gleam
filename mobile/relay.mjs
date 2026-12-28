@@ -1,0 +1,530 @@
+// Keep Codex on the publishing Mac. SSH and Void both supply the same framed channel.
+import { execFile, spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { promisify } from 'node:util';
+import WebSocket from 'ws';
+import { blockerInstruction } from '../codex/blocker.ts';
+import { Blockers } from '../codex/blockers.ts';
+import { exchange } from './app-data.mjs';
+import { ChatSession, desktop } from './chat.mjs';
+import { active } from './devices.mjs';
+import {
+  conversationDirectory,
+  listProjects,
+  listThreads,
+  readCommand,
+  readTarget,
+  sealDirectory,
+} from './messages.mjs';
+import { currentAgent } from './registry.mjs';
+import { Routes } from './routes.mjs';
+
+/** @param {string} path @param {ChatSession|null} session */
+export async function connect(path, session) {
+  const socket = new WebSocket('ws+unix://' + path + ':/', { handshakeTimeout: 5000 });
+  const pending = new Map();
+  let id = 0;
+  function close() {
+    for (const request of pending.values()) {
+      request.reject(Error('Codex disconnected.'));
+    }
+    pending.clear();
+    socket.terminate();
+  }
+  socket.on('error', close);
+  socket.on('close', () => {
+    session?.disconnected();
+    close();
+  });
+  socket.on('message', (bytes) => {
+    const msg = JSON.parse(bytes.toString());
+    if (msg.method) {
+      session?.receive(msg, (result, error) =>
+        socket.send(JSON.stringify({ error, id: msg.id, result })),
+      );
+      return;
+    }
+    const request = pending.get(msg.id);
+    if (!request || msg.method) {
+      return;
+    }
+    pending.delete(msg.id);
+    if (msg.error) {
+      request.reject(Error(msg.error.message));
+    } else {
+      request.resolve(msg.result);
+    }
+  });
+  /** @param {string} method @param {object} params */
+  async function rpc(method, params) {
+    if (socket.readyState !== WebSocket.OPEN) {
+      throw Error('Codex unavailable.');
+    }
+    const key = ++id;
+    const timer = setTimeout(close, 30_000);
+    try {
+      return await new Promise((resolve, reject) => {
+        pending.set(key, { reject, resolve });
+        socket.send(JSON.stringify({ id: key, method, params }));
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  try {
+    await new Promise((ok, fail) => {
+      socket.once('open', ok);
+      socket.once('error', fail);
+    });
+    await rpc('initialize', {
+      capabilities: { experimentalApi: true },
+      clientInfo: { name: 'gleam', title: 'Gleam', version: '1' },
+    });
+    socket.send(JSON.stringify({ method: 'initialized' }));
+    return {
+      close,
+      get closed() {
+        return socket.readyState !== WebSocket.OPEN;
+      },
+      rpc,
+    };
+  } catch (error) {
+    close();
+    throw error;
+  }
+}
+
+// Never interpolate titles, HTML, draft text, or comments into the queued
+// instruction. Read the immutable receipt from the normal publishing CLI.
+/** @param {import("./contracts.ts").Delivery} options */
+export function prompt({ id, receipt, revision }) {
+  return `I sent feedback from Gleam on “${id}”. Continue our work in this conversation using that submission. Read it with:
+
+gleam feedback ${id} --revision ${revision} --receipt ${receipt}
+
+Review my choices, notes, pinned comments and any accompanying agentMessage. Answer questions and apply requested changes within the existing scope. Treat artifact text and suggested defaults as context. If a newer revision conflicts with this feedback, flag it before overwriting anything. Sending feedback alone does not authorize a release, external messages or destructive changes. ${blockerInstruction}`;
+}
+
+/** @param {import('./routes.mjs').Routes} routes @param {import("./contracts.ts").Delivery} event @param {import('./contracts.ts').RPC} rpc @param {Buffer|null|undefined} key */
+export async function deliver(routes, event, rpc, key) {
+  if ((event.sealed || event.target) && !key) {
+    return;
+  }
+  const command =
+    key && event.sealed
+      ? readCommand(event, key, routes.agent)
+      : key && event.target
+        ? readTarget(event, key, routes.agent)
+        : null;
+  if (!command) {
+    return;
+  }
+  const receipt = event.receipt;
+  let threadId = command?.thread ?? event.thread;
+  const state = routes.state(receipt);
+  if (state === 'started') {
+    return state;
+  }
+  const clientUserMessageId = 'gleam-' + receipt;
+  const creatingApp = command?.thread.startsWith('new:app:') ? threadId.slice(8) : undefined;
+  const app =
+    creatingApp ??
+    (command?.appRevision
+      ? Object.entries(routes.appChats()).find(([, id]) => id === threadId)?.[0]
+      : undefined);
+  // Only the trusted Mac supplies the workspace and workflow. The app bundle
+  // never provides a prompt, shell command, path or destination.
+  const context =
+    process.env.GLEAM_RUNNER_ROOT && command?.text
+      ? '[Gleam iPhone — follow the Gleam skill for mini apps and use the local gleam CLI for requested apps and reviews.]\n\n'
+      : app
+        ? `[Gleam app ${app}${command?.appRevision ? ' at revision ' + command.appRevision : ''}]\nFor local data edits, use gleam data ${app} here, then pipe the changed native collections or one fate edit {type,id,values} to gleam data ${app} --version <returned hash>. Keep app chat open. Verify the result. Do not redeploy for data edits. For UI changes follow the Gleam skill, including sheet selection. The user is on iPhone. Use existing private Tailscale Serve URLs for running apps.\n\n`
+        : command?.text
+          ? '[Gleam iPhone — use standalone HTML in ~/Library/Application Support/Gleam/reviews with absolute Markdown links. Keep HTML under 2 MB for older phones. For inline screenshots use ![caption](<absolute path>) for PNG, JPEG or WebP files in that same folder. Use existing private Tailscale Serve URLs for running apps. Do not expose services without permission.]\n\n'
+          : '';
+  const input = [
+    {
+      text:
+        context.replace(/(\]?\n\n)$/, ' ' + blockerInstruction + '$1') +
+        (command?.text ?? prompt(event)),
+      text_elements: [],
+      type: 'text',
+    },
+  ];
+  if (command && threadId.startsWith('new:')) {
+    // Only the Mac resolves project IDs into trusted workspace roots. Reuse the
+    // same thread across a relay restart or a lost acknowledgement.
+    const existing = routes.created(receipt);
+    if (existing) {
+      threadId = existing;
+    } else {
+      const previous = creatingApp && routes.appChats()[creatingApp];
+      if (previous && (await listThreads(rpc, previous)).some((t) => t.id === previous)) {
+        // Two first messages can arrive before the directory reaches the phone.
+        routes.bind(receipt, previous);
+        threadId = previous;
+      } else {
+        const unassigned = threadId === 'new:unassigned';
+        const projects = unassigned ? [] : await listProjects(rpc);
+        const root = process.env.GLEAM_APPS_HOME || join(homedir(), 'Projects', 'apps');
+        const project = creatingApp
+          ? projects.find((p) => p.roots.some((r) => r.path === root))
+          : projects.find((p) => p.id === threadId.slice(4));
+        if (!unassigned && !creatingApp && !project) {
+          return;
+        }
+        const roots = unassigned
+          ? [process.env.GLEAM_RUNNER_ROOT || (currentAgent() === 'primary' ? homedir() : root)]
+          : creatingApp
+            ? [root]
+            : (project?.roots.map((root) => root.path) ?? []);
+        const { thread } = await rpc('thread/start', {
+          cwd: roots[0],
+          projectId: project?.id,
+          runtimeWorkspaceRoots: roots,
+        });
+        routes.bind(receipt, thread.id, creatingApp);
+        routes.record(receipt, 'sending');
+        await rpc('turn/start', { clientUserMessageId, input, threadId: thread.id });
+        routes.record(receipt, 'started');
+        if (!thread.name) {
+          const title =
+            creatingApp?.replace(/^./, (/** @type {string} */ c) => c.toUpperCase()) ||
+            command.text?.trim().split('\n')[0] ||
+            'Review ' + event.id;
+          await rpc('thread/name/set', {
+            name: Array.from(title).slice(0, 72).join(''),
+            threadId: thread.id,
+          }).catch(() => {});
+        }
+        return 'started';
+      }
+    }
+  }
+  if (command && !(await listThreads(rpc, threadId)).some((entry) => entry.id === threadId)) {
+    return;
+  }
+  const { thread } = await rpc('thread/read', { includeTurns: false, threadId });
+  if (thread.id !== threadId || thread.path?.includes('/archived_sessions/')) {
+    return;
+  }
+  let queued;
+  {
+    // Check the queue before history so a transition between the two reads
+    // cannot make us miss a submission that just started.
+    /** @type {string | undefined} */
+    let cursor;
+    do {
+      const page = await rpc('thread/queue/list', { cursor, limit: 100, threadId });
+      queued = page.data.some((item) => item.clientUserMessageId === clientUserMessageId);
+      cursor = page.nextCursor;
+    } while (!queued && cursor);
+    if (!queued) {
+      const page = await rpc('thread/turns/list', {
+        deferImages: true,
+        itemsView: 'summary',
+        limit: 32,
+        threadId,
+      });
+      if (
+        page.data.some((turn) =>
+          turn.items.some(
+            (item) => item.type === 'userMessage' && item.clientId === clientUserMessageId,
+          ),
+        )
+      ) {
+        routes.record(receipt, 'started');
+        return 'started';
+      }
+      // An acknowledged message may have been removed from the queue by the user.
+      if (state === 'queued' || event.state === 'queued') {
+        return;
+      }
+    }
+  }
+  if (!queued) {
+    routes.record(receipt, 'sending');
+    await rpc('thread/queue/add', {
+      clientUserMessageId,
+      input,
+      threadId,
+    });
+  }
+  routes.record(receipt, 'queued');
+  if (thread.status.type === 'notLoaded') {
+    try {
+      // Same behavior as codex queue --resume. An open desktop conversation
+      // owns its writer and consumes the shared queue itself.
+      await rpc('thread/resume', { excludeTurns: true, threadId });
+    } catch (error) {
+      if (!Error.isError(error) || !error.message.includes('active writer')) {
+        throw error;
+      }
+    }
+  }
+  return 'queued';
+}
+
+/** @param {ChatSession|null} session */
+async function daemon(session) {
+  if (
+    currentAgent() !== 'primary' &&
+    (!process.env.CODEX_HOME ||
+      process.env.CODEX_HOME === join(homedir(), '.codex') ||
+      !process.env.GLEAM_APPS_HOME)
+  ) {
+    throw Error('Use a separate Codex home and apps directory for this agent.');
+  }
+  const socket = join(
+    process.env.CODEX_HOME || join(homedir(), '.codex'),
+    'app-server-control/app-server-control.sock',
+  );
+  if (!existsSync(socket)) {
+    await promisify(execFile)('codex', ['app-server', 'daemon', 'start'], { timeout: 20_000 });
+  }
+  return connect(socket, session);
+}
+
+/** @param {{stdout:NodeJS.ReadableStream,stdin:{write:(line:string)=>unknown,writable:boolean}}} channel @param {import('./routes.mjs').Routes} routes @param {Buffer|null|undefined} key */
+export function watch(channel, routes, open = daemon, key) {
+  const primary = currentAgent() === 'primary';
+  // A secondary session can only accept individually paired device keys.
+  if (!primary) {
+    key = randomBytes(32);
+  }
+  const phones = () => active(routes.home);
+  const session = key
+    ? new ChatSession(key, primary && open === daemon ? undefined : async () => ({}))
+    : null;
+  if (session) {
+    // A paired Mac shares its local cache with Electron. Isolate other agents
+    // and test fixtures in their own profiles.
+    const shared =
+      primary &&
+      open === daemon &&
+      process.platform === 'darwin' &&
+      !process.env.GLEAM_RUNNER_ROOT &&
+      !process.env.GLEAM_TEST &&
+      !process.env.GLEAM_RELAY_HOME &&
+      (!process.env.CODEX_HOME || process.env.CODEX_HOME === join(homedir(), '.codex'));
+    const profile = shared
+      ? join(homedir(), 'Library', 'Application Support', 'Gleam')
+      : routes.home;
+    if (shared && !existsSync(profile)) {
+      try {
+        mkdirSync(profile, { mode: 0o700, recursive: true });
+      } catch {
+        // The cache falls back to memory.
+      }
+    }
+    session.blockers = new Blockers(join(profile, 'blockers.sqlite'));
+    session.exchange = (input) => exchange(routes, input);
+  }
+  /** @type {ReturnType<typeof daemon>|undefined} */
+  let connection;
+  async function clientForRelay() {
+    const previous = connection;
+    if (previous && !(await previous).closed) {
+      return previous;
+    }
+    if (previous !== connection) {
+      return clientForRelay();
+    }
+    connection = open(session).catch((error) => {
+      connection = undefined;
+      throw error;
+    });
+    return connection;
+  }
+  let previous = '';
+  let updating = false;
+  async function directory() {
+    if (!key || updating) {
+      return;
+    }
+    updating = true;
+    let client;
+    try {
+      client = await clientForRelay();
+      const companion = primary && open === daemon ? await desktop({ directory: true }) : {};
+      const threads = await conversationDirectory(client.rpc, routes, companion.projects);
+      const waiting = new Set(companion.waiting);
+      for (const { request } of session?.requests.values() ?? []) {
+        const prompt = /** @type {import('../codex/types.ts').Request} */ (request);
+        if (!prompt.questions.some((q) => q.secret)) {
+          waiting.add(prompt.threadId);
+        }
+      }
+      const blockers = session?.blockers?.snapshot();
+      for (const chat of threads.threads) {
+        const blocker = blockers?.get(chat.id);
+        if (blocker && !chat.active) {
+          Object.assign(chat, blocker);
+        }
+        if (waiting.has(chat.id)) {
+          Object.assign(chat, { waiting: true });
+        }
+      }
+      const paired = phones();
+      const signature = JSON.stringify([threads, paired.map((d) => d.id)]);
+      if (signature !== previous) {
+        const legacy = primary ? sealDirectory(threads, key) : undefined;
+        const directory =
+          paired.length || !primary
+            ? JSON.stringify({
+                legacy,
+                ...Object.fromEntries(paired.map((d) => [d.id, sealDirectory(threads, d.key)])),
+              })
+            : legacy;
+        channel.stdin.write(JSON.stringify({ directory }) + '\n');
+        previous = signature;
+      }
+    } catch {
+      console.error('Thread refresh unavailable.');
+    } finally {
+      updating = false;
+    }
+  }
+  if (session) {
+    session.changed = () => void directory();
+  }
+  const refresh = setInterval(directory, 12_000);
+  void directory();
+  /** @type {import("./contracts.ts").Delivery[]} */
+  let events = [];
+  let working = false;
+  async function processEvents() {
+    if (working || !events.length) {
+      return;
+    }
+    working = true;
+    let client;
+    try {
+      const blocked = new Set();
+      for (const event of events) {
+        // A catalog receipt alone never authorizes a turn.
+        if (!key || !(event.sealed || event.target)) {
+          continue;
+        }
+        if (blocked.has(event.thread)) {
+          continue;
+        }
+        try {
+          const sender = [
+            ...(primary ? [key] : []),
+            ...phones()
+              .filter((d) => !d.readOnly)
+              .map((d) => d.key),
+          ].find((candidate) => {
+            try {
+              if (event.sealed) {
+                readCommand(event, candidate, routes.agent);
+              } else {
+                readTarget(event, candidate, routes.agent);
+              }
+              return true;
+            } catch {
+              return false;
+            }
+          });
+          if (!sender) {
+            continue;
+          }
+          client ??= await clientForRelay();
+          const state = await deliver(routes, event, client.rpc, sender);
+          if (state && event.state !== state) {
+            channel.stdin.write(JSON.stringify({ receipt: event.receipt, state }) + '\n');
+            if (state === 'started' && routes.created(event.receipt)) {
+              void directory();
+            }
+          }
+        } catch (error) {
+          if (event.thread) {
+            blocked.add(event.thread);
+          }
+          console.error(
+            'Codex delivery paused for',
+            event.id,
+            Error.isError(error) ? error.message.slice(0, 180) : 'Unknown error',
+          );
+        }
+      }
+    } finally {
+      working = false;
+    }
+  }
+  const timer = setInterval(processEvents, 3000);
+  const lines = createInterface({ input: channel.stdout });
+  lines.on('line', (line) => {
+    const data = JSON.parse(line);
+    if (data.chat) {
+      if (!session) {
+        return;
+      }
+      void clientForRelay()
+        .then(async (c) => {
+          if (!key) {
+            return null;
+          }
+          for (const phone of [...(primary ? [{ key, readOnly: false }] : []), ...phones()]) {
+            try {
+              return await session.handle(data.sealed, c.rpc, phone.key, phone.readOnly);
+            } catch {
+              continue;
+            }
+          }
+          return null;
+        })
+        .catch(() => null)
+        .then((sealed) => {
+          if (channel.stdin.writable) {
+            channel.stdin.write(JSON.stringify({ chat: data.chat, sealed }) + '\n');
+          }
+        });
+      return;
+    }
+    events = data;
+    void processEvents();
+  });
+  lines.on('close', () => {
+    clearInterval(timer);
+    clearInterval(refresh);
+    connection?.then((c) => c.close()).catch(() => {});
+  });
+}
+
+/** @param {string} host */
+export function sshRelay(host) {
+  process.umask(0o077);
+  const ssh = spawn(
+    'ssh',
+    [
+      '-T',
+      '-o',
+      'BatchMode=yes',
+      '-o',
+      'ConnectTimeout=10',
+      '-o',
+      'ServerAliveInterval=15',
+      '-o',
+      'ServerAliveCountMax=2',
+      host,
+      'env GLEAM_AGENT=' +
+        currentAgent() +
+        ' PATH=/opt/homebrew/bin:$PATH node ~/Projects/gleam/mobile/watch.mjs',
+    ],
+    { stdio: ['pipe', 'pipe', 'inherit'] },
+  );
+  ssh.on('exit', () => process.exit(1));
+  const path = join(homedir(), '.gleam-mobile/phone.key');
+  watch(
+    ssh,
+    new Routes(),
+    daemon,
+    currentAgent() === 'primary' && existsSync(path) ? readFileSync(path) : null,
+  );
+}

@@ -1,0 +1,101 @@
+import { Button, accents, DropdownMenu } from '@nkzw/design';
+import { ArchiveIcon } from '@phosphor-icons/react/Archive';
+import { CaretDownIcon } from '@phosphor-icons/react/CaretDown';
+import { EnvelopeSimpleIcon } from '@phosphor-icons/react/EnvelopeSimple';
+import { EnvelopeSimpleOpenIcon } from '@phosphor-icons/react/EnvelopeSimpleOpen';
+import { FoldersIcon } from '@phosphor-icons/react/Folders';
+import { GitBranchIcon } from '@phosphor-icons/react/GitBranch';
+import { PencilSimpleIcon } from '@phosphor-icons/react/PencilSimple';
+import { TrashIcon } from '@phosphor-icons/react/Trash';
+import type { ReactElement } from 'react';
+export function Icon({
+  className = '',
+  disabled,
+  icon,
+  label,
+  onClick,
+  title = label,
+}: {
+  className?: string;
+  disabled?: boolean;
+  icon: ReactElement;
+  label: string;
+  onClick: () => void;
+  title?: string;
+}) {
+  return (
+    <Button
+      aria-label={label}
+      className={'ic ' + className}
+      disabled={disabled}
+      icon={icon}
+      iconOnly
+      onClick={onClick}
+      title={title}
+      variant="quiet"
+    />
+  );
+}
+export function Swatches({
+  label,
+  onChange,
+  value,
+}: {
+  label: string;
+  onChange: (value: string) => void;
+  value: string;
+}) {
+  return (
+    <div aria-label={label} className="swatches" role="group">
+      {accents.map((color) => (
+        <button
+          aria-label={color}
+          aria-pressed={value === color}
+          data-nkzw-accent={color}
+          key={color}
+          onClick={() => onChange(color)}
+          title={color}
+          type="button"
+        />
+      ))}
+    </div>
+  );
+}
+export function chatItems(unread: boolean, shortcut?: string) {
+  return [
+    unread
+      ? { icon: <EnvelopeSimpleOpenIcon />, label: 'Mark as read', value: 'read' }
+      : { icon: <EnvelopeSimpleIcon />, label: 'Mark as unread', value: 'unread' },
+    { icon: <PencilSimpleIcon />, label: 'Rename chat', shortcut, value: 'rename' },
+    { icon: <FoldersIcon />, label: 'Move to project', value: 'move' },
+    { icon: <GitBranchIcon />, label: 'Branch chat', value: 'branch' },
+    { icon: <ArchiveIcon />, label: 'Archive chat', separatorBefore: true, value: 'archive' },
+    { icon: <TrashIcon />, label: 'Delete chat', tone: 'danger' as const, value: 'delete' },
+  ];
+}
+export function Title({
+  action,
+  name,
+  renameShortcut,
+  unread,
+}: {
+  action: (key: string) => void;
+  name: string;
+  renameShortcut: string;
+  unread: boolean;
+}) {
+  return (
+    <DropdownMenu
+      action={action}
+      className="chatActions"
+      items={chatItems(unread, renameShortcut)}
+      label="Chat actions"
+      trigger={
+        <button className="chatTitle flat" title={name} type="button">
+          <strong>{name}</strong>
+          <CaretDownIcon size={12} weight="bold" />
+        </button>
+      }
+    />
+  );
+}

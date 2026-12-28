@@ -1,0 +1,789 @@
+import { Button, Holo, Popover, TextShimmer } from '@nkzw/design';
+import { Path } from '@nkzw/design/path';
+import { ArrowDownIcon } from '@phosphor-icons/react/ArrowDown';
+import { ArrowSquareOutIcon } from '@phosphor-icons/react/ArrowSquareOut';
+import { CaretDownIcon } from '@phosphor-icons/react/CaretDown';
+import { CaretRightIcon } from '@phosphor-icons/react/CaretRight';
+import { FolderOpenIcon } from '@phosphor-icons/react/FolderOpen';
+import { GitBranchIcon } from '@phosphor-icons/react/GitBranch';
+import { GitCommitIcon } from '@phosphor-icons/react/GitCommit';
+import { GitDiffIcon } from '@phosphor-icons/react/GitDiff';
+import { SidebarSimpleIcon } from '@phosphor-icons/react/SidebarSimple';
+import { XIcon } from '@phosphor-icons/react/X';
+import { Markdown as Stream } from '@pierre/words/react';
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, useCallback, memo } from 'react';
+import { answerText } from '../codex/blocker.ts';
+import { pendingBrowserTitle } from '../codex/browser.ts';
+import type { Agent, Item } from '../codex/types.ts';
+import type { Feedback } from '../electron/bridge.ts';
+import { NotesPanel } from '../notes/NotesPanel.tsx';
+import { flushNotes } from '../notes/state.ts';
+import {
+  ChangesCard,
+  ReviewPanel,
+  useRepo,
+  type Repo,
+  type ReviewTarget,
+} from '../review/index.tsx';
+import { Activity } from './Activity.tsx';
+import { Agents } from './AgentViews.tsx';
+import { ArtifactCard } from './ArtifactCard.tsx';
+import { reviews } from './artifacts.ts';
+import { useChatLinks } from './ChatLinks.tsx';
+import { ChatMarkdown } from './ChatMarkdown.tsx';
+import { Composer } from './Composer.tsx';
+import { MessageOutline } from './MessageOutline.tsx';
+import { Questions } from './Questions.tsx';
+import { addReference, noteReference, replyLabel, type Reference } from './references.ts';
+import { ReplyMenu, trackReplyProximity } from './ReplyMenu.tsx';
+import { ReviewHeader } from './ReviewHeader.tsx';
+import { shortcutLabel } from './shortcuts.ts';
+import type { Navigation } from './Sidebar.tsx';
+import {
+  attempt,
+  history,
+  load,
+  foldersFor,
+  isUnread,
+  reportError,
+  updateThread,
+  useWorkspace,
+  type Chat,
+  type Review,
+} from './state.ts';
+import { transition } from './transition.ts';
+import { Icon, Title } from './UI.tsx';
+
+function Repository({
+  choose,
+  folders,
+  repo,
+}: {
+  choose: (target: ReviewTarget) => void;
+  folders: Array<string>;
+  repo: Repo | null;
+}) {
+  const [open, toggle] = useState(false);
+  function go(target: ReviewTarget) {
+    toggle(false);
+    choose(target);
+  }
+  return (
+    <Popover
+      align="end"
+      className="repoDetails"
+      label="Repository details"
+      onOpenChange={toggle}
+      open={open}
+      trigger={
+        <button aria-label="Repository details" className="flat repoTrigger" type="button">
+          <GitBranchIcon size={16} />
+          <span>{repo?.branch ?? 'Folders'}</span>
+          <CaretDownIcon size={11} />
+        </button>
+      }
+    >
+      <div className="checkoutList">
+        {folders.map((path) => (
+          <button
+            className="flat row"
+            key={path}
+            onClick={() => {
+              attempt(window.gleam.open(path));
+              toggle(false);
+            }}
+            title={path}
+            type="button"
+          >
+            <FolderOpenIcon />
+            {folders.length > 1 ? (
+              <Path focusable={false} path={path} />
+            ) : (
+              <strong>{path.split(/[\\/]/).at(-1)}</strong>
+            )}
+            <i />
+            Open
+            <ArrowSquareOutIcon />
+          </button>
+        ))}
+      </div>
+      {repo && (
+        <>
+          <div className="row">
+            <GitBranchIcon />
+            <span>{repo.branch}</span>
+            <i />
+            <small>{repo.upstream}</small>
+          </div>
+          {(repo.dirty || repo.threadCommits > 0) && (
+            <button className="flat row" onClick={() => go({ scope: repo.scope })} type="button">
+              <GitDiffIcon />
+              {repo.dirty ? 'Working changes' : 'Review thread commits'}
+              <i />
+              <CaretRightIcon />
+            </button>
+          )}
+          {repo.latest && (
+            <button
+              className="flat lastCommit"
+              onClick={() => go({ scope: 'commit', sha: repo.latest!.sha })}
+              title={repo.latest.message}
+              type="button"
+            >
+              <GitCommitIcon />
+              Latest commit
+              <CaretRightIcon />
+              <small>{repo.latest.message}</small>
+            </button>
+          )}
+        </>
+      )}
+    </Popover>
+  );
+}
+type Previews = ReadonlyMap<string, NonNullable<Item['previewHint']>>;
+const Bubble = memo(function Bubble({
+  cwd,
+  item,
+  previews,
+  streaming,
+}: {
+  cwd: string;
+  item: Item;
+  previews?: Previews;
+  streaming: boolean;
+}) {
+  return (
+    <div className={item.type === 'user' ? 'mine' : 'prose'} data-phase={item.phase}>
+      {streaming ? (
+        <Stream className="nkzw-markdown" controls={false} math={false} mode="streaming">
+          {item.text}
+        </Stream>
+      ) : (
+        <ChatMarkdown
+          charts={item.type === 'assistant'}
+          cwd={cwd}
+          headingOffset={2}
+          previews={previews}
+        >
+          {item.text}
+        </ChatMarkdown>
+      )}
+    </div>
+  );
+});
+function rows(items: Array<Item>) {
+  const result: Array<{ activities?: Array<Item>; item: Item; previews?: Previews }> = [];
+  let previews: Previews | undefined;
+  for (const item of items) {
+    if (item.type === 'agent') {
+      continue;
+    }
+    if (item.type === 'activity') {
+      if (item.previewHint) {
+        previews = new Map(previews).set(item.previewHint.port, item.previewHint);
+      }
+      const last = result.at(-1);
+      if (last?.activities) {
+        last.activities.push(item);
+      } else {
+        result.push({ activities: [item], item });
+      }
+    } else if (item.text) {
+      result.push({ item, previews: item.text.includes('://') ? previews : undefined });
+    }
+  }
+  return result;
+}
+// The store replaces the transcript on every new item and streamed delta.
+// A position belongs to that snapshot, never to a later reply in the same thread.
+type ReadingPosition = { message?: string; offset: number; top: number };
+const positions = new WeakMap<Array<Item>, ReadingPosition>();
+
+function readingPosition(el: HTMLDivElement): ReadingPosition {
+  const edge = el.getBoundingClientRect().top;
+  const message = Array.from(el.querySelectorAll<HTMLElement>('[data-message-id]')).find(
+    (node) => node.getBoundingClientRect().bottom > edge,
+  );
+  return {
+    message: message?.dataset.messageId,
+    offset: message ? message.getBoundingClientRect().top - edge : 0,
+    top: el.scrollTop,
+  };
+}
+
+export function Conversation({
+  chat,
+  nav,
+  sidebar,
+}: {
+  chat: Chat;
+  nav: Navigation;
+  sidebar: boolean;
+}) {
+  const { artifacts, preferences: p, requests, visualizations } = useWorkspace();
+  const { id, notes, review } = chat;
+  const items: Array<Item> = chat.sending.length
+    ? [
+        ...chat.items,
+        ...chat.sending.map((m) => ({
+          id: m.key,
+          text: m.text,
+          turnId: m.turnId ?? m.key,
+          type: 'user' as const,
+        })),
+      ]
+    : chat.items;
+  const repo = useRepo(chat.cwd, id, chat.revision);
+  const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
+  const { references } = chat;
+  function attach(reference: Reference) {
+    updateThread(id, { references: addReference(references, reference) });
+  }
+  const [feedback, setFeedback] = useState<Feedback>();
+  const openMockups = new Set(chat.mockups?.map((m) => 'mockup:' + m.itemId + ':' + m.path));
+  const [above, setAbove] = useState(false);
+  const count = chat.visibleCount ?? 60;
+  const scroll = useRef<HTMLDivElement>(null);
+  const tracking = useRef(true);
+  const pinnedTop = useRef(0);
+  const transcript = useRef(chat.items);
+  const reading = useRef<ReadingPosition | undefined>(undefined);
+  useLayoutEffect(() => {
+    transcript.current = chat.items;
+  }, [chat.items]);
+  const groups = rows(
+    items.filter(
+      (item) =>
+        !item.questions?.length || !requests.some((r) => r.threadId === id && r.itemId === item.id),
+    ),
+  );
+  const agents = new Map<string, Agent>();
+  for (const item of items) {
+    for (const agent of item.agents ?? []) {
+      agents.set(agent.id, agent);
+    }
+  }
+  for (const agent of chat.agents) {
+    agents.set(agent.id, agent);
+  }
+  const question = requests.find((r) => r.threadId === id || agents.has(r.threadId));
+  const lastPrompt = groups.findLastIndex(({ item }) => item.type === 'user');
+  const prompt = groups[lastPrompt]?.item.text ?? '';
+  const work = /\b(mock[ -]?ups?|design variants)\b/i.test(prompt)
+    ? 'Preparing mockups…'
+    : /\breports?\b/i.test(prompt)
+      ? 'Preparing a report…'
+      : null;
+  const pending = chat.active || chat.pending;
+  const folders = [...new Set([chat.cwd, ...(foldersFor(chat) ?? [])].filter(Boolean))];
+  function follow() {
+    reading.current = undefined;
+    setAbove(false);
+    tracking.current = true;
+    scrollToBottom();
+  }
+  function scrollToBottom() {
+    const el = scroll.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+      pinnedTop.current = el.scrollTop;
+    }
+  }
+  // Restore before the outline measures. Reapply the message offset when
+  // previews above it finish loading, until the reader moves elsewhere.
+  const restoreScroll = useCallback((el: HTMLDivElement | null) => {
+    scroll.current = el;
+    if (!el) {
+      return;
+    }
+    reading.current = positions.get(transcript.current);
+    tracking.current = !reading.current;
+    const align = () => {
+      const saved = reading.current;
+      if (tracking.current) {
+        scrollToBottom();
+      } else if (saved && el.scrollTop === pinnedTop.current) {
+        const anchor =
+          saved.message &&
+          el.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(saved.message)}"]`);
+        el.scrollTop = anchor
+          ? el.scrollTop +
+            anchor.getBoundingClientRect().top -
+            el.getBoundingClientRect().top -
+            saved.offset
+          : saved.top;
+        pinnedTop.current = el.scrollTop;
+        setAbove(el.scrollHeight - el.clientHeight - el.scrollTop >= 40);
+      }
+    };
+    align();
+    const observer = new ResizeObserver(align);
+    observer.observe(el.firstElementChild!);
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      if (!tracking.current) {
+        positions.set(transcript.current, reading.current ?? readingPosition(el));
+      } else {
+        positions.delete(transcript.current);
+      }
+      scroll.current = null;
+    };
+  }, []);
+  // The composer can shrink and the new message can arrive in the same frame.
+  // Pin the new row before the browser delivers the scroll event from that resize.
+  const latest = groups.at(-1)?.item.id;
+  useLayoutEffect(() => {
+    if (tracking.current) {
+      scrollToBottom();
+    }
+  }, [latest, pending]);
+  const { changeCard } = chat;
+  const summary = repo?.files.length ? repo.revision : undefined;
+  useEffect(() => {
+    if (!repo || !chat.loaded || pending || changeCard?.revision === summary) {
+      return;
+    }
+    if (!summary) {
+      updateThread(id, { changeCard: undefined });
+    } else if (latest) {
+      updateThread(id, { changeCard: { after: latest, revision: summary } });
+    }
+  }, [id, repo, chat.loaded, pending, changeCard, latest, summary]);
+  const messageId = chat.jumpToMessage;
+  const requested = chat.jumpToMockup;
+  const marker = requested && 'mockup:' + requested.itemId + ':' + requested.path;
+  const [manualTarget, setTarget] = useState<string>();
+  const target =
+    messageId && groups.slice(-count).some(({ item }) => item.id === messageId)
+      ? messageId
+      : marker && openMockups.has(marker)
+        ? marker
+        : manualTarget;
+  const fetching = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const itemId = messageId ?? requested?.itemId;
+    if (!itemId || !chat.loaded || chat.loading) {
+      return;
+    }
+    const index = groups.findIndex(({ item }) => item.id === itemId);
+    if (index < 0 && chat.cursor) {
+      if (fetching.current === itemId) {
+        return;
+      }
+      fetching.current = itemId;
+      attempt(
+        history(chat, itemId)
+          .catch((error) => {
+            updateThread(id, { jumpToMessage: undefined, jumpToMockup: undefined });
+            throw error;
+          })
+          .finally(() => {
+            fetching.current = undefined;
+          }),
+      );
+    } else if (
+      index < 0 ||
+      (!messageId && !chat.mockups?.some((m) => m.path === requested?.path))
+    ) {
+      updateThread(id, { jumpToMessage: undefined, jumpToMockup: undefined });
+    } else if (groups.length - index > count) {
+      updateThread(id, { visibleCount: groups.length - index });
+    }
+  }, [chat, groups, requested, id, count, messageId]);
+  useLayoutEffect(() => {
+    if (!target) {
+      return;
+    }
+    const el = scroll.current!;
+    const message = el.querySelector<HTMLElement>(
+      `[data-${messageId ? 'message' : 'prompt'}-id="${CSS.escape(target)}"]`,
+    );
+    if (message) {
+      reading.current = undefined;
+      tracking.current = false;
+      el.scrollTop += message.getBoundingClientRect().top - el.getBoundingClientRect().top - 16;
+      tracking.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 10;
+      setAbove(!tracking.current);
+    }
+    if (target === marker || target === messageId) {
+      updateThread(id, { jumpToMessage: undefined, jumpToMockup: undefined });
+    }
+    setTarget(undefined);
+  }, [target, marker, id, messageId]);
+  async function jump(promptId: string) {
+    if (openMockups.has(promptId)) {
+      setTarget(promptId);
+      return;
+    }
+    const all = items.some((item) => item.id === promptId)
+      ? groups
+      : rows(await history(chat, promptId));
+    const index = all.findIndex(({ item }) => item.id === promptId);
+    if (index < 0 || !scroll.current) {
+      return;
+    }
+    const needed = all.length - index;
+    if (needed > count) {
+      updateThread(id, { visibleCount: needed });
+    }
+    setTarget(promptId);
+  }
+  async function older() {
+    const el = scroll.current!;
+    const y = el.scrollHeight - el.scrollTop;
+    if (groups.length <= count) {
+      await history(chat);
+    }
+    updateThread(id, { visibleCount: count + 60 });
+    requestAnimationFrame(() => {
+      el.scrollTop = el.scrollHeight - y;
+    });
+  }
+  const expand = useCallback(
+    (view: Review) => transition(() => updateThread(id, { resume: view, review: view }), 'review'),
+    [id],
+  );
+  function code(target: ReviewTarget) {
+    expand({ kind: 'code', target });
+  }
+  const back = useCallback(
+    () => transition(() => updateThread(id, { review: undefined }), 'review'),
+    [id],
+  );
+  const toggleNotes = useCallback(async () => {
+    if (!notes || (await flushNotes())) {
+      updateThread(id, { notes: !notes });
+    }
+  }, [id, notes]);
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => {
+      if (
+        e.key !== 'Escape' ||
+        e.defaultPrevented ||
+        document.querySelector(
+          '[role=dialog],[role=menu],.nkzw-popup,.threadNameEdit,[aria-activedescendant]',
+        )
+      ) {
+        return;
+      }
+      if (references?.length) {
+        updateThread(id, {
+          references: references.length > 1 ? references.slice(0, -1) : undefined,
+        });
+      } else if (review) {
+        back();
+      } else if (notes) {
+        attempt(toggleNotes());
+      }
+    };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, [id, notes, review, references, toggleNotes, back]);
+  useEffect(() => {
+    if (chat.loaded && !chat.loading && !chat.pending && chat.active && !chat.streaming) {
+      const timer = setTimeout(() => attempt(load(id, true)), 3500);
+      return () => clearTimeout(timer);
+    }
+  }, [chat.loaded, chat.pending, chat.active, chat.streaming, chat.loading, id]);
+  const offer = useCallback(
+    (value: Feedback) =>
+      setFeedback((prev) => {
+        if (prev && prev.version >= value.version) {
+          return prev;
+        }
+        if (!value.count && !value.comments) {
+          return prev?.path === value.path ? undefined : prev;
+        }
+        return value;
+      }),
+    [],
+  );
+  const roots = [artifacts, visualizations];
+  const { collapseImage, handlers, imageExpanded, images, overlay } = useChatLinks(
+    chat.cwd,
+    roots,
+    code,
+  );
+  const empty = chat.loaded && !items.length && !pending;
+  const preview = review?.kind === 'page' ? review : null;
+  return (
+    <div className="threadRoot" data-note={notes}>
+      <main className="chat" data-full={!!review || imageExpanded}>
+        {!imageExpanded && !review && (
+          <header className="row top">
+            {!sidebar && (
+              <Icon icon={<SidebarSimpleIcon />} label="Show projects" onClick={nav.toggle} />
+            )}
+            <Title
+              action={(key) => nav.action(chat, key)}
+              name={chat.title}
+              renameShortcut={shortcutLabel(p.shortcuts, 'rename')}
+              unread={isUnread(chat)}
+            />
+            <i />
+            {!!agents.size && (
+              <Agents
+                agents={[...agents.values()]}
+                onAsk={(agent) =>
+                  attach({
+                    id: 'agent:' + agent.id,
+                    label: agent.name,
+                    text:
+                      'Agent ' +
+                      agent.name +
+                      ' (' +
+                      agent.id +
+                      ') ' +
+                      (agent.message ?? '').slice(0, 6000),
+                  })
+                }
+              />
+            )}
+            {!!folders.length && <Repository choose={code} folders={folders} repo={repo} />}
+            {chat.resume ? (
+              <Button onClick={() => expand(chat.resume!)} variant="quiet">
+                Resume review
+              </Button>
+            ) : repo && (repo.latest || repo.dirty) ? (
+              <Icon
+                icon={<GitDiffIcon />}
+                label="Review code"
+                onClick={() => code({ scope: repo.scope, sha: repo.latest?.sha })}
+              />
+            ) : null}
+          </header>
+        )}
+        <div className="transcript">
+          <div
+            className="scroll"
+            data-following={!above}
+            {...handlers}
+            onScroll={(e) => {
+              const el = e.currentTarget;
+              // A queued scroll event may arrive after an inline preview grew
+              // but before its resize observer has pinned the new bottom.
+              if ((tracking.current || reading.current) && el.scrollTop === pinnedTop.current) {
+                return;
+              }
+              reading.current = undefined;
+              tracking.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+              setAbove(!tracking.current);
+            }}
+            ref={restoreScroll}
+          >
+            <div className="messages">
+              {empty && (
+                <div className="empty">
+                  <Holo>Think, Explore, Review</Holo>
+                </div>
+              )}
+              {(chat.cursor || groups.length > count) && (
+                <Button action={() => older().catch(reportError)} variant="quiet">
+                  Earlier messages
+                </Button>
+              )}
+              {groups.slice(-count).map(({ activities, item, previews }, index, all) => {
+                const streaming =
+                  !!pending && index === all.length - 1 && item.type === 'assistant';
+                if (streaming && pendingBrowserTitle(item)) {
+                  return null;
+                }
+                const links =
+                  item.type === 'assistant' && item.text.includes('](')
+                    ? reviews(item.text, roots)
+                    : [];
+                return (
+                  <Fragment key={item.id}>
+                    {activities ? (
+                      <Activity items={activities} />
+                    ) : (
+                      <div
+                        className={item.type === 'user' ? 'message userMessage' : 'message'}
+                        data-message-id={item.id}
+                        data-prompt-id={item.type === 'user' ? item.id : undefined}
+                        onPointerMove={
+                          item.type === 'assistant' && !streaming ? trackReplyProximity : undefined
+                        }
+                      >
+                        <Bubble
+                          cwd={chat.cwd}
+                          item={
+                            streaming
+                              ? { ...item, text: answerText(item.text, item.phase, true) }
+                              : item
+                          }
+                          previews={previews}
+                          streaming={streaming}
+                        />
+                        {item.type === 'assistant' && !streaming && (
+                          <ReplyMenu
+                            onAsk={() =>
+                              attach({
+                                id: 'reply:' + item.id,
+                                label: replyLabel(item.text),
+                                text: 'Regarding this earlier reply: ' + item.text.slice(0, 6000),
+                              })
+                            }
+                            onBranch={
+                              item.turnId &&
+                              !(pending && item.turnId === (chat.turnId ?? all.at(-1)?.item.turnId))
+                                ? () => nav.action(chat, 'branch', item.turnId)
+                                : undefined
+                            }
+                            text={item.text}
+                          />
+                        )}
+                        {links.map((link) => (
+                          <ArtifactCard
+                            chat={chat}
+                            earlier={index + groups.length - all.length < lastPrompt}
+                            expand={expand}
+                            feedback={offer}
+                            itemId={item.id}
+                            key={link.path}
+                            link={link}
+                            marker={`mockup:${item.id}:${link.path}`}
+                            prefs={p}
+                          />
+                        ))}
+                      </div>
+                    )}
+                    {changeCard?.after === item.id && changeCard.revision === summary && (
+                      <ChangesCard
+                        key={summary}
+                        onDismiss={() =>
+                          updateThread(id, { changeCard: { ...changeCard, after: null } })
+                        }
+                        onOpen={code}
+                        repo={repo}
+                      />
+                    )}
+                  </Fragment>
+                );
+              })}
+              {(!question || question.nonBlocking) && (chat.active || chat.loading) && (
+                <div
+                  className="thinking"
+                  data-opening={(!chat.loaded && !items.length && chat.loading) || undefined}
+                  role="status"
+                >
+                  <TextShimmer variant={work && !chat.loading ? 'pearl' : 'silver'}>
+                    {chat.loading && !chat.loaded ? 'Opening chat…' : (work ?? 'Working…')}
+                  </TextShimmer>
+                </div>
+              )}
+            </div>
+          </div>
+          {images}
+          {overlay}
+          {chat.loaded && (
+            <MessageOutline
+              cursor={chat.cursor}
+              following={!above}
+              items={items}
+              onChange={(promptId) => attempt(jump(promptId))}
+              openMockups={openMockups}
+              outline={chat.outline}
+              roots={roots}
+              scroll={scroll}
+              threadId={id}
+            />
+          )}
+        </div>
+        {!imageExpanded && !review && above && (
+          <Icon
+            className="follow"
+            icon={<ArrowDownIcon />}
+            label="Return to latest"
+            onClick={follow}
+          />
+        )}
+        {review && (
+          <div className="reviewShell">
+            <ReviewHeader back={back}>
+              {preview && (
+                <>
+                  <strong>{preview.label}</strong>
+                  <i />
+                  <Icon
+                    icon={<ArrowSquareOutIcon />}
+                    label="Open in browser"
+                    onClick={() => attempt(window.gleam.open(preview.page.url))}
+                  />
+                </>
+              )}
+              {review.kind === 'code' && <div className="reviewToolbar" ref={setToolbar} />}
+            </ReviewHeader>
+            {review.kind === 'code' && (
+              <ReviewPanel
+                onChange={code}
+                onClose={back}
+                repo={repo}
+                target={review.target}
+                toolbar={toolbar}
+              />
+            )}
+          </div>
+        )}
+        {chat.error && (
+          <div className="error row" role="alert">
+            {chat.error}
+            <i />
+            <Button onClick={() => attempt(load(id, true))} variant="quiet">
+              Retry
+            </Button>
+            <Icon
+              icon={<XIcon />}
+              label="Dismiss"
+              onClick={() => updateThread(id, { error: undefined })}
+            />
+          </div>
+        )}
+        <Composer
+          chat={chat}
+          clear={() => setFeedback(undefined)}
+          collapseImage={collapseImage}
+          feedback={
+            chat.resolvedMockups?.some(
+              (m) => m.path.replace(/\.html?$/i, '.decisions.json') === feedback?.path,
+            )
+              ? undefined
+              : feedback
+          }
+          follow={follow}
+          imageExpanded={imageExpanded}
+          select={nav.select}
+        >
+          {question && (
+            <Questions
+              agent={agents.get(question.threadId)?.name}
+              key={question.id}
+              request={question}
+            />
+          )}
+        </Composer>
+      </main>
+      {notes && (
+        <NotesPanel
+          onAttach={(note) => {
+            attach(noteReference(note));
+            if (innerWidth < 730) {
+              attempt(toggleNotes());
+            }
+          }}
+          onClose={() => attempt(toggleNotes())}
+          showExtensions={p.extensions}
+          threadId={id}
+        />
+      )}
+      <Icon
+        className={'notesToggle' + (notes ? ' opened' : '')}
+        icon={<SidebarSimpleIcon />}
+        label={notes ? 'Hide notes' : 'Open notes'}
+        onClick={() => attempt(toggleNotes())}
+      />
+    </div>
+  );
+}

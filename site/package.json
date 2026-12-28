@@ -1,0 +1,32 @@
+{
+  "name": "@nkzw/gleam-site",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vp build --config review.config.ts && vp build",
+    "deploy": "vp build --config review.config.ts && void deploy --platform cloudflare",
+    "dev": "vp build --config review.config.ts && vp dev --host 127.0.0.1",
+    "preview": "vp preview --host 127.0.0.1"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "6.0.1",
+    "@nkzw/design": "1.8.0",
+    "@nkzw/design-editor": "1.8.0",
+    "@nkzw/idee-editor": "1.3.0",
+    "@phosphor-icons/react": "2.1.10",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-fate": "3.10.0"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.4.0",
+    "@void/react": "1.21.1",
+    "oxc-transform-react": "0.164.0",
+    "sirv": "3.0.2",
+    "vite": "npm:@voidzero-dev/vite-plus-core@8.4.5000",
+    "vite-plus": "1.12.0",
+    "void": "1.21.1"
+  }
+}

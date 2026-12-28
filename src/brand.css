@@ -1,0 +1,54 @@
+@import './wordmark.css';
+
+.studio[data-look='paper'] {
+  --chrome-start: color-mix(in srgb, var(--nkzw-accent-fill) 5%, var(--back));
+  --chrome-top:
+    radial-gradient(ellipse at 19% 6%, var(--chrome-start), transparent 55%), var(--back);
+  background: var(--chrome-top);
+}
+.studio .chromeEnd {
+  --chrome-end: color-mix(in srgb, var(--nkzw-accent-fill) 5%, var(--back));
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: -1;
+  background: radial-gradient(ellipse at 0 80%, var(--chrome-end), transparent 45%);
+  border-radius: inherit;
+}
+.studio .projects > .chromeEnd,
+.studio .tintSample > .chromeEnd {
+  background: radial-gradient(ellipse at 0 95%, var(--chrome-end), transparent 75%);
+}
+.studio[data-look='paper'][data-mobile='true'] .projects {
+  background: var(--chrome-top);
+  isolation: isolate;
+}
+.studio .projects .navTools .gleamWord {
+  position: absolute;
+  left: 50%;
+  translate: -50% 0;
+}
+.studio .gleamWord {
+  --gleam-icon: 17px;
+  display: inline-flex;
+  position: relative;
+  width: fit-content;
+  color: var(--nkzw-text);
+  font-size: 18px;
+  line-height: 1;
+  font-weight: 700;
+  letter-spacing: -0.055em;
+  white-space: nowrap;
+}
+.studio .gleamWord .nkzw-holo {
+  line-height: 22px;
+  padding-left: calc(var(--gleam-icon) + 1px);
+}
+.studio .gleamWord .nkzw-holo::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: url('../scripts/gleam.svg#mark') left center/var(--gleam-icon) var(--gleam-icon)
+    no-repeat;
+}

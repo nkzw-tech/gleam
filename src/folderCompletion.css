@@ -1,0 +1,52 @@
+:is(.studio, .tour) .folderHint {
+  position: absolute;
+  right: 0;
+  overflow-x: clip;
+  white-space: pre;
+  pointer-events: none;
+  color: var(--mut);
+  font-size: var(--nkzw-editor-size);
+  line-height: var(--reading-line);
+}
+:is(.studio, .tour) .folderHint kbd {
+  position: relative;
+  top: -1px;
+}
+.studio :is(.promptText, .threadSearch) kbd {
+  border: 1px solid var(--bd);
+  border-radius: 6px;
+  padding: 1px 4px;
+  font: 11px var(--nkzw-font);
+}
+:is(.studio, .tour) .folderOptions {
+  position: absolute;
+  z-index: 5;
+  bottom: calc(100% + 20px);
+  left: 0;
+  width: min(380px, 100%);
+  background: var(--sheet);
+  border: 1px solid var(--bd);
+  box-shadow: var(--nkzw-shadow-popup);
+  padding: 4px;
+  border-radius: var(--round);
+}
+:is(.studio, .tour) .folderOptions button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px;
+  border-radius: var(--curve);
+}
+:is(.studio, .tour) .folderOptions button:is(:hover, [aria-selected='true']) {
+  background: var(--hover);
+  color: var(--accent);
+}
+:is(.studio, .tour) .folderOptions span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:is(.studio, .tour) .folderOptions kbd:first-of-type {
+  margin-left: auto;
+}
