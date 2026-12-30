@@ -4,6 +4,16 @@ Gleam brings Codex conversations, interactive reports and personal apps to Mac a
 
 ## Install Gleam
 
+On an Apple silicon Mac, install Gleam with [Homebrew](https://brew.sh/).
+
+```sh
+brew install --cask nkzw-tech/tap/gleam
+```
+
+Without Homebrew, download the Mac zip from [GitHub Releases](https://github.com/nkzw-tech/gleam/releases), unzip it and drag Gleam to Applications.
+
+## Set up iPhone, hosting or Codex skills
+
 Install the CLI with Node.js 26.12 or newer and npm on your Mac.
 
 ```sh
@@ -13,7 +23,7 @@ gleam setup
 
 Press Space to select the Mac app, iPhone app, hosting and relay, or Codex skills. Press Enter to continue.
 
-For the desktop app alone, run `gleam setup --mac` on an Apple silicon Mac with arm64 Node.js and [Homebrew](https://brew.sh/). Only the [iPhone build](ios/README.md) needs Xcode. See the [setup guide](mobile/README.md) for remote Void hosting, Linux self-hosting, pairing and updates.
+The Mac app option runs the same Homebrew install. Only the [iPhone build](ios/README.md) needs Xcode. See the [setup guide](mobile/README.md) for remote Void hosting, Linux self-hosting, pairing and updates.
 
 ## Run the desktop client
 

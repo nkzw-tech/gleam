@@ -1,5 +1,15 @@
 # Install Gleam
 
+On an Apple silicon Mac, install Gleam with [Homebrew](https://brew.sh/).
+
+```sh
+brew install --cask nkzw-tech/tap/gleam
+```
+
+Without Homebrew, download the Mac zip from [GitHub Releases](https://github.com/nkzw-tech/gleam/releases), unzip it and drag Gleam to Applications.
+
+## Set up iPhone, hosting or Codex skills
+
 Install the CLI with Node.js 26.12 or newer and npm on your Mac.
 
 ```sh

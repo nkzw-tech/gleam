@@ -714,20 +714,27 @@ function Reply({ go, id, metric }: { go: Go; id: Exclude<Thread, 'changes'>; met
         <article className="instructions">
           <h2>Install Gleam on your Mac</h2>
           <p>
-            On an Apple silicon Mac, install <a href="https://brew.sh/">Homebrew</a> and the arm64
-            version of Node.js 26.12 or newer. Run these commands in Terminal.
+            On an Apple silicon Mac, install Gleam with <a href="https://brew.sh/">Homebrew</a>.
           </p>
-          <CodeBlock code={'npm install -g @nkzw/gleam@beta\ngleam setup'} language="bash" />
+          <CodeBlock code="brew install --cask nkzw-tech/tap/gleam" language="bash" />
           <p>
-            Press Space to select <strong>Mac app</strong>, then press Enter. The CLI installs Gleam
-            through Homebrew and offers to install Codex if needed. You can skip hosting and iPhone
-            setup.
+            Without Homebrew, download the Mac zip from{' '}
+            <a href="https://github.com/nkzw-tech/gleam/releases">GitHub Releases</a>, unzip it and
+            drag Gleam to Applications.
           </p>
           <p>
-            Run <code>codex login</code> if you haven’t signed in, then open Gleam from
-            Applications. Your Codex conversations, models and settings are already there.
+            Gleam uses the <a href="https://developers.openai.com/codex/cli/">Codex CLI</a>. Run{' '}
+            <code>codex login</code> if you haven’t signed in, then open Gleam from Applications.
+            Your Codex conversations, models and settings are already there.
           </p>
           <a href="#guide">Explore the workspace →</a>
+          <h3>Set up iPhone, hosting or Codex skills</h3>
+          <p>With Node.js 26.12 or newer on your Mac, run</p>
+          <CodeBlock code={'npm install -g @nkzw/gleam@beta\ngleam setup'} language="bash" />
+          <p>
+            Press Space to select what you need, then press Enter. If you already installed Gleam,
+            skip <strong>Mac app</strong>.
+          </p>
           <h3>Host your apps on another machine</h3>
           <p>
             Select <strong>Hosting and relay</strong> during setup or run <code>gleam setup</code>

@@ -69,6 +69,11 @@
   grid-template-columns: minmax(0, 1fr);
   gap: 12px;
 }
+.instructions .nkzw-code-block :is(pre, code) {
+  white-space: pre-wrap;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
 .instructions h3 {
   margin-top: 8px;
   font-size: 16px;
