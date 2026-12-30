@@ -112,7 +112,10 @@ jobs:
         run: |
           set -euo pipefail
           ditto -x -k Gleam.zip .
-          node_modules/.bin/electron-osx-sign Gleam.app --identity="$APPLE_SIGNING_IDENTITY" --platform=darwin
+          node --input-type=module <<'JS'
+          import { sign } from '@electron/osx-sign';
+          await sign({ app: 'Gleam.app', identity: process.env.APPLE_SIGNING_IDENTITY, platform: 'darwin' });
+          JS
           codesign --verify --deep --strict Gleam.app
           codesign -dv --verbose=4 Gleam.app 2>&1 | grep -Fx "TeamIdentifier=$APPLE_TEAM_ID"
           ditto -c -k --keepParent Gleam.app submission.zip

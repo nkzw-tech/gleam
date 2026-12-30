@@ -59,6 +59,15 @@ function brew(...args) {
   try {
     const result = spawnSync('brew', args, { stdio: 'inherit' });
     if (result.error) {
+      if (
+        'code' in result.error &&
+        result.error.code === 'ENOENT' &&
+        (args.includes(cask) || args[0] === 'tap')
+      ) {
+        throw Error(
+          'Homebrew is required for automatic installation. Install it from https://brew.sh or download the Mac zip from https://github.com/nkzw-tech/gleam/releases and drag Gleam to Applications.',
+        );
+      }
       throw Error(
         'Homebrew is required. Install it from https://brew.sh and make brew available in your PATH.',
       );

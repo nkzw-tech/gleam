@@ -147,7 +147,10 @@ void test(
         env,
         stdio: 'pipe',
       });
-    assert.throws(() => cli('setup', '--mac'), /Homebrew is required/);
+    assert.throws(
+      () => cli('setup', '--mac'),
+      /Homebrew is required.*github\.com\/nkzw-tech\/gleam\/releases/,
+    );
     writeFileSync(
       join(home, 'brew'),
       '#!/bin/sh\necho "$*" >> "$HOME/log"\nif [ "$1" = install ]; then exit 1; fi\n',
