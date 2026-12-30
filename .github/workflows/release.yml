@@ -179,6 +179,20 @@ jobs:
   homebrew:
     needs: desktop
     if: "!cancelled() && needs.desktop.result == 'success'"
-    uses: ./.github/workflows/update-homebrew.yml
-    with:
-      release_tag: ${{ github.ref_name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+    steps:
+      # Run in the tap workflow's own environment so its private key stays there.
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          run=$(gh workflow run update-homebrew.yml --ref main -f release_tag="$GITHUB_REF_NAME")
+          echo "$run"
+          [[ "$run" == "https://github.com/$GH_REPO/actions/runs/"* ]]
+          gh run watch "${run##*/}" --interval 15 --exit-status
