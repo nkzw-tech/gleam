@@ -755,6 +755,17 @@ export async function create(project: Project, origin?: Chat, lastTurnId?: strin
     // Each branch has its own tab layout pointing to the same Markdown files.
     saveNotes(t.id, readNotes(origin.id));
     save('notes:' + t.id, origin.notes);
+    // Cards rediscover open choices when mounted. Keep dismissals for inherited
+    // revisions too, including those on older pages of the conversation.
+    const source = data.threads[origin.id] ?? origin;
+    const cutoff = lastTurnId
+      ? source.items.findLastIndex((item) => item.turnId === lastTurnId)
+      : source.items.length - 1;
+    const excluded = new Set(source.items.slice(cutoff + 1).map((item) => item.id));
+    const resolved = source.resolvedMockups?.filter((m) => !excluded.has(m.itemId));
+    if (resolved?.length) {
+      save('resolvedMockups:' + t.id, resolved);
+    }
   }
   if (!origin || !origin.items.length) {
     markEmpty(t.id, cwd);

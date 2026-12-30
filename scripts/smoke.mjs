@@ -836,6 +836,20 @@ try {
       await dot.waitFor();
       await marker.waitFor();
     };
+    // A branch can reopen an inherited dismissal without changing its parent.
+    await page.locator('.chatTitle').click();
+    await page.getByRole('menuitem', { exact: true, name: 'Branch chat' }).click();
+    await page.locator('.threadNameEdit:focus').waitFor();
+    await page.keyboard.insertText('Review branch');
+    await page.keyboard.press('Enter');
+    await page.locator('.chatTitle[title="Review branch"]').waitFor();
+    await btn('Mockup actions').click();
+    await page.getByText('Reopen review', { exact: true }).click();
+    await marker.waitFor();
+    assert.equal(await dot.count(), 0);
+    await page.locator('.chatTitle').click();
+    await page.getByRole('menuitem', { exact: true, name: 'Archive chat' }).click();
+    await page.locator('.navButton[title="Workspace"]').click();
     await reopen();
     await send('Implement the agreed design');
     await page.getByText('Applied the design.', { exact: true }).waitFor();
