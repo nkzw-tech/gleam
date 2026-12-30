@@ -172,8 +172,20 @@ try {
     assert.equal(await preview.count(), 0);
     assert.equal(await pending.count(), 1);
     await page.goto(origin + '/setup');
+    await page.waitForURL(origin + '/#setup');
     await page.getByRole('heading', { name: 'Install Gleam on your Mac' }).waitFor();
     const setup = await page.locator('.instructions').innerText();
+    assert.ok(
+      await page
+        .locator('.instructions pre')
+        .first()
+        .evaluate((el) => el.scrollWidth <= el.clientWidth),
+    );
+    assert.match(setup, /brew install --cask nkzw-tech\/tap\/gleam[\s\S]*npm install/);
+    assert.equal(
+      await page.getByRole('link', { name: 'GitHub Releases' }).getAttribute('href'),
+      'https://github.com/nkzw-tech/gleam/releases',
+    );
     assert.match(setup, /npm install -g @nkzw\/gleam/);
     assert.match(setup, /gleam setup/);
     assert.doesNotMatch(setup, /git clone|mobile\/bin|once .*published|\.tgz/i);
