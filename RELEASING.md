@@ -6,7 +6,7 @@ Share the archive from `out/` with the [tester guide](mobile/README.md). Test a 
 
 ## Publish a release
 
-For a beta, use a signed tag such as `v1.0.0-beta.1`. Dispatch Release on the tag with target `both` and publishing enabled. GitHub marks the release as a prerelease, npm uses `@nkzw/gleam@beta`, and Homebrew updates the regular Gleam cask. Switch the installation examples back to `@nkzw/gleam` for the first stable release.
+Publish every npm version with the `latest` dist-tag, including prereleases. The install command stays `npm install -g @nkzw/gleam`. For a beta, use a signed tag such as `v1.0.0-beta.2`. Dispatch Release on the tag with target `both` and publishing enabled. GitHub marks the release as a prerelease and Homebrew updates the regular Gleam cask.
 
 **Make `nkzw-tech/gleam` public before pushing the first release tag.** Verify that `gh repo view nkzw-tech/gleam --json visibility --jq .visibility` returns `PUBLIC` before publishing.
 

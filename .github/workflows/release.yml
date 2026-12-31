@@ -154,10 +154,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: tester-build
-      - run: |
-          channel=latest
-          if [[ "$GITHUB_REF_NAME" == *-beta.* ]]; then channel=beta; fi
-          npm publish ./nkzw-gleam-*.tgz --access public --provenance --tag "$channel"
+      - run: npm publish ./nkzw-gleam-*.tgz --access public --provenance --tag latest
   desktop:
     needs: [sign, publish]
     if: >-
