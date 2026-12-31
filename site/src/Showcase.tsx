@@ -749,7 +749,7 @@ function Reply({ go, id, metric }: { go: Go; id: Exclude<Thread, 'changes'>; met
           <a href="#guide">Explore the workspace →</a>
           <h3>Set up iPhone, hosting or Codex skills</h3>
           <p>With Node.js 26.12 or newer on your Mac, run</p>
-          <CodeBlock code={'npm install -g @nkzw/gleam@beta\ngleam setup'} language="bash" />
+          <CodeBlock code={'npm install -g @nkzw/gleam\ngleam setup'} language="bash" />
           <p>
             Press Space to select what you need, then press Enter. If you already installed Gleam,
             skip <strong>Mac app</strong>.

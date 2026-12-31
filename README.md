@@ -17,7 +17,7 @@ Without Homebrew, download the Mac zip from [GitHub Releases](https://github.com
 Install the CLI with Node.js 26.12 or newer and npm on your Mac.
 
 ```sh
-npm install -g @nkzw/gleam@beta
+npm install -g @nkzw/gleam
 gleam setup
 ```
 

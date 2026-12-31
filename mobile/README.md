@@ -13,7 +13,7 @@ Without Homebrew, download the Mac zip from [GitHub Releases](https://github.com
 Install the CLI with Node.js 26.12 or newer and npm on your Mac.
 
 ```sh
-npm install -g @nkzw/gleam@beta
+npm install -g @nkzw/gleam
 gleam setup
 ```
 
@@ -74,7 +74,7 @@ To switch between Macs, pair each with a distinct HTTPS origin and select it in 
 
 Run `gleam install ios` to repeat the build and pairing step. Xcode handles development signing. If no team appears, create an Apple Development certificate in Xcode and supply `--team YOURTEAMID`. The installer can also take `--device` with an identifier from `xcrun devicectl list devices`. Your signing key stays on your Mac. The CLI saves the team, device and unique app identifier locally.
 
-A [free Personal Team](https://developer.apple.com/support/compare-memberships/) requires reinstalling after seven days. Use `gleam update` with the phone connected to re-sign. To upgrade Gleam, run `npm install -g @nkzw/gleam@beta` followed by `gleam update`. Gleam upgrades its managed Mac cask through Homebrew, refreshes linked skills and the managed relay, and rebuilds installed apps on reachable devices. It asks before redeploying a Void host. It leaves independently installed tools and the npm CLI itself alone. Keep `~/.gleam-mobile` backed up and do not delete the installed app between builds.
+A [free Personal Team](https://developer.apple.com/support/compare-memberships/) requires reinstalling after seven days. Use `gleam update` with the phone connected to re-sign. To upgrade Gleam, run `npm install -g @nkzw/gleam` followed by `gleam update`. Gleam upgrades its managed Mac cask through Homebrew, refreshes linked skills and the managed relay, and rebuilds installed apps on reachable devices. It asks before redeploying a Void host. It leaves independently installed tools and the npm CLI itself alone. Keep `~/.gleam-mobile` backed up and do not delete the installed app between builds.
 
 ## Connect to Void
 

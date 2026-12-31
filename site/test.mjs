@@ -187,8 +187,7 @@ try {
       await page.getByRole('link', { name: 'GitHub Releases' }).getAttribute('href'),
       'https://github.com/nkzw-tech/gleam/releases',
     );
-    assert.match(setup, /npm install -g @nkzw\/gleam/);
-    assert.match(setup, /gleam setup/);
+    assert.match(setup, /npm install -g @nkzw\/gleam\s+gleam setup/);
     assert.doesNotMatch(setup, /git clone|mobile\/bin|once .*published|\.tgz/i);
     await page.getByRole('link', { name: /Pair your iPhone/ }).click();
     await page.getByRole('heading', { name: 'Pair an iPhone' }).waitFor();
