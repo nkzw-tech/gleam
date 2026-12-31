@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, writeFile, rm, symlink, mkdir } from 'node:fs/promises';
+import { chmod, mkdtemp, writeFile, rm, symlink, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'vite-plus/test';
-import { review } from '../review/main.ts';
+import { review, repositories, trackRepositories } from '../review/main.ts';
 import type { ReviewMethods } from '../review/types.ts';
 
 async function fixture(t: TestContext) {
@@ -123,4 +123,50 @@ test('thread attribution excludes unrelated and concurrent commits', async (t) =
     [true, false, true, true],
   );
   assert.equal((await request('status', { threadId: 'two' }))?.threadCommits, 0);
+});
+
+test('same-size edits invalidate dismissal even when line counts stay the same', async (t) => {
+  const { commit, cwd, request, save } = await fixture(t);
+  await save('palette', 'gray');
+  await commit('base');
+  const revision = async () => (await request('status'))!.revision;
+  for (const file of ['palette', 'draft', 'binary']) {
+    const prefix = file === 'binary' ? '\0' : '';
+    await save(file, prefix + 'teal');
+    const first = await revision();
+    assert.equal(await revision(), first);
+    await save(file, prefix + 'pink');
+    assert.notEqual(await revision(), first);
+    await save(file, prefix + 'teal');
+    assert.equal(await revision(), first);
+  }
+  const beforeMode = await revision();
+  await chmod(join(cwd, 'draft'), 0o755);
+  assert.notEqual(await revision(), beforeMode);
+});
+test('a thread spans unique roots and keeps committed and working scopes together', async (t) => {
+  const a = await fixture(t),
+    b = await fixture(t);
+  const dir = join(a.cwd, '..');
+  await mkdir(join(a.cwd, 'src'));
+  const roots = [a.cwd, b.cwd, join(a.cwd, 'src'), b.cwd, dir];
+  for (const repo of [a, b]) {
+    await repo.save('a', 'a');
+    await repo.commit('base');
+  }
+  await trackRepositories(roots, 'one', dir, 'begin');
+  for (const repo of [a, b]) {
+    await repo.save('a', 'b');
+    await repo.commit('change');
+    await repo.save('draft', 'x');
+  }
+  await trackRepositories(roots, 'one', dir, 'finish');
+  const result = await repositories(roots, 'one', dir);
+  assert.equal(result.length, 2);
+  assert.notEqual(result[0].label, result[1].label);
+  for (const repo of result) {
+    assert.equal(repo.threadCommits, 1);
+    assert.equal(repo.threadFiles[0].path, 'a');
+    assert.equal(repo.files[0].path, 'draft');
+  }
 });

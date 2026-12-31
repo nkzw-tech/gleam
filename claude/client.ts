@@ -3,20 +3,17 @@ import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { CodexAPI, CodexEvent, Model } from '../codex/types.ts';
+import type { AgentAPI, AgentEvent, CallAgent, Model, Usage } from '../agent/protocol.ts';
 import { claudeSocket, connectClaude } from '../mobile/claude-channel.mjs';
 import { discoverModels } from './models.ts';
+import { discoverUsage } from './probe.ts';
 
-type Method = keyof CodexAPI;
-type Call = <M extends Method>(
-  method: M,
-  params: CodexAPI[M]['params'],
-) => Promise<CodexAPI[M]['result']>;
+type Method = keyof AgentAPI;
 type Options = {
   binary: string;
   data: string;
   dir: string;
-  emit: (event: CodexEvent) => void;
+  emit: (event: AgentEvent) => void;
   instructions: string;
   remote?: { token: string; url: string };
 };
@@ -27,15 +24,47 @@ export class ClaudeClient {
   private link?: Promise<Link>;
   private stopped = false;
   private catalog?: Promise<Array<Model>>;
+  private nextUsage = 0;
+  private usageTimer?: NodeJS.Timeout;
   constructor(options: Options) {
     this.options = options;
   }
   close() {
     this.stopped = true;
+    clearTimeout(this.usageTimer);
     void this.link?.then(
       (link) => link.close(),
       () => {},
     );
+  }
+  private refreshUsage(afterTurn = false) {
+    if (this.stopped) {
+      return;
+    }
+    const wait = this.nextUsage - Date.now();
+    if (wait > 0) {
+      if (afterTurn && !this.usageTimer) {
+        this.usageTimer = setTimeout(() => this.refreshUsage(), wait);
+      }
+      return;
+    }
+    clearTimeout(this.usageTimer);
+    this.usageTimer = undefined;
+    this.nextUsage = Date.now() + 30_000;
+    const read = this.options.remote ? this.rpc('usage', {}) : discoverUsage(this.options.binary);
+    void read.then((usage) => this.publishUsage(usage)).catch(() => {});
+  }
+  private publishUsage(usage: Usage) {
+    if (this.stopped || !usage) {
+      return;
+    }
+    const resets = [usage.primary?.reset, usage.secondary?.reset];
+    for (const time of resets) {
+      if (time && time > Date.now()) {
+        this.nextUsage = Math.min(this.nextUsage, time);
+      }
+    }
+    this.options.emit({ provider: 'claude', type: 'usage', usage });
   }
   private async open() {
     const { binary, data, dir, emit, instructions, remote } = this.options;
@@ -44,7 +73,12 @@ export class ClaudeClient {
       let connected = false;
       const link = connectClaude(
         data,
-        emit,
+        (event) => {
+          if (event.type === 'completed') {
+            this.refreshUsage(true);
+          }
+          emit(event);
+        },
         () => {
           if (connected) {
             this.link = undefined;
@@ -91,7 +125,7 @@ export class ClaudeClient {
     }
     throw Error('Could not start the local Claude Code host.');
   }
-  private async rpc(method: Method, params: CodexAPI[Method]['params']) {
+  private async rpc(method: Method, params: AgentAPI[Method]['params']) {
     this.link ??= this.open().catch((error) => {
       this.link = undefined;
       throw error;
@@ -99,8 +133,8 @@ export class ClaudeClient {
     return (await this.link).call(method, params);
   }
   // Keep the existing Codex catalog cursor. Add Claude rows only on page one.
-  with(base: Call): Call {
-    const invoke = async (method: Method, params: CodexAPI[Method]['params']) => {
+  with(base: CallAgent): CallAgent {
+    const invoke = async (method: Method, params: AgentAPI[Method]['params']) => {
       const p = params as {
         claudeOnly?: boolean;
         cursor?: string;
@@ -110,6 +144,9 @@ export class ClaudeClient {
         parentId?: string;
         threadId?: string;
       };
+      if (method === 'usage') {
+        this.refreshUsage();
+      }
       const target = p.threadId ?? p.parentId ?? p.id;
       if (['phoneRead', 'phoneSend'].includes(method)) {
         throw Error('Unsupported desktop action.');
@@ -145,12 +182,18 @@ export class ClaudeClient {
         throw Error('Choose a Codex model for this chat.');
       }
       if (method === 'models') {
-        this.catalog ??= this.options.remote
-          ? this.rpc('models', {}).catch((error) => {
+        if (!this.catalog) {
+          if (this.options.remote) {
+            this.refreshUsage();
+            this.catalog = this.rpc('models', {}).catch((error) => {
               this.catalog = undefined;
               throw error;
-            })
-          : discoverModels(this.options.binary);
+            });
+          } else {
+            this.nextUsage = Date.now() + 30_000;
+            this.catalog = discoverModels(this.options.binary, (usage) => this.publishUsage(usage));
+          }
+        }
         const [other, models] = await Promise.all([
           base('models', {}).catch(() => []),
           this.catalog,
@@ -169,7 +212,7 @@ export class ClaudeClient {
       }
       if (method === 'list' && !target && !p.cursor) {
         const [existing, extra] = await Promise.all([
-          base('list', params as CodexAPI['list']['params']).catch(() => ({
+          base('list', params as AgentAPI['list']['params']).catch(() => ({
             cursor: null,
             threads: [],
           })),
@@ -187,6 +230,6 @@ export class ClaudeClient {
       }
       return base<Method>(method, params);
     };
-    return invoke as Call;
+    return invoke as CallAgent;
   }
 }

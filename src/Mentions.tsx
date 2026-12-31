@@ -17,11 +17,21 @@ import {
   type KeyboardEvent,
   type RefObject,
 } from 'react';
-import type { Mention, Skill } from '../codex/types.ts';
+import type { Mention, Skill } from '../agent/protocol.ts';
 import { readNotes } from '../notes/state.ts';
 import { isClaude } from './models.ts';
 import { pickerSkills } from './skillVisibility.ts';
-import { foldersFor, projectFor, rpc, save, stored, useWorkspace, type Chat } from './state.ts';
+import {
+  foldersFor,
+  projectFor,
+  rpc,
+  save,
+  stored,
+  readChat,
+  useDirectory,
+  useWorkspace,
+  type Chat,
+} from './state.ts';
 import './mentions.css';
 
 type Option = Mention & { detail: string };
@@ -137,8 +147,8 @@ export function useMentions(
 ) {
   const {
     preferences: { skillVisibility },
-    threads,
   } = useWorkspace();
+  const threads = useDirectory();
   const key = 'mentions:' + chat.id;
   const [menu, setMenu] = useState<Menu>();
   const [index, pick] = useState(0);
@@ -255,7 +265,7 @@ export function useMentions(
           thread.id !== t.id &&
           matches(thread.title) &&
           (project ? projectFor(thread)?.id === project : thread.cwd === t.cwd) &&
-          thread.items.some((i) => i.type === 'assistant' && i.phase !== 'commentary')
+          readChat(thread.id)?.items.some((i) => i.type === 'assistant' && i.phase !== 'commentary')
         ) {
           rows.push({
             detail: 'Chat · Latest reply excerpt',
@@ -351,8 +361,8 @@ export function useMentions(
     }
     const excerpt =
       kind === 'chat'
-        ? threads[path]?.items
-            .findLast((i) => i.type === 'assistant' && i.phase !== 'commentary')
+        ? readChat(path)
+            ?.items.findLast((i) => i.type === 'assistant' && i.phase !== 'commentary')
             ?.text.slice(0, 2000)
         : undefined;
     const next = [...targets.filter((t) => t.label !== label), { excerpt, kind, label, path }];

@@ -4,8 +4,8 @@ import { createServer } from 'node:http';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import type { CodexEvent, Request, CodexAPI } from '../codex/types.ts';
-import type { MobileProject, MobileThread } from './bridge.ts';
+import type { AgentEvent, Request, AgentAPI } from '../agent/protocol.ts';
+import type { MobileDrop, MobileProject, MobileThread } from './bridge.ts';
 
 const home = join(homedir(), '.gleam-mobile');
 const label = 'tech.nakazawa.gleam.relay';
@@ -54,7 +54,7 @@ export async function mobileRelay(enabled?: boolean) {
   return { enabled: enabled ?? running, installed: true };
 }
 
-type Response = CodexAPI['respond']['params'];
+type Response = AgentAPI['respond']['params'];
 
 // An approval belongs to the app-server connection that received it. Offer
 // only outstanding requests, over a socket inside the paired user's private
@@ -62,11 +62,16 @@ type Response = CodexAPI['respond']['params'];
 export function desktopCompanion(
   answer: (response: Response) => Promise<void>,
   refreshBlocker: (threadId: string) => void,
+  refreshReviews: (threadId: string) => void,
   enabledAgents: () => { claude: boolean; codex: boolean },
+  applyDrop: (drop: MobileDrop) => Promise<boolean>,
 ) {
   let projects: Array<MobileProject> = [];
   let threads: Array<MobileThread> = [];
   const requests = new Map<string, Request>();
+  const insights = new Map<string, import('../agent/protocol.ts').Insight>();
+  const events = new Map<string, Array<import('../agent/protocol.ts').Item>>();
+  let limits: import('../agent/protocol.ts').Usage | undefined;
   // Wake the paired relay for desktop-only changes, including local mockups.
   // The notification carries no message content.
   let revision = 0;
@@ -89,7 +94,26 @@ export function desktopCompanion(
           throw Error();
         }
       }
-      const { answer: response, blockerChanged, directory, threadId, watch } = JSON.parse(body);
+      const {
+        answer: response,
+        blockerChanged,
+        directory,
+        drop,
+        reviewsChanged,
+        threadId,
+        watch,
+      } = JSON.parse(body);
+      if (drop) {
+        const visible = (id: string) => projects.some((p) => p.id === id && !p.removed);
+        const valid =
+          drop.type === 'project'
+            ? visible(drop.id) && (drop.before === undefined || visible(drop.before))
+            : drop.type === 'thread' &&
+              threads.some((t) => t.id === drop.id) &&
+              (drop.project === 'gleam:chats' || visible(drop.project));
+        res.end(JSON.stringify({ ok: valid && (await applyDrop(drop)) }));
+        return;
+      }
       if (typeof watch === 'number') {
         if (watchers.size >= 8) {
           res.end('{}');
@@ -111,6 +135,11 @@ export function desktopCompanion(
         return;
       }
       // Read from our local cache. The relay never supplies display text here.
+      if (reviewsChanged === true && typeof threadId === 'string') {
+        refreshReviews(threadId);
+        res.end('{}');
+        return;
+      }
       if (blockerChanged === true && typeof threadId === 'string') {
         refreshBlocker(threadId);
         res.end('{}');
@@ -129,7 +158,14 @@ export function desktopCompanion(
         (r) => (r.rootThreadId ?? r.threadId) === threadId && !r.questions.some((q) => q.secret),
       );
       if (!response) {
-        res.end(JSON.stringify({ requests: current }));
+        res.end(
+          JSON.stringify({
+            extras: events.get(threadId),
+            insight: insights.get(threadId),
+            limits,
+            requests: current,
+          }),
+        );
         return;
       }
       const request = current.find((r) => r.id === response.id);
@@ -202,7 +238,29 @@ export function desktopCompanion(
         changed();
       }
     },
-    update(event: CodexEvent) {
+    update(event: AgentEvent) {
+      if (event.type === 'threadChange' && event.change !== 'restore') {
+        insights.delete(event.threadId);
+        events.delete(event.threadId);
+      }
+      if (event.type === 'insight') {
+        insights.set(event.threadId, event.insight);
+      }
+      if (event.type === 'usage' && event.provider !== 'claude') {
+        limits = event.usage;
+      }
+      if (event.type === 'item' && event.item.id.startsWith('gleam:')) {
+        const previous = events.get(event.threadId) ?? [];
+        events.set(event.threadId, [
+          ...previous.filter((i) => i.id !== event.item.id).slice(-39),
+          event.item,
+        ]);
+      }
+      if (event.type === 'disconnected' && !event.provider) {
+        insights.clear();
+        events.clear();
+        limits = undefined;
+      }
       if (event.type === 'request') {
         requests.set(event.request.id, event.request);
         changed();

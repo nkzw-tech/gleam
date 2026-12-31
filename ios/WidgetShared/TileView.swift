@@ -6,6 +6,8 @@ struct TileView: View {
     let tile: Tile
     let family: WidgetFamily
     var now = Date()
+    var scope: String?
+    var edit: ((WidgetEdit) -> Void)?
     private var wide: Bool { family == .systemMedium }
     private var symbol: String { UIImage(systemName: app.icon) == nil ? "square.grid.2x2.fill" : app.icon }
     private var title: String { tile.title.isEmpty ? app.name : tile.title }
@@ -26,6 +28,11 @@ struct TileView: View {
             let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: date)).day ?? 0
             if days < 0 { return "Past" }
             return days == 0 ? "Today" : days == 1 ? "Tomorrow" : "\(days) days"
+        }
+        if let rows = tile.controls {
+            if rows.count == 1 && rows[0].kind == "counter" { return String(rows[0].value) }
+            let checks = rows.filter { $0.kind == "check" }
+            if !checks.isEmpty { return "\(checks.filter { $0.value == 1 }.count) of \(checks.count)" }
         }
         if let value = tile.value { return value }
         if tile.type == .progress, let v = tile.values, v.count == 2 {
@@ -97,6 +104,45 @@ struct TileView: View {
         }.lineLimit(1).minimumScaleFactor(0.72)
     }
 
+    @ViewBuilder private func action<Label: View>(_ control: WidgetControl, value: Int,
+                                                 @ViewBuilder label: () -> Label) -> some View {
+        if let scope {
+            Button(intent: ChangeWidget(scope, control: control, value: value), label: label)
+        } else if let edit {
+            Button { edit(WidgetEdit(key: control.key, kind: control.kind, value: value)) } label: { label() }
+        } else {
+            label()
+        }
+    }
+
+    private func step(_ row: WidgetControl, delta: Int) -> some View {
+        action(row, value: delta) {
+            Image(systemName: delta > 0 ? "plus" : "minus")
+                .font(.caption.bold()).foregroundStyle(color)
+                .frame(width: 28, height: 28).background(color.opacity(0.14), in: Circle())
+                .accessibilityLabel((delta > 0 ? "Increase " : "Decrease ") + row.label)
+        }
+    }
+
+    @ViewBuilder private func activity(_ counts: [Double], labels: [String]) -> some View {
+        let layout = family == .systemSmall ? AnyLayout(VStackLayout(spacing: 6)) : AnyLayout(HStackLayout(spacing: 8))
+        layout {
+            ForEach(labels.indices, id: \.self) { i in
+                let vertical = family != .systemSmall
+                let stack = vertical ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 6))
+                stack {
+                    Text(Int(counts[i]).formatted())
+                        .font(.system(size: vertical ? 30 : 17, weight: .bold, design: .rounded))
+                        .monospacedDigit().foregroundStyle([Color.blue, Color.orange, Color.purple][i])
+                    Text(labels[i]).font(.caption.weight(.medium))
+                }
+                .frame(maxWidth: .infinity, alignment: vertical ? .center : .leading)
+                .padding(.vertical, vertical ? 10 : 0)
+                .background(.background.opacity(vertical ? 0.65 : 0), in: RoundedRectangle(cornerRadius: 16))
+            }
+        }
+    }
+
     private var home: some View {
         VStack(alignment: .leading, spacing: 6) {
             if tile.type == .launcher {
@@ -110,10 +156,43 @@ struct TileView: View {
                     Text(title).font(.subheadline.weight(.semibold))
                 }
                 Spacer(minLength: 0)
-                if tile.type == .list {
-                    ForEach(Array((tile.labels ?? []).prefix(3).enumerated()), id: \.offset) { _, row in
-                        HStack(spacing: 7) {
-                            Image(systemName: "circle").font(.caption).foregroundStyle(.secondary)
+                if app.standalone == true, app.id.hasSuffix(".widget-activity"),
+                   let counts = tile.values, counts.count == 3, let labels = tile.labels, labels.count == 3 {
+                    activity(counts, labels: labels)
+                } else if let controls = tile.controls {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(controls.prefix(family == .systemLarge ? 6 : 3), id: \.key) { row in
+                            if row.kind == "check" {
+                                action(row, value: 1 - row.value) {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: row.value == 1 ? "checkmark.circle.fill" : "circle")
+                                            .foregroundStyle(color)
+                                        Text(row.label).strikethrough(row.value == 1)
+                                            .foregroundStyle(row.value == 1 ? .secondary : .primary)
+                                    }.frame(maxWidth: .infinity, minHeight: 27, alignment: .leading).contentShape(Rectangle())
+                                }
+                            } else {
+                                HStack(spacing: 4) {
+                                    Text(row.label); Spacer(minLength: 0)
+                                    step(row, delta: -1)
+                                    Text(row.value.formatted()).monospacedDigit().bold()
+                                        .frame(maxWidth: family == .systemSmall ? 25 : 42)
+                                    step(row, delta: 1)
+                                }
+                            }
+                        }
+                    }.font(.subheadline.weight(.medium)).buttonStyle(.plain)
+                } else if tile.type == .list {
+                    ForEach(Array((tile.labels ?? []).prefix(family == .systemLarge ? 6 : 3).enumerated()), id: \.offset) { index, row in
+                        if let links = tile.links, links.indices.contains(index) {
+                            Link(destination: links[index]) {
+                                HStack {
+                                    Text(row).font(.subheadline.weight(.medium))
+                                    Spacer(minLength: 4)
+                                    Image(systemName: "arrow.up.right").font(.caption)
+                                }.foregroundStyle(color)
+                            }
+                        } else {
                             Text(row).font(.subheadline.weight(.medium))
                         }
                     }
@@ -140,7 +219,7 @@ struct TileView: View {
                         }
                     }
                 }
-                if let detail = tile.detail { Text(detail).font(.caption).foregroundStyle(.primary.opacity(0.74)) }
+                if let detail = tile.detail, tile.controls == nil || family == .systemLarge { Text(detail).font(.caption).foregroundStyle(.primary.opacity(0.74)) }
             }
         }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
     }

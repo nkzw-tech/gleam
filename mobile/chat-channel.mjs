@@ -22,7 +22,7 @@ function prefix(agent = 'primary') {
     ? 'chat-'
     : 'chat-' + createHash('sha256').update(agent).digest('hex').slice(0, 12) + '-';
 }
-/** @param {(message:{chat:string,sealed:string})=>void} send */
+/** @param {(message:{chat:string,sealed:string,stream?:boolean})=>void} send */
 export function chatChannel(send, agent = 'primary') {
   const path = join(home(), prefix(agent) + process.pid + '.sock');
   const pending = new Map();
@@ -40,13 +40,17 @@ export function chatChannel(send, agent = 'primary') {
       }
     }
     const chat = randomUUID();
-    const timer = setTimeout(() => res.writeHead(504).end(), 13_000);
+    const stream = req.headers['x-gleam-stream'] === '1';
+    const timer = setTimeout(
+      () => (res.headersSent ? res.destroy() : res.writeHead(504).end()),
+      13_000,
+    );
     pending.set(chat, res);
     res.once('close', () => {
       clearTimeout(timer);
       pending.delete(chat);
     });
-    send({ chat, sealed });
+    send({ chat, sealed, stream });
   });
   server.on('error', () => console.error('Chat channel unavailable.'));
   server.listen(path);
@@ -55,18 +59,24 @@ export function chatChannel(send, agent = 'primary') {
       server.close();
       server.closeAllConnections();
     },
-    /** @param {{chat:string,sealed:string}} options */
-    reply({ chat, sealed }) {
+    /** @param {{chat:string,sealed:string,more?:boolean}} options */
+    reply({ chat, more, sealed }) {
       const res = pending.get(chat);
       if (res) {
-        res.writeHead(sealed ? 200 : 502).end(sealed || '');
+        if (more && sealed && res.req.headers['x-gleam-stream'] === '1') {
+          res.write(sealed + '\n');
+        } else if (res.headersSent) {
+          res.end(sealed || '');
+        } else {
+          res.writeHead(sealed ? 200 : 502).end(sealed || '');
+        }
       }
     },
   };
 }
 
-/** @param {string} sealed */
-export async function proxyChat(sealed, agent = 'primary') {
+/** @param {string} sealed @param {((frame:string)=>void)=} emit */
+export async function proxyChat(sealed, agent = 'primary', emit) {
   const files = readdirSync(home(), { withFileTypes: true }).filter(
     (f) =>
       f.isSocket() &&
@@ -78,7 +88,14 @@ export async function proxyChat(sealed, agent = 'primary') {
     try {
       return await new Promise((resolve, reject) => {
         const req = request(
-          { agent: false, method: 'POST', path: '/', socketPath, timeout: 14_000 },
+          {
+            agent: false,
+            headers: emit ? { 'x-gleam-stream': '1' } : {},
+            method: 'POST',
+            path: '/',
+            socketPath,
+            timeout: 14_000,
+          },
           (res) => {
             if (res.statusCode !== 200) {
               res.resume();
@@ -88,6 +105,11 @@ export async function proxyChat(sealed, agent = 'primary') {
             let data = '';
             res.on('data', (chunk) => {
               data += chunk;
+              let end;
+              while (emit && (end = data.indexOf('\n')) >= 0) {
+                emit(data.slice(0, end));
+                data = data.slice(end + 1);
+              }
             });
             res.once('error', reject);
             res.once('end', () => resolve(data));

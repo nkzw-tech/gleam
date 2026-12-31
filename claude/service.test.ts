@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test, vi } from 'vite-plus/test';
+import type { AgentEvent } from '../agent/protocol.ts';
 import { ClaudeHistory } from './history.ts';
 import { ClaudeService } from './service.ts';
 import { ClaudeWorker } from './worker.ts';
@@ -12,9 +13,54 @@ import { ClaudeWorker } from './worker.ts';
 const options = { binary: '/nonexistent', emit: () => {}, instructions: '', skillRoot: '' };
 const create = { cwd: tmpdir(), model: 'claude:sonnet', projectId: 'test' };
 
+test('phone pages bound Claude history and preserve delivery receipts across the page boundary', async () => {
+  const db = new DatabaseSync(':memory:');
+  const service = new ClaudeService(db, options);
+  try {
+    const { id: threadId } = await service.call('create', create);
+    const send = vi
+      .spyOn(ClaudeWorker.prototype, 'send')
+      .mockImplementation(async (_, id) => ({ turnId: id! }));
+    const receipt = 'a'.repeat(64);
+    const { turnId } = await service.call('phoneSend', { receipt, text: 'Ready', threadId });
+    assert.equal(send.mock.calls.length, 1);
+    const items = Array.from({ length: 41 }, (_, index) => ({
+      id: String(index),
+      text: 'Ready',
+      turnId,
+      type: index === 0 ? ('user' as const) : ('assistant' as const),
+    }));
+    vi.spyOn(ClaudeWorker.prototype, 'snapshot').mockReturnValue({
+      active: true,
+      items,
+      requests: [],
+      turnId,
+    });
+    const page = await service.call('phoneRead', { paged: true, threadId });
+    assert.equal(page.items.length, 40);
+    assert.equal(page.nextCursor, '1');
+    const older = await service.call('phoneRead', { cursor: '1', paged: true, threadId });
+    assert.deepEqual(older.items, [{ ...items[0], receipt }]);
+    assert.equal(older.nextCursor, null);
+    await assert.rejects(
+      service.call('phoneRead', { cursor: 'missing', paged: true, threadId }),
+      /Invalid cursor/,
+    );
+    assert.equal((await service.call('phoneRead', { threadId })).items.length, 41);
+  } finally {
+    service.close();
+    vi.restoreAllMocks();
+  }
+});
+
 test('Local project and read metadata survive restarts without launching Claude', async () => {
   const root = await mkdtemp(join(tmpdir(), 'gleam-meta-'));
-  const open = () => new ClaudeService(new DatabaseSync(join(root, 'state.sqlite')), options);
+  const events: Array<AgentEvent> = [];
+  const open = () =>
+    new ClaudeService(new DatabaseSync(join(root, 'state.sqlite')), {
+      ...options,
+      emit: (event) => events.push(event),
+    });
   let service = open();
   try {
     const { id: threadId, readState } = await service.call('create', create);
@@ -36,11 +82,21 @@ test('Local project and read metadata survive restarts without launching Claude'
       await service.call('mark', { expectedRevision: revision, threadId, unread: false }),
       unread,
     );
+    events.length = 0;
+    await service.call('assign', { projectId: 'other', threadId });
     await service.call('archive', { threadId });
     assert.equal((await service.call('list', {})).threads.length, 0);
     assert.equal((await service.call('list', { archived: true })).threads[0].id, threadId);
     await service.call('restore', { threadId });
     await service.call('delete', { threadId });
+    assert.deepEqual(events, [
+      { projectId: 'other', threadId, type: 'move' },
+      ...['archive', 'restore', 'delete'].map((change) => ({
+        change,
+        threadId,
+        type: 'threadChange',
+      })),
+    ]);
     await assert.rejects(service.call('read', { threadId }), /unavailable/);
   } finally {
     service.close();
@@ -65,6 +121,10 @@ test('Claude history is opt-in, and revoking access hides previously read extern
     const query = { threadId: external.id };
     await service.call('list', {});
     await assert.rejects(service.call('read', query), /unavailable/);
+    await assert.rejects(
+      service.call('inspect', { ...query, itemId: 'cmd', turnId: 'turn' }),
+      /unavailable/,
+    );
     assert.equal(list.mock.calls.length + read.mock.calls.length, 0);
     await service.call('claudeHistory', { enabled: true });
     assert.equal((await service.call('list', {})).threads.length, 2);

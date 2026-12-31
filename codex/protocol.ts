@@ -1,12 +1,16 @@
 import { homedir } from 'node:os';
+import { basename } from 'node:path';
 import { isAbsolute, resolve } from 'node:path';
-import { answerText, blockerInstruction, resolvedReview } from './blocker.ts';
+import type { Agent, AgentEvent, Item, Model, ReadState, Thread } from '../agent/protocol.ts';
+import { codexEffect, toolItem } from '../agent/tools.ts';
+import { excerpt, failure, type TurnError } from './activity.ts';
+import { answerText } from './blocker.ts';
 import { browserTitle } from './browser.ts';
 import { replyText } from './requests.ts';
-import type { Agent, Item, Model, Thread } from './types.ts';
 
 // Subset of the v2 wire format consumed by Gleam, verified against
 // codex app-server generate-ts --experimental. Keep the rest in Codex.
+export type WireStatus = { activeFlags?: ReadonlyArray<string>; type: string };
 export type WireThread = {
   agentNickname?: string;
   agentRole?: string;
@@ -18,35 +22,56 @@ export type WireThread = {
   preview?: string;
   projectId?: string;
   reasoningEffort?: string;
-  status: { type: string };
+  status: WireStatus;
   updatedAt: number;
 };
 export type WireTurn = {
-  error?: { message: string };
+  error?: TurnError;
   id: string;
   items: Array<WireItem>;
   status: string;
 };
+type ImageRef = { index: number; sourceKey?: string | null };
 export type WireItem = {
   agentPath?: string;
   agentsStates?: Record<string, { message?: string; status: string }>;
   agentThreadId?: string;
+  aggregatedOutput?: string | null;
+  arguments?: unknown;
   changes?: Array<{ path: string }>;
   clientId?: string;
   command?: string;
   commandActions?: Array<{ command?: string; name?: string; type: string }>;
-  content?: Array<{ name?: string; text?: string; type: string }>;
+  content?: Array<{
+    imageRef?: ImageRef;
+    name?: string;
+    path?: string;
+    text?: string;
+    type: string;
+  }>;
+  contentItems?: Array<{ text?: string }> | null;
   cwd?: string;
+  error?: { message: string } | null;
+
   exitCode?: number | null;
+  fragments?: Array<{ text: string }>;
   id: string;
+  imageRef?: ImageRef;
   kind?: string;
+  namespace?: string | null;
+  path?: string;
   phase?: string;
   prompt?: string;
   query?: string;
   questions?: Array<{ options: Array<string> | null; title: string }>;
   receiverThreadIds?: Array<string>;
+  result?: { content?: unknown; structuredContent?: unknown };
+  review?: string;
+  savedPath?: string;
   server?: string;
   status?: string;
+  success?: boolean | null;
+  summary?: Array<string>;
   text?: string;
   tool?: string;
   type: string;
@@ -77,40 +102,84 @@ export function toModel(m: WireModel): Model {
   };
 }
 
-// Older transcripts and thread previews can omit the relay's client ID.
-// Match only a leading instruction block, never quoted text or later examples.
-function visiblePrompt(text: string, clientId?: string) {
-  if (text.startsWith('[Gleam iPhone — ')) {
-    return text.replace(
-      /^\[Gleam iPhone — (?:use standalone HTML|follow the Gleam skill)[^\n]*\]\r?\n\r?\n/,
-      '',
-    );
-  }
-  if (text.startsWith('[Gleam app ')) {
-    const header =
-      /^\[Gleam app [a-z0-9][a-z0-9_-]{0,63}(?: at revision [a-f0-9]{64})?\]\r?\n(For local data edits,[^\n]*\n)?\r?\n/.exec(
-        text,
-      );
-    if (header && (header[1] || /^gleam-[a-f0-9]{64}$/.test(clientId ?? ''))) {
-      return text.slice(header[0].length);
-    }
-  }
-  return text.startsWith('I sent feedback from Gleam on “')
-    ? text.replace(' ' + blockerInstruction, '')
-    : text;
-}
-
 export function previewTitle(text: string) {
-  return visiblePrompt(text)
+  return text
     .trim()
     .split('\n', 1)[0]
     .replaceAll(/<((?:https?|file):\/\/[^\s<>]+)>?/gi, '$1')
     .slice(0, 120);
 }
 
+// A different client may own the prompt. Its status flags still reach list,
+// read and status notifications, but don't grant permission to answer.
+export function threadStatus(status?: WireStatus): Pick<Thread, 'active' | 'waiting'> {
+  const active = status?.type === 'active';
+  const flags = active ? status.activeFlags : undefined;
+  if (flags?.includes('waitingOnApproval')) {
+    return { active, waiting: 'approval' };
+  }
+  if (flags?.includes('waitingOnUserInput')) {
+    return { active, waiting: 'input' };
+  }
+  return { active };
+}
+
+type Lifecycle = {
+  projectId?: string | null;
+  readState?: ReadState;
+  status?: WireStatus;
+  threadId?: string;
+  threadName?: string;
+  threadSettings?: { effort?: string | null; model: string };
+};
+
+// Both clients interpret these once. The desktop reduces events immediately,
+// while the relay wakes subscribers to fetch a fresh encrypted snapshot.
+export function lifecycleEvent(method: string, p: Lifecycle): AgentEvent | undefined {
+  if (method === 'project/changed') {
+    return { type: 'projects' };
+  }
+  const { threadId } = p;
+  if (!threadId) {
+    return;
+  }
+  switch (method) {
+    case 'thread/project/updated':
+      return p.projectId === undefined
+        ? { type: 'projects' }
+        : { projectId: p.projectId ?? undefined, threadId, type: 'move' };
+    case 'thread/unarchived':
+      return { change: 'restore', threadId, type: 'threadChange' };
+    case 'thread/archived':
+      return { change: 'archive', threadId, type: 'threadChange' };
+    case 'thread/deleted':
+      return { change: 'delete', threadId, type: 'threadChange' };
+    case 'thread/reverted':
+      return { change: 'revert', threadId, type: 'threadChange' };
+    case 'thread/queue/changed':
+      return { threadId, type: 'queue' };
+    case 'thread/settings/updated':
+      if (p.threadSettings?.model) {
+        return {
+          effort: p.threadSettings.effort ?? undefined,
+          model: p.threadSettings.model,
+          threadId,
+          type: 'threadSettings',
+        };
+      }
+      break;
+    case 'thread/name/updated':
+      return p.threadName ? { threadId, title: p.threadName, type: 'title' } : undefined;
+    case 'thread/status/changed':
+      return p.status ? { ...threadStatus(p.status), threadId, type: 'status' } : undefined;
+    case 'thread/readState/changed':
+      return p.readState ? { readState: p.readState, threadId, type: 'readState' } : undefined;
+  }
+}
+
 export function toThread(t: WireThread): Thread {
   return {
-    active: t.status.type === 'active',
+    ...threadStatus(t.status),
     agentName: t.agentNickname || t.agentRole || undefined,
     cwd: t.cwd,
     effort: t.reasoningEffort ?? undefined,
@@ -227,6 +296,52 @@ export function toItem(
 ): Item | undefined {
   const base = { id: item.id, status: item.status, turnId };
   switch (item.type) {
+    case 'imageView':
+      return {
+        ...base,
+        pictures: [{ index: 0, label: basename(item.path || 'Image') }],
+        text: 'Viewed ' + basename(item.path || 'image'),
+        type: 'activity',
+      };
+    case 'imageGeneration':
+      return {
+        ...base,
+        pictures: item.status === 'failed' ? undefined : [{ index: 0, label: 'Generated image' }],
+        text: item.status === 'failed' ? 'Image generation failed.' : '',
+        type: 'assistant',
+      };
+    case 'hookPrompt': {
+      const detail = item.fragments?.map((f) => f.text).join('\n');
+      return {
+        ...base,
+        detail: detail ? excerpt(detail, 500) : undefined,
+        text: 'Hook prompt',
+        type: 'activity',
+      };
+    }
+    case 'reasoning': {
+      const summary = item.summary?.join('\n').trim();
+      return summary
+        ? { ...base, detail: excerpt(summary, 1200), text: 'Reasoning summary', type: 'activity' }
+        : undefined;
+    }
+    case 'enteredReviewMode':
+    case 'exitedReviewMode':
+      return {
+        ...base,
+        text: item.type === 'enteredReviewMode' ? 'Started code review' : 'Finished code review',
+        type: 'activity',
+      };
+    case 'contextCompaction':
+      return {
+        ...base,
+        detail:
+          item.status === 'inProgress'
+            ? 'Codex is summarizing earlier messages for the model. Your chat history stays here.'
+            : 'Codex summarized earlier messages for the model. Your chat history stays here.',
+        text: item.status === 'inProgress' ? 'Compacting context…' : 'Context compacted',
+        type: 'activity',
+      };
     case 'userMessage': {
       const body = item.content
         ?.filter((c) => c.type === 'text')
@@ -239,11 +354,18 @@ export function toItem(
         .map((c) => (c.type === 'text' ? c.text : c.type === 'skill' ? '$' + c.name : c.name || ''))
         .filter(Boolean)
         .join('\n');
-      if (text) {
+      const pictures = item.content
+        ?.filter((c) => c.type === 'image' || c.type === 'localImage')
+        .map((c, index) => ({ index, label: basename(c.path || 'Image') }));
+      if (text || pictures?.length) {
         return {
           ...base,
           ...(item.clientId && { clientId: item.clientId }),
-          text: replyText(visiblePrompt(text, item.clientId)),
+          ...(pictures?.length && { pictures }),
+          text:
+            item.clientId && !item.clientId.startsWith('gleam-question-')
+              ? text || ''
+              : replyText(text || ''),
           type: 'user',
         };
       }
@@ -259,13 +381,10 @@ export function toItem(
       return {
         ...base,
         phase: item.phase ?? undefined,
-        ...(item.text && !item.questions?.length && resolvedReview(item.text, item.phase)
-          ? { resolvedReview: resolvedReview(item.text, item.phase) }
-          : null),
         questions: item.questions?.map((q) => ({ options: q.options ?? [], title: q.title })),
         text:
           item.questions?.map((q) => q.title).join('\n\n') ||
-          answerText(item.text ?? '', item.phase),
+          answerText(item.text ?? '', item.phase, item.status === 'inProgress'),
         type: 'assistant',
       };
     }
@@ -287,18 +406,26 @@ export function toItem(
         ...base,
         command,
         exitCode: typeof item.exitCode === 'number' ? item.exitCode : undefined,
+        failure: failure(item),
+        inspector: 'command',
         previewHint: shell ? previewHint(shell, item.cwd) : undefined,
         text: commandName(item, command),
         type: 'activity',
       };
     }
     case 'mcpToolCall':
-    case 'dynamicToolCall':
+    case 'dynamicToolCall': {
+      const data = codexEffect(item);
+      if (data) {
+        return toolItem(item.id, turnId, data);
+      }
       return {
         ...base,
+        inspector: 'tool',
         text: [item.server, item.tool].filter(Boolean).join(' · '),
         type: 'activity',
       };
+    }
     case 'webSearch':
       return {
         ...base,

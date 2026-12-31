@@ -1,8 +1,9 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
-import { mkdir, open, readFile, realpath, rename, writeFile } from 'node:fs/promises';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { lstat, open, readFile, realpath } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import type { ChangedFile, DiffSection, ReviewSource } from '@nkzw/codiff-core';
 import { loadPullRequest } from './pull.ts';
 import type {
@@ -71,7 +72,9 @@ function records(raw: string) {
 }
 type Head = { branch: string; latest: Commit | null; root: string; upstream: string | null };
 async function head(cwd: string): Promise<Head | null> {
-  const root = await text(cwd, 'rev-parse', '--show-toplevel').catch(() => null);
+  const root = await text(cwd, 'rev-parse', '--show-toplevel')
+    .then((path) => realpath(path))
+    .catch(() => null);
   if (!root || !isAbsolute(root)) {
     return null;
   }
@@ -94,45 +97,95 @@ async function head(cwd: string): Promise<Head | null> {
 // Only claim straight-line commits made during a single, non-overlapping turn.
 // Skip rebases, branch switches and ambiguous concurrent runs.
 type Turn = { ambiguous: boolean; branch: string; head?: string };
-const active = new Map<string, Map<string, Turn>>();
-const cache = new Map<string, Set<string>>();
-async function commitsFor(key: string, dir?: string) {
-  let tracked = cache.get(key);
-  if (tracked) {
-    return tracked;
+// Both the desktop and the paired Mac relay can observe a checkout. Keep
+// overlap detection and attributed commits in the same profile across processes.
+function store(dir: string) {
+  const db = new DatabaseSync(join(dir, 'review-commits.sqlite'));
+  db.exec(`PRAGMA busy_timeout=2000;
+    CREATE TABLE IF NOT EXISTS commits (id TEXT, sha TEXT, PRIMARY KEY(id,sha));
+    CREATE TABLE IF NOT EXISTS runs (root TEXT, thread TEXT, pid INTEGER, branch TEXT, head TEXT, ambiguous INTEGER, PRIMARY KEY(root,thread,pid));`);
+  return db;
+}
+async function commitsFor(key: string, dir: string) {
+  const legacy: unknown = await readFile(join(dir, 'review', key + '.json'), 'utf8')
+    .then((raw) => JSON.parse(raw))
+    .catch(() => []);
+  const db = store(dir);
+  try {
+    const ids = new Set(
+      db
+        .prepare('SELECT sha FROM commits WHERE id=?')
+        .all(key)
+        .map((row) => String(row.sha)),
+    );
+    for (const id of Array.isArray(legacy) ? legacy : []) {
+      if (typeof id === 'string' && oid.test(id)) {
+        ids.add(id);
+      }
+    }
+    return ids;
+  } finally {
+    db.close();
   }
-  const stored = dir
-    ? await readFile(join(dir, 'review', key + '.json'), 'utf8').catch(() => '[]')
-    : '[]';
-  const ids = JSON.parse(stored);
-  tracked = new Set<string>(
-    Array.isArray(ids) ? ids.filter((v) => typeof v === 'string' && oid.test(v)) : [],
-  );
-  cache.set(key, tracked);
-  return tracked;
+}
+function observeRun(
+  method: 'begin' | 'finish' | 'cancel',
+  repo: Head,
+  thread: string,
+  dir: string,
+): Turn | undefined {
+  const { branch, latest, root } = repo;
+  const db = store(dir);
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    if (method === 'begin') {
+      for (const owner of db.prepare('SELECT DISTINCT pid FROM runs WHERE root=?').all(root)) {
+        try {
+          process.kill(Number(owner.pid), 0);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ESRCH') {
+            db.prepare('DELETE FROM runs WHERE pid=?').run(owner.pid);
+          }
+        }
+      }
+      const { changes } = db
+        .prepare('UPDATE runs SET ambiguous=1 WHERE root=? AND thread<>?')
+        .run(root, thread);
+      db.prepare('INSERT OR IGNORE INTO runs VALUES(?,?,?,?,?,?)').run(
+        root,
+        thread,
+        process.pid,
+        branch,
+        latest?.sha ?? null,
+        Number(!!changes),
+      );
+      db.exec('COMMIT');
+      return;
+    }
+    const row = db
+      .prepare('DELETE FROM runs WHERE root=? AND thread=? AND pid=? RETURNING *')
+      .get(root, thread, process.pid);
+    db.exec('COMMIT');
+    if (row) {
+      return {
+        ambiguous: !!row.ambiguous,
+        branch: String(row.branch),
+        head: row.head ? String(row.head) : undefined,
+      };
+    }
+  } finally {
+    db.close();
+  }
 }
 async function record(
   method: 'begin' | 'finish' | 'cancel',
   repo: Head,
   thread: string,
   key: string,
-  dir?: string,
+  dir: string,
 ) {
   const { branch, latest, root } = repo;
-  const runs = active.get(root) ?? new Map<string, Turn>();
-  if (method === 'begin') {
-    for (const run of runs.values()) {
-      run.ambiguous = true;
-    }
-    runs.set(thread, { ambiguous: runs.size > 0, branch, head: latest?.sha });
-    active.set(root, runs);
-    return null;
-  }
-  const run = runs.get(thread);
-  runs.delete(thread);
-  if (!runs.size) {
-    active.delete(root);
-  }
+  const run = observeRun(method, repo, thread, dir);
   if (
     method === 'cancel' ||
     !run ||
@@ -157,16 +210,19 @@ async function record(
   if (list.at(-1)?.split(' ')[1] !== run.head) {
     return null;
   }
-  const ids = await commitsFor(key, dir);
-  for (const row of list.reverse()) {
-    ids.add(sha(row.split(' ')[0]));
+  const ids = list.reverse().map((row) => sha(row.split(' ')[0]));
+  const db = store(dir);
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    const insert = db.prepare('INSERT OR IGNORE INTO commits VALUES(?,?)');
+    for (const id of ids) {
+      insert.run(key, id);
+    }
+    db.exec('COMMIT');
+  } finally {
+    db.close();
   }
-  if (dir) {
-    const path = join(dir, 'review', key + '.json');
-    await mkdir(join(dir, 'review'), { recursive: true });
-    await writeFile(path + '.tmp', JSON.stringify([...ids]), { mode: 0o600 });
-    await rename(path + '.tmp', path);
-  }
+
   return null;
 }
 
@@ -249,6 +305,7 @@ async function comparisons(repo: Head, tracked: Set<string>, target?: ReviewTarg
 type Row = ReviewFile & {
   after?: string;
   before?: string;
+  digest?: string;
   mode: string;
   oldMode: string;
   oldPath?: string;
@@ -285,7 +342,65 @@ async function workingFile(root: string, path: string): Promise<Buffer | null> {
     await fd.close();
   }
 }
-async function rows(root: string, comparison: Comparison): Promise<Array<Row>> {
+// Git reports a zero object id for unstaged edits. Keep only the digest
+// and counts, never the file body. A touch rehashes to the same revision.
+type WorkingStats = { additions: number; binary: boolean; digest?: string; mode: string };
+const statsCache = new Map<string, WorkingStats>();
+async function workingStats(
+  root: string,
+  path: string,
+  budget: { left: number },
+): Promise<WorkingStats> {
+  const file = resolve(root, path);
+  const parent = dirname(file);
+  const empty = { additions: 0, binary: false, mode: '100644' };
+  if (
+    relative(root, file).split(sep)[0] === '..' ||
+    isAbsolute(relative(root, file)) ||
+    (await realpath(parent).catch(() => null)) !== parent
+  ) {
+    return empty;
+  }
+  const info = await lstat(file, { bigint: true }).catch(() => null);
+  if (!info) {
+    return empty;
+  }
+  const key = [info.dev, info.ino, info.size, info.mode, info.mtimeNs, info.ctimeNs].join(':');
+  const mode = info.isSymbolicLink() ? '120000' : info.mode & 0o100n ? '100755' : '100644';
+  const fallback = { ...empty, digest: key, mode };
+  if (!info.isFile() || info.size > BigInt(Math.min(maxFile, budget.left))) {
+    return fallback;
+  }
+  budget.left -= Number(info.size);
+  const cached = statsCache.get(key);
+  if (cached) {
+    return cached;
+  }
+  const content = await workingFile(root, path);
+  if (!content || content.length !== Number(info.size)) {
+    return fallback;
+  }
+  const binary = content.includes(0);
+  const stats = {
+    additions:
+      !binary && content.length
+        ? content.toString().split('\n').length - Number(content.at(-1) === 10)
+        : 0,
+    binary,
+    digest: createHash('sha256').update(content).digest('hex'),
+    mode,
+  };
+  if (statsCache.size >= 2048) {
+    statsCache.delete(statsCache.keys().next().value!);
+  }
+  statsCache.set(key, stats);
+  return stats;
+}
+async function rows(
+  root: string,
+  comparison: Comparison,
+  fingerprint = false,
+): Promise<Array<Row>> {
   const working = comparison.source.type === 'working-tree';
   const args = [
     'diff',
@@ -340,22 +455,19 @@ async function rows(root: string, comparison: Comparison): Promise<Array<Row>> {
     const files = records(
       await text(root, 'ls-files', '--others', '--exclude-standard', '-z', '--'),
     );
-    let budget = maxTotal;
-    for (const path of files) {
-      const content = budget > 0 ? await workingFile(root, path) : null;
-      if (content) {
-        budget -= content.length;
+    const budget = { left: maxTotal };
+    if (fingerprint) {
+      for (const row of result) {
+        if (row.after || row.status === 'deleted') {
+          continue;
+        }
+        row.digest = (await workingStats(root, row.path, budget)).digest;
       }
-      const binary = content?.includes(0) ?? false;
-      const additions =
-        !binary && content?.length
-          ? content.toString().split('\n').length - Number(content.at(-1) === 10)
-          : 0;
+    }
+    for (const path of files) {
       result.push({
-        additions,
-        binary,
+        ...(await workingStats(root, path, budget)),
         deletions: 0,
-        mode: '100644',
         oldMode: '000000',
         path,
         status: 'untracked',
@@ -483,28 +595,30 @@ function summarize(groups: Array<Array<Row>>) {
 async function status(repo: Head, threadId: string, tracked: Set<string>): Promise<Repo> {
   const groups = await scopes(repo, tracked);
   const threadCommits = groups.reduce((sum, g) => sum + g.count, 0);
-  const working = await rows(repo.root, {
-    refs: [repo.latest?.sha ?? (await text(repo.root, 'hash-object', '-t', 'tree', '--stdin'))],
-    source: { type: 'working-tree' },
-  });
+  const working = await rows(
+    repo.root,
+    {
+      refs: [repo.latest?.sha ?? (await text(repo.root, 'hash-object', '-t', 'tree', '--stdin'))],
+      source: { type: 'working-tree' },
+    },
+    true,
+  );
   const dirty = !!working.length;
   const scope = dirty || !repo.latest ? 'working' : threadCommits ? 'thread' : 'commit';
   const sets: Array<Array<Row>> = [];
-  if (scope === 'working') {
-    sets.push(working);
-  } else if (scope === 'thread') {
-    for (const group of groups) {
-      sets.push(await rows(repo.root, await commitRange(repo.root, group.first, group.last)));
-    }
+  for (const group of groups) {
+    sets.push(await rows(repo.root, await commitRange(repo.root, group.first, group.last)));
   }
-  const files = summarize(sets);
+  const threadFiles = summarize(sets);
   return {
     ...repo,
     dirty,
-    files,
-    revision: hash(JSON.stringify([repo.latest?.sha, threadCommits, files])),
+    files: dirty ? summarize([working]) : threadFiles,
+    label: basename(repo.root),
+    revision: hash(JSON.stringify([repo.root, groups, working])),
     scope,
     threadCommits,
+    threadFiles,
     threadId,
   };
 }
@@ -580,7 +694,7 @@ async function history(repo: Head, tracked: Set<string>, params: ReviewInput) {
 export async function review(
   method: string,
   params: unknown,
-  userData?: string,
+  userData: string,
 ): Promise<ReviewMethods[ReviewMethod][1]> {
   if (!params || typeof params !== 'object') {
     throw new Error('Invalid repository request.');
@@ -600,11 +714,14 @@ export async function review(
   ) {
     throw new Error('Invalid repository location.');
   }
+  if (method === 'repositories' && 'folders' in params && Array.isArray(params.folders)) {
+    return repositories([cwd, ...params.folders], threadId, userData);
+  }
   const repo = await head(cwd);
   if (!repo) {
     return null;
   }
-  const key = hash(JSON.stringify([repo.root, threadId]));
+  const key = repoKey(repo, threadId);
   if (method === 'begin' || method === 'finish' || method === 'cancel') {
     return record(method, repo, threadId, key, userData);
   }
@@ -622,4 +739,65 @@ export async function review(
     default:
       throw new Error('Unknown review request.');
   }
+}
+
+async function eachRoot<T>(folders: Array<string>, fn: (repo: Head) => Promise<T>) {
+  const seen = new Set<string>();
+  const values: Array<T> = [];
+  const paths = [
+    ...new Set(folders.filter((path) => typeof path === 'string' && isAbsolute(path))),
+  ];
+  for (let i = 0; i < paths.length; i += 4) {
+    const heads = await Promise.all(paths.slice(i, i + 4).map(head));
+    const roots = heads.filter((repo): repo is Head => {
+      if (!repo || seen.has(repo.root)) {
+        return false;
+      }
+      seen.add(repo.root);
+      return true;
+    });
+    const results = await Promise.allSettled(roots.map(fn));
+    for (const result of results) {
+      if (result.status === 'fulfilled') {
+        values.push(result.value);
+      }
+    }
+  }
+  return values;
+}
+const repoKey = (repo: Head, thread: string) => hash(JSON.stringify([repo.root, thread]));
+export async function repositories(folders: Array<string>, thread: string, dir: string) {
+  const repos = await eachRoot(folders, async (repo) => {
+    const tracked = await commitsFor(repoKey(repo, thread), dir);
+    if (repo.latest) {
+      repo.latest.inThread = tracked.has(repo.latest.sha);
+    }
+    return status(repo, thread, tracked);
+  });
+  for (const repo of repos) {
+    const parts = repo.root.split(sep);
+    for (let i = 1; i <= parts.length; i++) {
+      const label = parts.slice(-i).join('/');
+      if (
+        !repos.some(
+          (other) => other !== repo && other.root.split(sep).slice(-i).join('/') === label,
+        )
+      ) {
+        repo.label = label;
+        break;
+      }
+    }
+  }
+  return repos;
+}
+export async function trackRepositories(
+  folders: Array<string>,
+  thread: string,
+  dir: string,
+  method: 'begin' | 'finish' | 'cancel',
+) {
+  return eachRoot(folders, async (repo) => {
+    await record(method, repo, thread, repoKey(repo, thread), dir);
+    return repo.root;
+  });
 }

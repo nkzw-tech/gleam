@@ -3,9 +3,12 @@ import { createServer, type Socket } from 'node:net';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
+import { Blockers } from '../codex/blockers.ts';
 import { claudeSocket } from '../mobile/claude-channel.mjs';
 import { discoverModels } from './models.ts';
+import { discoverUsage } from './probe.ts';
 import { ClaudeService } from './service.ts';
+import { permissionMode } from './worker.ts';
 
 const [data, binary] = process.argv.slice(2);
 const root = join(data, 'Claude');
@@ -26,6 +29,7 @@ if (lstatSync(path, { throwIfNoEntry: false })?.isSocket()) {
 const clients = new Set<Socket>();
 const service = new ClaudeService(new DatabaseSync(join(root, 'state.sqlite')), {
   binary,
+  blockers: new Blockers(join(data, 'blockers.sqlite')),
   emit(event) {
     const line = JSON.stringify({ event }) + '\n';
     for (const client of clients) {
@@ -33,6 +37,8 @@ const service = new ClaudeService(new DatabaseSync(join(root, 'state.sqlite')), 
     }
   },
   instructions: process.env.GLEAM_CLAUDE_INSTRUCTIONS ?? '',
+  permissionMode: process.env.GLEAM_RUNNER_ROOT ? 'manual' : permissionMode(root),
+  reviewRoot: process.env.GLEAM_RUNNER_ROOT ? undefined : join(data, 'reviews'),
   skillRoot: join(import.meta.dirname, 'claude-plugin'),
 });
 const workspace = process.env.GLEAM_RUNNER_ROOT;
@@ -66,6 +72,12 @@ const server = createServer((socket) => {
           params.cwd = workspace;
           params.folders = [workspace];
         }
+      }
+      if (workspace && method === 'usage') {
+        void discoverUsage(binary).then((result) =>
+          socket.write(JSON.stringify({ id, result }) + '\n'),
+        );
+        return;
       }
       if (method === 'phoneModels' || (workspace && method === 'models')) {
         models ??= discoverModels(binary);

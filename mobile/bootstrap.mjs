@@ -12,7 +12,7 @@ import {
   rmSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { choices, desktopOnly, home, mac, managed, skills } from './parts.mjs';
+import { choices, desktopOnly, home, mac, managed, ownsRelay, skills } from './parts.mjs';
 const root = import.meta.dirname;
 const meta = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 const [major, minor] = process.versions.node.split('.').map(Number);
@@ -31,6 +31,7 @@ async function start() {
     args[0] === 'update' &&
     args.length === 1 &&
     !process.env.GLEAM_REMOTE &&
+    !ownsRelay() &&
     !existsSync(join(home, 'device.json')) &&
     !existsSync(join(home, 'platform.local.json'));
   const basicSetup =
@@ -57,7 +58,7 @@ async function start() {
     mkdirSync(home, { recursive: true });
     const stage = mkdtempSync(join(home, 'install-'));
     try {
-      for (const file of ['mobile', 'codex', 'ios', 'skills']) {
+      for (const file of ['mobile', 'agent', 'codex', 'ios', 'skills']) {
         cpSync(join(root, file), join(stage, file), { recursive: true });
       }
       const cwd = join(stage, 'mobile');

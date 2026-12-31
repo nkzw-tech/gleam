@@ -1,4 +1,4 @@
-import { Button, Holo, Popover, TextShimmer } from '@nkzw/design';
+import { Button, Disclosure, Holo, Popover, TextShimmer } from '@nkzw/design';
 import { Path } from '@nkzw/design/path';
 import { ArrowDownIcon } from '@phosphor-icons/react/ArrowDown';
 import { ArrowSquareOutIcon } from '@phosphor-icons/react/ArrowSquareOut';
@@ -16,27 +16,30 @@ import {
   useEffect,
   useEffectEvent,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useCallback,
   memo,
 } from 'react';
+import type { Item } from '../agent/protocol.ts';
+import { itemKey, sameItem, selectConversation } from '../agent/workspace.ts';
 import { answerText } from '../codex/blocker.ts';
 import { pendingBrowserTitle } from '../codex/browser.ts';
-import type { Agent, Item } from '../codex/types.ts';
 import type { Feedback } from '../electron/bridge.ts';
 import { NotesPanel } from '../notes/NotesPanel.tsx';
 import {
   ChangesCard,
   ReviewPanel,
-  useRepo,
+  RepoPicker,
+  useRepos,
   type Repo,
   type ReviewTarget,
 } from '../review/index.tsx';
-import { Activity } from './Activity.tsx';
+import { Activity, Pictures, ProblemDetails } from './Activity.tsx';
 import { Agents } from './AgentViews.tsx';
 import { ArtifactCard } from './ArtifactCard.tsx';
-import { reviews } from './artifacts.ts';
+import { openArtifact, visualParts } from './artifacts.ts';
 import { useChatLinks } from './ChatLinks.tsx';
 import { ChatMarkdown } from './ChatMarkdown.tsx';
 import { Composer } from './Composer.tsx';
@@ -57,7 +60,8 @@ import {
   reportError,
   updateThread,
   useWorkspace,
-  type Chat,
+  useConversation,
+  useRequests,
   type Review,
 } from './state.ts';
 import { transition } from './transition.ts';
@@ -66,16 +70,19 @@ import { Icon, Title } from './UI.tsx';
 function Repository({
   choose,
   folders,
-  repo,
+  repos,
 }: {
   choose: (target: ReviewTarget) => void;
   folders: Array<string>;
-  repo: Repo | null;
+  repos: Array<Repo>;
 }) {
   const [open, toggle] = useState(false);
+  const [selected, select] = useState('');
+  const repo =
+    repos.find((r) => r.root === selected) ?? repos.find((r) => r.files.length) ?? repos[0];
   function go(target: ReviewTarget) {
     toggle(false);
-    choose(target);
+    choose({ ...target, root: repo?.root });
   }
   return (
     <Popover
@@ -118,6 +125,7 @@ function Repository({
       </div>
       {repo && (
         <>
+          <RepoPicker onChange={(r) => select(r.root)} repo={repo} repos={repos} />
           <div className="row">
             <GitBranchIcon />
             <span>{repo.branch}</span>
@@ -156,14 +164,17 @@ const Bubble = memo(function Bubble({
   item,
   previews,
   streaming,
+  threadId,
 }: {
   cwd: string;
   item: Item;
   previews?: Previews;
   streaming: boolean;
+  threadId: string;
 }) {
   return (
     <div className={item.type === 'user' ? 'mine' : 'prose'} data-phase={item.phase}>
+      {item.pictures && <Pictures item={item} threadId={threadId} />}
       {streaming ? (
         <Stream className="nkzw-markdown" controls={false} math={false} mode="streaming">
           {item.text}
@@ -181,7 +192,7 @@ const Bubble = memo(function Bubble({
     </div>
   );
 });
-function rows(items: Array<Item>) {
+function rows(items: ReadonlyArray<Item>) {
   const result: Array<{ activities?: Array<Item>; item: Item; previews?: Previews }> = [];
   let previews: Previews | undefined;
   for (const item of items) {
@@ -193,21 +204,31 @@ function rows(items: Array<Item>) {
         previews = new Map(previews).set(item.previewHint.port, item.previewHint);
       }
       const last = result.at(-1);
-      if (last?.activities) {
+      if (
+        last?.activities &&
+        !item.standalone &&
+        !last.item.standalone &&
+        !item.problem &&
+        !last.item.problem &&
+        last.item.turnId === item.turnId
+      ) {
         last.activities.push(item);
       } else {
         result.push({ activities: [item], item });
       }
-    } else if (item.text) {
-      result.push({ item, previews: item.text.includes('://') ? previews : undefined });
+    } else if (item.text || item.pictures) {
+      result.push({
+        item,
+        previews: item.type === 'assistant' || item.text.includes('://') ? previews : undefined,
+      });
     }
   }
   return result;
 }
-// The store replaces the transcript on every new item and streamed delta.
+// A new item replaces the transcript, while streamed text replaces only the live reply.
 // A position belongs to that snapshot, never to a later reply in the same thread.
 type ReadingPosition = { message?: string; offset: number; top: number };
-const positions = new WeakMap<Array<Item>, ReadingPosition>();
+const positions = new WeakMap<Array<Item> | Item, ReadingPosition>();
 
 function readingPosition(el: HTMLDivElement): ReadingPosition {
   const edge = el.getBoundingClientRect().top;
@@ -222,30 +243,40 @@ function readingPosition(el: HTMLDivElement): ReadingPosition {
 }
 
 export function Conversation({
-  chat,
   nav,
   sidebar,
+  threadId,
 }: {
-  chat: Chat;
   nav: Navigation;
   sidebar: boolean;
+  threadId: string;
 }) {
-  const { artifacts, preferences: p, requests, visualizations } = useWorkspace();
+  const { chat, live } = useConversation(threadId);
+  const requests = useRequests();
+  const { artifacts, preferences: p, visualizations } = useWorkspace();
   const { id, notes, review } = chat;
-  const items: Array<Item> = chat.sending.length
-    ? [
-        ...chat.items,
-        ...chat.sending
-          .filter((m) => !m.queued)
-          .map((m) => ({
-            id: m.key,
-            text: m.text,
-            turnId: m.turnId ?? m.key,
-            type: 'user' as const,
-          })),
-      ]
-    : chat.items;
-  const repo = useRepo(chat.cwd, id, chat.revision);
+  const items = useMemo<Array<Item>>(
+    () =>
+      chat.sending.length
+        ? [
+            ...chat.items,
+            ...chat.sending
+              .filter((m) => !m.queued)
+              .map((m) => ({
+                id: m.key,
+                text: m.text,
+                turnId: m.turnId ?? m.key,
+                type: 'user' as const,
+              })),
+          ]
+        : chat.items,
+    [chat.items, chat.sending],
+  );
+  const folders = [...new Set([chat.cwd, ...(foldersFor(chat) ?? [])].filter(Boolean))];
+  const repos = useRepos(folders, id, chat.revision);
+  const repo = repos.find((r) => r.files.length) ?? repos.find((r) => r.latest) ?? repos[0];
+  const selectedRoot = review?.kind === 'code' ? review.target.root : undefined;
+  const selectedRepo = selectedRoot ? repos.find((r) => r.root === selectedRoot) : repo;
   const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
   const { references } = chat;
   function attach(reference: Reference) {
@@ -258,29 +289,22 @@ export function Conversation({
   const scroll = useRef<HTMLDivElement>(null);
   const tracking = useRef(true);
   const pinnedTop = useRef(0);
-  const transcript = useRef(chat.items);
+  const snapshot = live ?? chat.items;
+  const transcript = useRef(snapshot);
   const reading = useRef<ReadingPosition | undefined>(undefined);
   useLayoutEffect(() => {
-    transcript.current = chat.items;
-  }, [chat.items]);
-  const groups = rows(
-    items.filter(
-      (item) =>
-        !item.questions?.length || !requests.some((r) => r.threadId === id && r.itemId === item.id),
-    ),
+    transcript.current = snapshot;
+  }, [snapshot]);
+  const {
+    agents,
+    items: visibleItems,
+    requests: [question],
+    waiting,
+  } = useMemo(
+    () => selectConversation(chat, items, requests, chat.agents),
+    [chat, items, requests],
   );
-  const agents = new Map<string, Agent>();
-  for (const item of items) {
-    for (const agent of item.agents ?? []) {
-      agents.set(agent.id, agent);
-    }
-  }
-  for (const agent of chat.agents) {
-    agents.set(agent.id, agent);
-  }
-  const question = requests.find((r) =>
-    r.rootThreadId ? r.rootThreadId === id : r.threadId === id || agents.has(r.threadId),
-  );
+  const groups = useMemo(() => rows(visibleItems), [visibleItems]);
   const lastPrompt = groups.findLastIndex(({ item }) => item.type === 'user');
   const prompt = groups[lastPrompt]?.item.text ?? '';
   const work = /\b(mock[ -]?ups?|design variants)\b/i.test(prompt)
@@ -289,7 +313,7 @@ export function Conversation({
       ? 'Preparing a report…'
       : null;
   const pending = chat.active || chat.pending;
-  const folders = [...new Set([chat.cwd, ...(foldersFor(chat) ?? [])].filter(Boolean))];
+
   function follow() {
     reading.current = undefined;
     setAbove(false);
@@ -353,7 +377,11 @@ export function Conversation({
     }
   }, [latest, pending]);
   const { changeCard } = chat;
-  const summary = repo?.files.length ? repo.revision : undefined;
+  const revisions = repos
+    .filter((r) => r.files.length)
+    .map((r) => r.revision)
+    .sort();
+  const summary = revisions.length ? revisions.join(':') : undefined;
   useEffect(() => {
     if (!repo || !chat.loaded || pending || changeCard?.revision === summary) {
       return;
@@ -425,23 +453,13 @@ export function Conversation({
     }
     setTarget(undefined);
   }, [target, marker, id, messageId]);
-  async function jump(promptId: string) {
+  function jump(promptId: string) {
     if (openMockups.has(promptId)) {
       setTarget(promptId);
-      return;
+    } else {
+      // Resolve the anchor after Fate has committed both history and visibleCount.
+      updateThread(id, { jumpToMessage: promptId });
     }
-    const all = items.some((item) => item.id === promptId)
-      ? groups
-      : rows(await history(chat, promptId));
-    const index = all.findIndex(({ item }) => item.id === promptId);
-    if (index < 0 || !scroll.current) {
-      return;
-    }
-    const needed = all.length - index;
-    if (needed > count) {
-      updateThread(id, { visibleCount: needed });
-    }
-    setTarget(promptId);
   }
   const loadingOlder = useRef(false);
   const loadOlder = useEffectEvent(async () => {
@@ -571,6 +589,7 @@ export function Conversation({
             )}
             <Title
               action={(key) => nav.action(chat, key)}
+              context={chat.insight?.context}
               name={chat.title}
               shortcuts={p.shortcuts}
               unread={isUnread(chat)}
@@ -594,7 +613,7 @@ export function Conversation({
                 }
               />
             )}
-            {!!folders.length && <Repository choose={code} folders={folders} repo={repo} />}
+            {!!folders.length && <Repository choose={code} folders={folders} repos={repos} />}
             {chat.resume ? (
               <Button onClick={() => expand(chat.resume!)} variant="quiet">
                 Resume review
@@ -603,7 +622,7 @@ export function Conversation({
               <Icon
                 icon={<GitDiffIcon />}
                 label="Review code"
-                onClick={() => code({ scope: repo.scope, sha: repo.latest?.sha })}
+                onClick={() => code({ root: repo.root, scope: repo.scope, sha: repo.latest?.sha })}
               />
             ) : null}
           </header>
@@ -632,96 +651,147 @@ export function Conversation({
                   <Holo>Think, Explore, Review</Holo>
                 </div>
               )}
-              {groups.slice(-count).map(({ activities, item, previews }, index, all) => {
-                const streaming =
-                  !!pending && index === all.length - 1 && item.type === 'assistant';
-                if (streaming && pendingBrowserTitle(item)) {
-                  return null;
-                }
-                const links =
-                  item.type === 'assistant' && item.text.includes('](')
-                    ? reviews(item.text, roots)
-                    : [];
-                return (
-                  <Fragment key={item.id}>
-                    {activities ? (
-                      <Activity items={activities} />
-                    ) : (
-                      <div
-                        className={item.type === 'user' ? 'message userMessage' : 'message'}
-                        data-message-id={item.id}
-                        data-prompt-id={item.type === 'user' ? item.id : undefined}
-                        onPointerMove={
-                          item.type === 'assistant' && !streaming ? trackReplyProximity : undefined
-                        }
-                      >
-                        <Bubble
-                          cwd={chat.cwd}
-                          item={
-                            streaming
-                              ? { ...item, text: answerText(item.text, item.phase, true) }
-                              : item
+              {groups
+                .slice(-count)
+                .map(({ activities, item: storedItem, previews }, index, all) => {
+                  const item = live && sameItem(storedItem, live) ? live : storedItem;
+                  const streaming =
+                    !!pending && index === all.length - 1 && item.type === 'assistant';
+                  if (streaming && pendingBrowserTitle(item)) {
+                    return null;
+                  }
+                  const text = streaming ? answerText(item.text, item.phase, true) : item.text;
+                  const parts =
+                    item.type === 'assistant' && text.includes('](')
+                      ? visualParts(text, roots)
+                      : [text];
+                  return (
+                    <Fragment key={itemKey(item)}>
+                      {activities ? (
+                        activities[0].problem ? (
+                          <ProblemDetails
+                            problem={activities[0].problem}
+                            text={activities[0].text}
+                          />
+                        ) : (
+                          <Activity
+                            active={!!chat.active && (!chat.turnId || chat.turnId === item.turnId)}
+                            items={activities}
+                            threadId={id}
+                          />
+                        )
+                      ) : (
+                        <div
+                          className={item.type === 'user' ? 'message userMessage' : 'message'}
+                          data-message-id={item.id}
+                          data-prompt-id={item.type === 'user' ? item.id : undefined}
+                          onPointerMove={
+                            item.type === 'assistant' && !streaming
+                              ? trackReplyProximity
+                              : undefined
                           }
-                          previews={previews}
-                          streaming={streaming}
+                        >
+                          {parts.map((link, part) =>
+                            typeof link === 'string' ? (
+                              <Bubble
+                                cwd={chat.cwd}
+                                item={
+                                  link === item.text
+                                    ? item
+                                    : {
+                                        ...item,
+                                        pictures: part === 0 ? item.pictures : undefined,
+                                        text: link,
+                                      }
+                                }
+                                key={part}
+                                previews={previews}
+                                streaming={streaming}
+                                threadId={id}
+                              />
+                            ) : (
+                              <ArtifactCard
+                                chat={chat}
+                                earlier={index + groups.length - all.length < lastPrompt}
+                                expand={expand}
+                                feedback={offer}
+                                itemId={item.id}
+                                key={link.path}
+                                link={link}
+                                marker={`mockup:${item.id}:${link.path}`}
+                                prefs={p}
+                              />
+                            ),
+                          )}
+                          {item.type === 'assistant' && !streaming && (
+                            <ReplyMenu
+                              onAsk={() =>
+                                attach({
+                                  id: 'reply:' + item.id,
+                                  label: replyLabel(item.text),
+                                  text: 'Regarding this earlier reply: ' + item.text.slice(0, 6000),
+                                })
+                              }
+                              onBranch={
+                                item.turnId &&
+                                !(
+                                  pending &&
+                                  item.turnId === (chat.turnId ?? all.at(-1)?.item.turnId)
+                                )
+                                  ? () => nav.action(chat, 'branch', item.turnId)
+                                  : undefined
+                              }
+                              text={item.text}
+                            />
+                          )}
+                        </div>
+                      )}
+                      {changeCard?.after === item.id && changeCard.revision === summary && (
+                        <ChangesCard
+                          key={summary}
+                          onDismiss={() =>
+                            updateThread(id, { changeCard: { ...changeCard, after: null } })
+                          }
+                          onOpen={code}
+                          repos={repos}
                         />
-                        {item.type === 'assistant' && !streaming && (
-                          <ReplyMenu
-                            onAsk={() =>
-                              attach({
-                                id: 'reply:' + item.id,
-                                label: replyLabel(item.text),
-                                text: 'Regarding this earlier reply: ' + item.text.slice(0, 6000),
-                              })
-                            }
-                            onBranch={
-                              item.turnId &&
-                              !(pending && item.turnId === (chat.turnId ?? all.at(-1)?.item.turnId))
-                                ? () => nav.action(chat, 'branch', item.turnId)
-                                : undefined
-                            }
-                            text={item.text}
-                          />
-                        )}
-                        {links.map((link) => (
-                          <ArtifactCard
-                            chat={chat}
-                            earlier={index + groups.length - all.length < lastPrompt}
-                            expand={expand}
-                            feedback={offer}
-                            itemId={item.id}
-                            key={link.path}
-                            link={link}
-                            marker={`mockup:${item.id}:${link.path}`}
-                            prefs={p}
-                          />
-                        ))}
-                      </div>
-                    )}
-                    {changeCard?.after === item.id && changeCard.revision === summary && (
-                      <ChangesCard
-                        key={summary}
-                        onDismiss={() =>
-                          updateThread(id, { changeCard: { ...changeCard, after: null } })
-                        }
-                        onOpen={code}
-                        repo={repo}
-                      />
-                    )}
-                  </Fragment>
-                );
-              })}
-              {(!question || question.nonBlocking) && (chat.active || chat.loading) && (
-                <div
-                  className="thinking"
-                  data-opening={(!chat.loaded && !items.length && chat.loading) || undefined}
-                  role="status"
+                      )}
+                    </Fragment>
+                  );
+                })}
+              {chat.insight?.notice && (
+                <Disclosure
+                  caret="end"
+                  className="activity"
+                  key={chat.insight.notice}
+                  title="Agent notice"
                 >
-                  <TextShimmer variant={work && !chat.loading ? 'pearl' : 'silver'}>
-                    {chat.loading && !chat.loaded ? 'Opening chat…' : (work ?? 'Working…')}
-                  </TextShimmer>
-                </div>
+                  {chat.insight.notice}
+                </Disclosure>
               )}
+              {(!question || question.nonBlocking) &&
+                !chat.insight?.compacting &&
+                (chat.active || chat.loading) && (
+                  <div
+                    className="thinking"
+                    data-opening={(!chat.loaded && !items.length && chat.loading) || undefined}
+                    role="status"
+                  >
+                    {waiting ? (
+                      waiting === 'approval' ? (
+                        'Waiting for approval in another client'
+                      ) : (
+                        'Waiting for input in another client'
+                      )
+                    ) : (
+                      <TextShimmer variant={work && !chat.loading ? 'pearl' : 'silver'}>
+                        {chat.loading && !chat.loaded
+                          ? 'Opening chat…'
+                          : (chat.insight?.retry ?? work ?? 'Working…')}
+                      </TextShimmer>
+                    )}
+                  </div>
+                )}
             </div>
           </div>
           {images}
@@ -731,7 +801,7 @@ export function Conversation({
               cursor={chat.cursor}
               following={!above}
               items={items}
-              onChange={(promptId) => attempt(jump(promptId))}
+              onChange={jump}
               openMockups={openMockups}
               outline={chat.outline}
               roots={roots}
@@ -758,7 +828,7 @@ export function Conversation({
                   <Icon
                     icon={<ArrowSquareOutIcon />}
                     label="Open in browser"
-                    onClick={() => attempt(window.gleam.open(preview.page.url))}
+                    onClick={() => attempt(openArtifact(preview.page.path))}
                   />
                 </>
               )}
@@ -768,7 +838,8 @@ export function Conversation({
               <ReviewPanel
                 onChange={code}
                 onClose={back}
-                repo={repo}
+                repo={selectedRepo ?? null}
+                repos={repos}
                 target={review.target}
                 toolbar={toolbar}
               />

@@ -13,7 +13,8 @@ struct WidgetIndex: Equatable {
     var manifests: [String: URL] = [:]
 
     @MainActor init(_ store: GleamStore) {
-        apps = []
+        apps = store.chatWidgets.saved.map(\.app)
+        if Pairing.messagingKey != nil { apps.append(store.chatWidgets.activity(store)) }
         for app in store.library.orderedApps where app.valid {
             let id = store.disk.widgetID(app)
             let installed = store.library.installed[app.id]
@@ -49,6 +50,7 @@ actor WidgetPublisher {
                   id.contains("/") else { return nil }
             return id.components(separatedBy: "/").first
         })
+        UserDefaults.standard.set(placed.contains(disk.root.lastPathComponent + ".widget-activity"), forKey: "gleam.activityPlaced")
         var hasFeeds = false
         for item in items where item.valid && item.kind == "web" {
             let id = disk.widgetID(item)
@@ -85,8 +87,11 @@ actor WidgetPublisher {
         guard !Task.isCancelled else { return }
         let old = WidgetCatalog.read()
         var apps = index.apps
+        UserDefaults.standard.set(apps.contains { $0.standalone == true && !$0.id.hasSuffix(".widget-activity") },
+                                  forKey: "gleam.chatWidgets")
         for i in apps.indices {
             let app = apps[i]
+            if app.standalone == true { continue }
             if let kept = old.first(where: { $0.id == app.id && $0.revision == app.revision }) {
                 apps[i].tiles = kept.tiles
             } else if let file = index.manifests[app.id], let bytes = try? Data(contentsOf: file), bytes.count <= 65536 {
@@ -136,7 +141,7 @@ struct GleamAppEntity: AppEntity {
         }
 
         func suggestedEntities() async throws -> [GleamAppEntity] {
-            WidgetCatalog.read().map { GleamAppEntity(id: $0.id, name: $0.name) }
+            WidgetCatalog.read().filter { $0.standalone != true }.map { GleamAppEntity(id: $0.id, name: $0.name) }
         }
     }
 }
@@ -144,6 +149,7 @@ struct GleamAppEntity: AppEntity {
 @MainActor @Observable final class AppLauncher {
     static let shared = AppLauncher()
     var requested: String?
+    var widget: String?
     var route: (id: String, hash: String)?
 
 }

@@ -3,7 +3,7 @@ import { ArrowLeftIcon } from '@phosphor-icons/react/ArrowLeft';
 import { ArrowRightIcon } from '@phosphor-icons/react/ArrowRight';
 import { XIcon } from '@phosphor-icons/react/X';
 import { useRef, useState, type FormEvent } from 'react';
-import type { Request } from '../codex/types.ts';
+import type { Request } from '../agent/protocol.ts';
 import { isClaude } from './models.ts';
 import { rpc } from './state.ts';
 import { Icon } from './UI.tsx';

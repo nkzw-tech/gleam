@@ -1,16 +1,41 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'vite-plus/test';
-import type { CodexEvent, Request } from '../codex/types.ts';
-import { visibleText } from './events.ts';
+import type { AgentEvent, Request } from '../agent/protocol.ts';
+import { ClaudeEvents, visibleText } from './events.ts';
 import { content } from './input.ts';
 import { prompt } from './questions.ts';
-import { ClaudeWorker } from './worker.ts';
+import { ClaudeWorker, permissionMode } from './worker.ts';
 
 const threadId = 'claude:' + randomUUID();
+
+test.skipIf(process.platform === 'win32')(
+  'only a private Claude host setting opts into bypassing permissions',
+  async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'gleam-permissions-'));
+    const path = join(dir, 'settings.json');
+    const setting = JSON.stringify({ permissionMode: 'bypassPermissions' });
+    try {
+      assert.equal(permissionMode(dir), 'manual');
+      await writeFile(path, '{', { mode: 0o600 });
+      assert.equal(permissionMode(dir), 'manual');
+      await writeFile(path, setting);
+      assert.equal(permissionMode(dir), 'bypassPermissions');
+      await chmod(path, 0o666);
+      assert.equal(permissionMode(dir), 'manual');
+      await rm(path);
+      const external = join(dir, 'external.json');
+      await writeFile(external, setting, { mode: 0o600 });
+      await symlink(external, path);
+      assert.equal(permissionMode(dir), 'manual');
+    } finally {
+      await rm(dir, { force: true, recursive: true });
+    }
+  },
+);
 
 test('Claude sends explicit tool decisions and keeps the input out of permission prompts', () => {
   const input = { file_path: '/test/file', new_string: 'private' };
@@ -80,6 +105,8 @@ for await(const line of createInterface({input:process.stdin})){
    if(request.subtype==='interrupt')emit({type:'result',is_error:true});
  }else if(type==='user'){
    user=uuid;
+   assert.equal(message.content.length,1);
+   emit({type:'control_request',request_id:'hook',request:{subtype:'hook_callback',callback_id:'gleam'}});
    emit({type:'command_lifecycle',command_uuid:user,state:'queued'});
    if(model==='opus'){
      emit({type:'assistant',uuid:'late',message:{content:'unrelated'}});
@@ -89,6 +116,11 @@ for await(const line of createInterface({input:process.stdin})){
    emit({type,uuid,message});
    emit({type:'control_request',request_id:user,request:{subtype:'can_use_tool',tool_name:'Write',input:{file_path:'fixture'}}});
  }else if(type==='control_response'){
+   if(response.request_id==='hook'){
+     const context=response.response.hookSpecificOutput?.additionalContext;
+     assert.equal(context,model==='opus'?undefined:'quoted reference');
+     continue;
+   }
    assert.equal(response.request_id,user);
    assert.equal(response.response.behavior,'deny');
    emit({type:'stream_event',event:{type:'message_start',message:{id:'msg'}}});
@@ -103,7 +135,7 @@ test.skipIf(process.platform === 'win32')(
   async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'gleam-cli-'));
     const binary = join(cwd, 'cli.mjs');
-    const events: Array<CodexEvent> = [];
+    const events: Array<AgentEvent> = [];
     let ask = Promise.withResolvers<Request>();
     let done = Promise.withResolvers<void>();
     const worker = new ClaudeWorker({
@@ -137,7 +169,9 @@ test.skipIf(process.platform === 'win32')(
       await writeFile(binary, script, { mode: 0o700 });
       const turnId = randomUUID();
       const params = { text: 'first', threadId };
-      assert.deepEqual(await worker.send(params, turnId), { turnId });
+      assert.deepEqual(await worker.send({ ...params, context: 'quoted reference' }, turnId), {
+        turnId,
+      });
       const { id } = await ask.promise;
       await assert.rejects(worker.send(params), /already working/);
       await worker.respond({ approve: false, id });
@@ -169,3 +203,70 @@ test.skipIf(process.platform === 'win32')(
     }
   },
 );
+
+test('Claude keeps filtered Bash output separate from stream events and chat history', () => {
+  const events = new ClaudeEvents(threadId, 'live');
+  const target = { itemId: 'tool', threadId, turnId: 'turn' };
+  events.receive({ message: { content: 'Test' }, type: 'user', uuid: target.turnId });
+  events.receive({
+    message: {
+      content: [
+        { id: target.itemId, input: { command: 'vp test' }, name: 'Bash', type: 'tool_use' },
+      ],
+    },
+    type: 'assistant',
+  });
+  const sent = events.receive({
+    message: {
+      content: [
+        {
+          content: [
+            { text: 'FAIL test.ts\nExpected one row', type: 'text' },
+            { text: 'private diagnostics\nAPI_KEY=hidden-value', type: 'text' },
+            { data: 'not-text', type: 'image' },
+          ],
+          is_error: true,
+          tool_use_id: target.itemId,
+          type: 'tool_result',
+        },
+      ],
+    },
+    type: 'user',
+  });
+  assert.equal(events.snapshot().at(-1)?.failure, 'FAIL test.ts · Expected one row');
+  assert.doesNotMatch(
+    JSON.stringify([sent, events.snapshot()]),
+    /diagnostics|hidden-value|not-text/,
+  );
+  assert.deepEqual(events.inspect(target), {
+    output: 'FAIL test.ts\nExpected one row\nprivate diagnostics\n[hidden]',
+  });
+  assert.equal(events.inspect({ ...target, threadId: 'another' }), undefined);
+  assert.equal(events.inspect({ ...target, turnId: 'another' }), undefined);
+});
+
+test('Claude keeps only the latest 64 bounded Bash excerpts', () => {
+  const events = new ClaudeEvents(threadId, 'live');
+  const turnId = 'turn';
+  events.receive({ message: { content: 'Test' }, type: 'user', uuid: turnId });
+  const text = 'Error: ' + 'Build failed 🌿 '.repeat(8000);
+  for (let i = 0; i < 65; i++) {
+    const id = String(i);
+    events.receive({
+      message: { content: [{ id, input: { command: 'vp test' }, name: 'Bash', type: 'tool_use' }] },
+      type: 'assistant',
+    });
+    events.receive({
+      message: {
+        content: [{ content: text, is_error: true, tool_use_id: id, type: 'tool_result' }],
+      },
+      type: 'user',
+    });
+  }
+  assert.equal(events.snapshot().at(-1)?.failure, text.slice(0, 220));
+  assert.equal(events.inspect({ itemId: '0', threadId, turnId }), undefined);
+  assert.equal(
+    events.inspect({ itemId: '1', threadId, turnId })?.output,
+    text.slice(0, 8000) + '…',
+  );
+});

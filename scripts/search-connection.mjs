@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -10,7 +10,9 @@ import { createInterface } from 'node:readline';
 import { WebSocketServer } from 'ws';
 import { launchTestApp } from './test-app.mjs';
 const root = resolve(import.meta.dirname, '..');
-const temp = await mkdtemp(join(process.platform === 'darwin' ? '/tmp' : tmpdir(), 'gs-'));
+const temp = await realpath(
+  await mkdtemp(join(process.platform === 'darwin' ? '/tmp' : tmpdir(), 'gs-')),
+);
 const control = join(temp, 'app-server-control');
 await mkdir(control);
 const server = createServer();
@@ -23,22 +25,44 @@ const turns = [];
 const hovered = Promise.withResolvers();
 let historyReads = 0;
 let metadataReads = 0;
+let finished = false;
+const review = join(temp, 'profile', 'reviews', 'phone review.html');
 sockets.on('connection', (socket, req) => {
   writer ??= socket;
   const fixture = spawn(process.execPath, ['codex/fixture.mjs'], {
     cwd: root,
-    env: { GLEAM_TEST_PROJECT: temp, GLEAM_TEST_SIBLINGS: '1' },
+    env: { GLEAM_TEST_PROJECT: temp, GLEAM_TEST_SIBLINGS: '2' },
   });
   socket.on('close', () => fixture.kill());
   createInterface({ input: fixture.stdout }).on('line', (line) => socket.send(line));
   let catalog = false;
   socket.on('message', (raw) => {
-    const { method, params } = JSON.parse(String(raw));
+    const { id, method, params } = JSON.parse(String(raw));
+    // One phone turn finished before startup. The other finishes while connected.
+    if (
+      method === 'thread/turns/list' &&
+      params.itemsView === 'full' &&
+      params.limit === 8 &&
+      (params.threadId === 'sibling-1' || (finished && params.threadId === 'sibling-0'))
+    ) {
+      const answer = {
+        id: 'answer',
+        text: '[Review mockups](<' + review + '>)',
+        type: 'agentMessage',
+      };
+      socket.send(
+        JSON.stringify({
+          id,
+          result: { data: [{ id: 'phone-turn', items: [answer], status: 'completed' }] },
+        }),
+      );
+      return;
+    }
     if (params?.threadId === 'sibling-0') {
       if (method === 'thread/read') {
         metadataReads++;
       }
-      if (method === 'thread/turns/list' && params.itemsView === 'full') {
+      if (method === 'thread/turns/list' && params.itemsView === 'full' && params.limit === 30) {
         historyReads++;
         assert.equal(params.deferImages, true);
         hovered.resolve(() => fixture.stdin.write(String(raw) + '\n'));
@@ -47,6 +71,18 @@ sockets.on('connection', (socket, req) => {
     }
     if (method === 'turn/start' || method === 'turn/steer') {
       turns.push(method);
+    }
+    if (method === 'thread/list' && params.includedThreadIds?.includes('phone-branch')) {
+      const branch = {
+        cwd: temp,
+        id: 'phone-branch',
+        name: 'Phone branch',
+        projectId: 'example',
+        status: { type: 'active' },
+        updatedAt: Math.floor(Date.now() / 1000),
+      };
+      socket.send(JSON.stringify({ id, result: { data: [branch] } }));
+      return;
     }
     if (method === 'thread/list' && socket !== writer) {
       searches++;
@@ -58,6 +94,7 @@ sockets.on('connection', (socket, req) => {
       method === 'thread/turns/list' &&
       params.threadId === 'welcome' &&
       params.itemsView === 'full' &&
+      params.limit !== 8 &&
       oversized < 2
     ) {
       // Advertise a 101 MiB frame without allocating its payload.
@@ -82,6 +119,8 @@ sockets.on('connection', (socket, req) => {
 });
 let app;
 try {
+  await mkdir(join(temp, 'profile', 'reviews'), { recursive: true });
+  await writeFile(review, '<!-- nkzw-mockup-server -->');
   server.listen(join(control, 'app-server-control.sock'));
   await once(server, 'listening');
   app = await launchTestApp({
@@ -96,6 +135,7 @@ try {
   const page = await app.firstWindow();
   page.setDefaultTimeout(8000);
   await page.locator('.prose').getByText('Ready to explore.').waitFor();
+  await page.getByRole('button', { name: /Open mockup in Sibling 1/ }).waitFor();
   assert.equal(searches, 0);
   const field = page.locator('.threadSearch input');
   await field.fill('explore');
@@ -117,6 +157,19 @@ try {
   assert.equal(oversized, 2);
   assert.equal(writer.readyState, 1);
   assert.equal(await page.getByRole('button', { name: 'Reconnect' }).count(), 0);
+  // Turns started on iPhone can finish without a single item event on desktop.
+  finished = true;
+  for (const type of ['active', 'idle']) {
+    writer.send(
+      JSON.stringify({
+        method: 'thread/status/changed',
+        params: { status: { type }, threadId: 'sibling-0' },
+      }),
+    );
+  }
+  await page.getByRole('button', { name: /Open mockup in Sibling 0/ }).waitFor();
+  assert.equal(historyReads, 0);
+  assert.equal(metadataReads, 0);
   const row = page.locator('.navButton[title="Sibling 0"]');
   await row.hover();
   const release = await Promise.race([
@@ -143,6 +196,22 @@ try {
   assert.equal(historyReads, 1);
   assert.equal(metadataReads, 1);
   assert.deepEqual(turns, ['turn/start']);
+  // A branch discovered from the phone must be above the original, just
+  // like a branch created in this window. This order goes back to the relay.
+  const titles = page.locator('.navEntry .navButton[title]');
+  const before = await titles.evaluateAll((rows) => rows.map((row) => row.title));
+  assert(before.includes('Welcome'));
+  writer.send(
+    JSON.stringify({
+      method: 'thread/status/changed',
+      params: { status: { type: 'active' }, threadId: 'phone-branch' },
+    }),
+  );
+  await page.locator('.navButton[title="Phone branch"]').waitFor();
+  assert.deepEqual(await titles.evaluateAll((rows) => rows.map((row) => row.title)), [
+    'Phone branch',
+    ...before,
+  ]);
   console.log('Search disconnect passed: the original session can still send and receive.');
 } finally {
   await app?.close();

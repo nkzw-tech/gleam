@@ -48,25 +48,28 @@ async function checkPicker(agent, last) {
   const panel = page.locator('.threadModelCard');
   await panel.getByText(agent, { exact: true }).waitFor();
   const range = panel.getByRole('slider', { name: 'Reasoning effort' });
+  const checkEffort = async (label) => {
+    await range.and(panel.locator(`[aria-valuetext=${JSON.stringify(label)}]`)).waitFor();
+    assert.equal(await panel.locator('.effortThumb').innerText(), label);
+  };
   const original = await range.getAttribute('aria-valuetext');
   await range.press('End');
-  assert.equal(await range.getAttribute('aria-valuetext'), last);
+  await checkEffort(last);
   const thumb = panel.locator('.effortThumb');
-  assert.equal(await thumb.innerText(), last);
   assert(await thumb.evaluate((el) => el.scrollWidth <= el.clientWidth));
   const box = await range.boundingBox();
   await page.mouse.move(box.x + box.width - 5, box.y + box.height / 2);
   await page.mouse.down();
   await page.mouse.move(box.x + 5, box.y + box.height / 2, { steps: 6 });
   await page.mouse.up();
-  assert.equal(await range.getAttribute('aria-valuetext'), 'Low');
+  await checkEffort('Low');
   for (const stop of (await panel.locator('.effortStop').all()).slice(1)) {
     const tick = await stop.boundingBox();
     await page.mouse.click(tick.x + tick.width / 2, tick.y + tick.height / 2);
-    assert.equal(await range.getAttribute('aria-valuetext'), await stop.textContent());
+    await checkEffort(await stop.textContent());
   }
   await panel.getByRole('button', { name: 'Use global defaults' }).click();
-  assert.equal(await range.getAttribute('aria-valuetext'), original);
+  await checkEffort(original);
   if (process.env.SNAP) {
     const area = await panel.boundingBox();
     const trigger = await button.boundingBox();
@@ -89,8 +92,15 @@ try {
   await writeFile(
     both.GLEAM_TEST_CLAUDE,
     `#!/usr/bin/env node
-process.stdin.resume();
-process.stdin.on('end',()=>console.log(JSON.stringify({type:'control_response', response:{request_id:'models',response:{models:['sonnet','haiku','fable','opus'].map(value=>({value,supportedEffortLevels:['low','medium','high','xhigh','max']}))}}})));
+let input = '';
+process.stdin.on('data',chunk => input += chunk);
+process.stdin.on('end',()=>{
+  const reply=(request_id,response)=>console.log(JSON.stringify({type:'control_response',response:{request_id,response}}));
+  reply('models',{models:['sonnet','haiku','fable','opus'].map(value=>({value,supportedEffortLevels:['low','medium','high','xhigh','max']}))});
+  if(input.includes('get_usage') && input.includes('"skip_behaviors":true')){
+    reply('usage',{rate_limits_available:true, rate_limits:{five_hour:{utilization:54},seven_day:{utilization:78}}});
+  }
+});
 `,
     { mode: 0o700 },
   );
@@ -106,6 +116,7 @@ process.stdin.on('end',()=>console.log(JSON.stringify({type:'control_response', 
   await app.close();
   await launch({ GLEAM_TEST_CLAUDE: both.GLEAM_TEST_CLAUDE });
   await page.getByText('Think, Explore, Review').first().waitFor();
+  await page.getByRole('button', { exact: true, name: 'Claude usage · 22% left' }).waitFor();
   assert.deepEqual(await models(), [
     'claude:fable',
     'claude:opus',
@@ -121,6 +132,16 @@ process.stdin.on('end',()=>console.log(JSON.stringify({type:'control_response', 
   await launch(both);
   await page.locator('.chatTitle').waitFor();
   assert.equal((await models()).length, 7);
+  const quota = page.getByRole('button', {
+    name: 'Codex usage · 63% left, Claude usage · 22% left',
+  });
+  await quota.hover();
+  const popup = page.getByRole('dialog', { name: 'Codex and Claude usage' });
+  await popup.getByText('46%', { exact: true }).waitFor();
+  assert.equal(await popup.getByRole('progressbar').count(), 4);
+  assert.equal(await quota.locator('circle[stroke-dasharray]').count(), 2);
+  await page.mouse.move(500, 350);
+  await popup.waitFor({ state: 'hidden' });
   const newChat = () => page.locator('[aria-label^="New chat in "][aria-haspopup=menu]').first();
   const claudeChat = page.getByRole('menuitem', { name: 'New Claude chat' });
   await newChat().dispatchEvent('click');
@@ -182,7 +203,7 @@ process.stdin.on('end',()=>console.log(JSON.stringify({type:'control_response', 
   }
   await change('Claude Code');
   assert((await models()).every((id) => id.startsWith('claude:')));
-  assert.equal(await page.locator('.chatTitle').count(), 0);
+  await page.locator('.chatTitle').waitFor({ state: 'detached' });
   await app.close();
   await launch({ GLEAM_CODEX_BIN: both.GLEAM_CODEX_BIN });
   await page.getByText('Use automatic detection').waitFor();

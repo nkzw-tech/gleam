@@ -39,7 +39,9 @@ Set up the `claude` command on your Mac, verify it works in Terminal and restart
 
 With both agents enabled, Gleam asks which one to use when you start a new chat. You can set a **New chat default** and choose each agent’s model and reasoning effort separately. To override your default once, right-click the new chat icon beside a project. Existing chats keep their original agent.
 
-On your Mac, Gleam uses your installed Claude Code CLI and its existing authentication. It doesn't ask for an API key. Model access and usage depend on your Claude Code configuration. Claude asks for individual tool approvals and queues follow-ups until the current turn ends. Codex full-access settings don't grant Claude permissions.
+On your Mac, Gleam uses your installed Claude Code CLI and its existing authentication. It doesn't ask for an API key. Model access and usage depend on your Claude Code configuration. Claude queues follow-ups until the current turn ends. It asks for tool approvals by default, independently of Codex.
+
+For a trusted local setup, set `"permissionMode": "bypassPermissions"` in `Claude/settings.json` inside the Gleam profile and restart the Claude host. On macOS the profile is `~/Library/Application Support/Gleam` by default. This allows commands and file changes without individual approval across local Gleam chats, including requests from your paired phone. Claude Code still enforces [its permission restrictions](https://code.claude.com/docs/en/permissions). Remove the setting to restore manual approvals.
 
 Only Claude chats started in Gleam appear by default. **Show Claude Code chats started outside Gleam** adds other local sessions to the sidebar, search and paired phone directory. Renaming, archiving or deleting an imported chat changes the original Claude Code session.
 

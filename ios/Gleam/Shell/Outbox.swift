@@ -3,6 +3,18 @@ import SwiftUI
 struct DeliveryLabel: View {
     @Environment(GleamStore.self) private var store
     let draft: GleamFeedback
+    var turnId: String?
+    @State private var steering = false
+
+    private struct StatusStyle: LabelStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            HStack(spacing: 4) {
+                configuration.icon.imageScale(.small)
+                configuration.title
+            }
+        }
+    }
+
     var body: some View {
         Group {
             if draft.queued != nil {
@@ -10,9 +22,35 @@ struct DeliveryLabel: View {
             } else if draft.sent {
                 switch draft.delivery {
                 case .started:
-                    Label("Codex started", systemImage: "checkmark.circle")
+                    Label("Started", systemImage: "checkmark.circle")
+                case .rejected:
+                    Label("Couldn’t send", systemImage: "exclamationmark.circle")
                 case .queued:
-                    Label("Queued in Codex", systemImage: "clock")
+                    if !store.readOnly, let receipt = draft.receipt,
+                       let thread = draft.deliveredRecipient?.id ?? store.originalChat(draft.item)?.id,
+                       UUID(uuidString: thread) != nil, store.library.capabilities(for: thread)?.steer != false {
+                        Button {
+                            guard !steering else { return }
+                            steering = true
+                            Task {
+                                defer { steering = false }
+                                await store.steer(draft.id, receipt: receipt, thread: thread, turnId: turnId)
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Label("Queued in Codex", systemImage: "clock")
+                                Text("Steer").foregroundStyle(.tint)
+                            }
+                            // Enlarge the tap target without moving the status below the bubble.
+                            .contentShape(Rectangle().inset(by: -6))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(steering)
+                        .accessibilityLabel("Queued in Codex")
+                        .accessibilityHint("Steer the current turn with this message")
+                    } else {
+                        Label("Queued in Codex", systemImage: "clock")
+                    }
                 case .received, nil:
                     Label("Received by Gleam", systemImage: "tray.full")
                 }
@@ -20,6 +58,7 @@ struct DeliveryLabel: View {
                 Label("Draft", systemImage: "pencil")
             }
         }
+        .labelStyle(StatusStyle())
         .font(.subheadline.weight(.medium))
         .foregroundStyle(.secondary)
         .task(id: draft.sent ? draft.receipt : nil) {
@@ -33,72 +72,31 @@ struct DeliveryLabel: View {
     }
 }
 
-struct OutboxView: View {
-    @Binding var selection: Destination
+struct SentMessages: View {
     @Environment(GleamStore.self) private var store
-    @State private var editing: GleamItem?
-    @State private var open: GleamItem?
-    @State private var compose = false
-    @State private var archive = false
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 16) {
-                HStack {
-                    Spacer()
-                    Button("Archive", systemImage: "archivebox") { archive = true }
-                        .labelStyle(.iconOnly).buttonStyle(.glass)
-                    Button("New message", systemImage: "square.and.pencil") { compose = true }
-                        .labelStyle(.iconOnly).buttonStyle(.glass)
+            LazyVStack(spacing: 16) {
+                if store.sent.isEmpty {
+                    ContentUnavailableView("No sent messages", systemImage: "archivebox")
                 }
-                if store.outbox.isEmpty {
-                    ContentUnavailableView("Outbox is empty", systemImage: "paperplane")
-                        .frame(minHeight: 300)
-                }
-                ForEach(store.outbox) { draft in
-                    MessageCard(draft: draft, editing: $editing, open: $open)
+                ForEach(store.sent, id: \.receipt) { entry in
+                    MessageCard(draft: entry, editing: .constant(nil), open: .constant(nil))
                 }
             }
-            .padding(.horizontal, 18)
+            .padding(18)
             .frame(maxWidth: 680)
             .frame(maxWidth: .infinity)
         }
         .background(GleamBackground())
-        .refreshable { await store.refresh() }
-        .task {
-            for row in store.outbox where row.item.direct && row.queued == nil {
-                guard !Task.isCancelled else { return }
-                await store.syncPrompt(row.item)
-            }
-        }
-        .navigationTitle("Outbox")
+        .navigationTitle("Sent messages")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
-        .onChange(of: selection) { open = nil }
-        .navigationDestination(item: $open) { ContentHost(item: $0) }
-        .sheet(item: $editing) { FeedbackSheet(item: $0) }
-        .sheet(isPresented: $compose) { NewMessage() }
-        .sheet(isPresented: $archive) {
-            NavigationStack {
-                ScrollView {
-                    LazyVStack(spacing: 16) {
-                        if store.sent.isEmpty {
-                            ContentUnavailableView("No sent messages", systemImage: "archivebox")
-                        }
-                        ForEach(store.sent, id: \.receipt) { entry in
-                            MessageCard(draft: entry, editing: .constant(nil), open: .constant(nil))
-                        }
-                    }.padding(18)
-                }
-                .background(GleamBackground())
-                .navigationTitle("Archive")
-                .toolbar { Button("Done") { archive = false } }
-            }
-        }
     }
 }
 
-private struct MessageCard: View {
+struct MessageCard: View {
     @Environment(GleamStore.self) private var store
     let draft: GleamFeedback
     @Binding var editing: GleamItem?
@@ -123,6 +121,9 @@ private struct MessageCard: View {
                 }
                 Spacer()
                 Menu {
+                    if draft.sent && draft.delivery == .rejected {
+                        Button("Copy message", systemImage: "doc.on.doc") { UIPasteboard.general.string = draft.summary }
+                    }
                     if !draft.sent && draft.item.kind == "mockup" {
                         Button("Open review", systemImage: "doc.text.magnifyingglass") { open = draft.item }
                     }

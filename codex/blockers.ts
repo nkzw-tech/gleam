@@ -1,6 +1,7 @@
 import { chmodSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { blockerReason } from './blocker.ts';
+import type { ThreadReset } from '../agent/protocol.ts';
+import { codexEffect } from '../agent/tools.ts';
 import type { WireItem, WireTurn } from './protocol.ts';
 
 type Signal = {
@@ -11,6 +12,13 @@ type Signal = {
   turn?: WireTurn;
   turnId?: string;
 };
+
+// Keep just the verified reason when a prefetched page releases its raw tool output.
+export function turnBlocker(turn: WireTurn) {
+  const tool = turn.items?.findLast((item) => codexEffect(item)?.kind === 'blocked');
+  const data = tool && codexEffect(tool);
+  return data?.kind === 'blocked' ? data.reason : undefined;
+}
 
 // The desktop client and paired relay may be subscribed to different turns.
 // Persist only outstanding reasons, never transcripts or streamed deltas.
@@ -55,6 +63,14 @@ export class Blockers {
       return !!this.db?.prepare('SELECT 1 FROM dismissed_questions WHERE id=?').get(id);
     } catch {
       return false;
+    }
+  }
+
+  reset({ change, threadId }: ThreadReset) {
+    this.pending.delete(threadId);
+    // A restored conversation can still have a valid unanswered blocker.
+    if (change !== 'archive') {
+      return this.set(threadId, '');
     }
   }
 
@@ -113,6 +129,10 @@ export class Blockers {
     return this.fallback.get(id);
   }
 
+  report(id: string, turn: string, reason?: string) {
+    return this.set(id, turn, reason);
+  }
+
   private set(id: string, turn: string, reason?: string, goal = false) {
     const old = this.get(id);
     if (reason && old?.reason === '' && old.turn === turn) {
@@ -142,10 +162,8 @@ export class Blockers {
   }
 
   // Reconcile only the newest turn on an existing history read.
-  reconcile(id: string, turn: WireTurn) {
-    const last = turn.items?.findLast((i) => i.type === 'agentMessage' && i.phase !== 'commentary');
-    const reason =
-      last && !last.questions?.length ? blockerReason(last.text ?? '', last.phase) : undefined;
+  reconcile(id: string, turn: WireTurn | (Omit<WireTurn, 'items'> & { reason?: string })) {
+    const reason = 'items' in turn ? turnBlocker(turn) : turn.reason;
     if (turn.status === 'failed') {
       return this.set(
         id,
@@ -161,7 +179,8 @@ export class Blockers {
         return this.set(id, turn.id, reported);
       }
       const old = this.get(id);
-      if (old && ((old.goal && !old.turn) || (old.turn === turn.id && (old.goal || !last)))) {
+      // A summary can contain final prose but omit the blocker tool entirely.
+      if (old && ((old.goal && !old.turn) || old.turn === turn.id)) {
         return;
       }
     }
@@ -188,22 +207,17 @@ export class Blockers {
           return this.set(id, p.turn.id);
         }
         break;
-      case 'item/completed':
-        if (
-          p.item?.type === 'agentMessage' &&
-          p.turnId &&
-          p.item.phase !== 'commentary' &&
-          !p.item.questions?.length
-        ) {
+      case 'item/completed': {
+        const data = p.item && codexEffect(p.item);
+        if (data?.kind === 'blocked' && p.turnId) {
           const pending = this.pending.get(id);
           if (!pending || pending.id === p.turnId) {
-            this.pending.set(id, {
-              id: p.turnId,
-              reason: blockerReason(p.item.text ?? '', p.item.phase),
-            });
+            this.pending.set(id, { id: p.turnId, reason: data.reason });
           }
+          break;
         }
         break;
+      }
       case 'turn/completed': {
         const pending = this.pending.get(id);
         if (p.turn && (!pending || pending.id === p.turn.id)) {

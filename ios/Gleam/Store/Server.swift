@@ -21,6 +21,17 @@ struct GleamServer: Sendable {
         _ item: GleamItem?, _ leaf: String, method: String = "GET",
         body: Data? = nil, submission: UUID? = nil, target: Data? = nil, timeout: TimeInterval = 10, accessToken: String? = nil
     ) async throws -> Data {
+        let request = try makeRequest(item, leaf, method: method, body: body, submission: submission,
+                                      target: target, timeout: timeout, accessToken: accessToken)
+        let (data, response) = try await Self.session.data(for: request)
+        try validate(response)
+        return data
+    }
+
+    func makeRequest(
+        _ item: GleamItem?, _ leaf: String, method: String, body: Data?, submission: UUID? = nil,
+        target: Data? = nil, timeout: TimeInterval, accessToken: String? = nil
+    ) throws -> URLRequest {
         guard let origin, !token.isEmpty else { throw GleamError.pairing }
         var url = origin.appending(path: "v1")
         if let item {
@@ -45,13 +56,16 @@ struct GleamServer: Sendable {
             request.httpBody = body
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
-        let (data, response) = try await Self.session.data(for: request)
+        return request
+    }
+
+    func validate(_ response: URLResponse) throws {
         guard let http = response as? HTTPURLResponse else { throw GleamError.disconnected }
         #if os(iOS)
         if Access.challenged(http) { throw GleamError.access }
         #endif
         switch http.statusCode {
-        case 200..<300: return data
+        case 200..<300: return
         case 401, 403: throw GleamError.pairing
         default: throw GleamError.http(http.statusCode)
         }

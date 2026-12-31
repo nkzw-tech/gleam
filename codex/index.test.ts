@@ -4,14 +4,14 @@ import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test, type TestContext } from 'vite-plus/test';
-import { blockerInstruction } from './blocker.ts';
+import type { AgentEvent } from '../agent/protocol.ts';
+import { Blockers } from './blockers.ts';
 import { Codex } from './index.ts';
 import { previewTitle, toItem } from './protocol.ts';
 import { question } from './requests.ts';
-import type { CodexEvent } from './types.ts';
 
-function fixture(t: TestContext) {
-  const events: Array<CodexEvent> = [];
+function fixture(t: TestContext, blockers?: Blockers) {
+  const events: Array<AgentEvent> = [];
   const bus = new EventEmitter();
   const client = new Codex(
     (e) => {
@@ -20,13 +20,14 @@ function fixture(t: TestContext) {
     },
     {
       binary: fileURLToPath(new URL('./fixture.mjs', import.meta.url)),
+      blockers,
       instructions: 'Keep answers concise.',
     },
   );
   t.onTestFinished(() => client.close());
-  const next = async <T extends CodexEvent['type']>(type: T) => {
+  const next = async <T extends AgentEvent['type']>(type: T) => {
     const [e] = await once(bus, type, { signal: AbortSignal.timeout(5000) });
-    return e as Extract<CodexEvent, { type: T }>;
+    return e as Extract<AgentEvent, { type: T }>;
   };
   return { client, events, next };
 }
@@ -110,10 +111,15 @@ test('displays requests, answers once, and keeps child threads distinct', async 
   const { client, next } = fixture(t);
   for (const text of ['ask', 'approve']) {
     const pending = next('request');
+    const flagged = next('status');
     const done = next('completed');
     await client.call('send', { text, threadId });
     const { request } = await pending;
     assert.equal(request.kind, text === 'ask' ? 'questions' : 'approval');
+    const waiting = text === 'ask' ? 'input' : 'approval';
+    assert.deepEqual(await flagged, { active: true, threadId, type: 'status', waiting });
+    assert.equal((await client.call('read', { threadId })).waiting, waiting);
+    assert.equal((await client.call('list', { threadId })).threads[0].waiting, waiting);
     assert.deepEqual(await client.call('requests', {}), [request]);
     if (text === 'approve') {
       await assert.rejects(
@@ -121,7 +127,9 @@ test('displays requests, answers once, and keeps child threads distinct', async 
         /explicit decision/,
       );
     }
+    const running = next('status');
     await client.call('respond', { answers: { choice: 'Yes' }, approve: false, id: request.id });
+    assert.deepEqual(await running, { active: true, threadId, type: 'status' });
     await done;
     await assert.rejects(client.call('respond', { approve: true, id: request.id }), /closed/);
     assert.equal(
@@ -363,32 +371,16 @@ const displayPrompt = (text: string, clientId?: string) =>
     new Map(),
   )?.text;
 
-test('only display the user’s message in iPhone chat history and previews', () => {
-  const message = 'Show me **the result**.\n\nKeep this paragraph.';
-  const header =
-    '[Gleam iPhone — use standalone HTML. Use ![caption](<absolute path>) for images.]';
-  assert.equal(
-    displayPrompt('[Gleam app packing]\n\n' + message, 'gleam-' + 'a'.repeat(64)),
-    message,
-  );
-  for (const prefix of [
-    header,
-    header.slice(0, -1) + ' ' + blockerInstruction + ']',
-    '[Gleam iPhone — follow the Gleam skill for mini apps.]',
-    '[Gleam app packing]\nFor local data edits, use gleam data packing.',
-  ]) {
-    const prompt = prefix + '\n\n' + message;
-    assert.equal(displayPrompt(prompt), message);
-    assert.equal(previewTitle(prompt), 'Show me **the result**.');
-  }
-  for (const text of [
-    '> ' + header + '\n\n' + message,
-    header,
-    '[Gleam iPhone — feedback]\n\n' + message,
-    message + '\n\n' + header,
-  ]) {
-    assert.equal(displayPrompt(text), text);
-  }
+test('preserves literal prompt headers on every client', () => {
+  const prefix = '[Gleam app packing]';
+  const text = prefix + '\n\nShow the result.';
+  assert.equal(displayPrompt(text, 'gleam-' + 'a'.repeat(64)), text);
+  assert.equal(displayPrompt(text), text);
+  assert.equal(previewTitle(text), prefix);
+  const reply =
+    '<send_user_message_question_reply>[{"answer":"A","questionItemId":"id"}]</send_user_message_question_reply>';
+  assert.equal(displayPrompt(reply, 'gleam-' + 'b'.repeat(64)), reply);
+  assert.equal(displayPrompt(reply, 'gleam-question-test'), 'A');
 });
 
 test('chat previews unwrap Markdown links before truncating and keep literal brackets', () => {
@@ -407,4 +399,22 @@ test('preserves project skills and identifies plugins for picker preferences', a
     skills.map((skill) => skill.source),
     ['repo', 'plugin', 'plugin'],
   );
+});
+
+test('another client cannot answer the same side question from a stale card or history page', async (t) => {
+  const blockers = new Blockers();
+  const desktop = fixture(t, blockers);
+  const relay = fixture(t, blockers);
+  const target = { threadId: 'restored-question' };
+  await desktop.client.call('read', target);
+  await relay.client.call('read', target);
+  const [request] = await desktop.client.call('requests', {});
+  const answer = { answers: { [request.questions[0].id]: 'All' }, id: request.id };
+  const resolved = desktop.next('resolved');
+  await relay.client.call('respond', answer);
+  await assert.rejects(desktop.client.call('respond', answer), /closed/);
+  assert.equal((await resolved).id, request.id);
+  await desktop.client.call('read', target);
+  assert.deepEqual(await desktop.client.call('requests', {}), []);
+  assert.equal(desktop.events.filter((event) => event.type === 'request').length, 1);
 });

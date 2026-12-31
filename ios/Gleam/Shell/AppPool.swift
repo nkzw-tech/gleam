@@ -8,7 +8,7 @@ final class PreparedApp: Identifiable {
     let item: GleamItem
     let native: NativeSession?
     let web: WKWebView?
-    let immersive: Bool
+    private(set) var immersive: Bool
     fileprivate let coordinator: WebAppView.Coordinator?
     var compactTitle = false
     var painted = false
@@ -38,10 +38,19 @@ final class PreparedApp: Identifiable {
             let delegate = page.makeCoordinator()
             native = nil
             coordinator = delegate
-            web = page.makeWebView(coordinator: delegate, cover: immersive)
+            web = page.makeWebView(coordinator: delegate, header: presentation?.header)
             if immersive {
                 web?.scrollView.contentInsetAdjustmentBehavior = .never
-                delegate.onCompactTitle = { [weak self] compact in self?.compactTitle = compact }
+            }
+            delegate.onCover = { [weak self] visible, compact in
+                guard let self else { return }
+                let immersive = visible || presentation?.header == "cover"
+                let adjustment: UIScrollView.ContentInsetAdjustmentBehavior = immersive ? .never : .always
+                if web?.scrollView.contentInsetAdjustmentBehavior != adjustment {
+                    web?.scrollView.contentInsetAdjustmentBehavior = adjustment
+                }
+                self.immersive = immersive
+                compactTitle = compact
             }
             let cache = URL.cachesDirectory.appending(path: "Gleam/\(disk.root.lastPathComponent)/\(item.id)")
             let coverFile = disk.cover(item)
@@ -117,7 +126,7 @@ final class AppPool {
     func prepare(_ items: [GleamItem], disk: GleamDownloads) async {
         targets = items
         discardIdle(except: items)
-        // Let the inbox present first, then stagger startup work across frames.
+        // Let the home screen present first, then stagger startup work across frames.
         for item in items where apps[item.id] == nil {
             do { try await Task.sleep(for: .milliseconds(34)) } catch { return }
             guard targets == items else { return }

@@ -1,5 +1,6 @@
 import SwiftUI
 import WebKit
+import WidgetKit
 
 // Only installed web apps get these capabilities. The host binds each request
 // to the visible app and its revision; callers cannot target another app.
@@ -13,7 +14,8 @@ extension WebAppView {
               const result = await request('sheet', options);
               return options.native && result != null ? JSON.parse(result) : result;
             },
-            widget: (key, tile) => request('widget', {key, tile})
+            widget: (key, tile, applied = []) => request('widget', {key, tile, applied}),
+            widgetChanges: async key => JSON.parse(await request('widgetChanges', {key}))
           })});
         })();
         """
@@ -36,11 +38,13 @@ final class AppPresentation {
     var sheet: Request?
     private var source: (app: GleamItem, directory: URL)?
     private var pending: ((Any?, String?) -> Void)?
+    private var widgetOwner: String?
     private var publisher: ((Tile, String) async throws -> Void)?
     private var lastWrite = [String: Date]()
 
     func activate(_ app: GleamItem, disk: GleamDownloads) {
         source = (app, disk.directory(app))
+        widgetOwner = disk.widgetID(app)
         publisher = { tile, key in
             try await WidgetPublisher.shared.update(tile, key: key, id: disk.widgetID(app), revision: app.revision)
         }
@@ -48,6 +52,7 @@ final class AppPresentation {
 
     func deactivate() {
         source = nil
+        widgetOwner = nil
         publisher = nil
         finish()
     }
@@ -66,8 +71,18 @@ final class AppPresentation {
               let method = body["method"] as? String, let data = body["data"] as? [String: Any] else {
             reply(nil, "Open this app in Gleam first."); return
         }
+        if method == "widgetChanges" {
+            guard let owner = widgetOwner, let key = data["key"] as? String, WidgetPublisher.validKey(key),
+                  let changes = try? JSONEncoder().encode(Array(WidgetActions.pending(owner + "/" + key).prefix(128))) else {
+                reply(nil, "Invalid widget."); return
+            }
+            reply(String(decoding: changes, as: UTF8.self), nil)
+            return
+        }
         if method == "widget" {
-            guard let key = data["key"] as? String, WidgetPublisher.validKey(key),
+            let applied = data["applied"] as? [String] ?? []
+            guard let owner = widgetOwner, applied.count <= 128,
+                  let key = data["key"] as? String, WidgetPublisher.validKey(key),
                   let fields = data["tile"] as? [String: Any],
                   JSONSerialization.isValidJSONObject(fields),
                   let bytes = try? JSONSerialization.data(withJSONObject: fields), bytes.count <= 65536 else {
@@ -82,7 +97,14 @@ final class AppPresentation {
             }
             lastWrite[key] = Date()
             Task {
-                do { try await publish(tile, key); reply(true, nil) }
+                do {
+                    try await publish(tile, key)
+                    if !applied.isEmpty {
+                        WidgetActions.clear(owner + "/" + key, applied.compactMap(UUID.init(uuidString:)))
+                        WidgetCenter.shared.reloadTimelines(ofKind: WidgetCatalog.kind)
+                    }
+                    reply(true, nil)
+                }
                 catch { reply(nil, "Couldn’t update the widget.") }
             }
             return

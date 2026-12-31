@@ -3,21 +3,36 @@ import { readdirSync } from 'node:fs';
 import { request } from 'node:http';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { capabilitiesFor, protocolVersion, readReceipt, resetsThread } from '../agent/protocol.ts';
+import { dynamicCall, codexEffect, ReviewResolutions, toolItem } from '../agent/tools.ts';
+import {
+  closedTurns,
+  createRelayGraph,
+  nextBranchTitle,
+  sameItem,
+  visibleQueue,
+} from '../agent/workspace.ts';
+import { ActivityState } from '../codex/activity.ts';
 import { answerText } from '../codex/blocker.ts';
-import { toItem } from '../codex/protocol.ts';
+import { inspector, picture } from '../codex/inspection.ts';
+import { lifecycleEvent, previewTitle, threadStatus, toItem } from '../codex/protocol.ts';
 import { Ancestry } from '../codex/reliability.ts';
 import { question, sideQuestion, sideReply } from '../codex/requests.ts';
+import { usage } from '../codex/usage.ts';
 import { LiveUpdates } from './live.mjs';
 import { isClaude, listThreads } from './messages.mjs';
-import { phoneLink, PreviewError } from './phone-links.mjs';
+import { phoneLink, PreviewError, previewMetadata } from './phone-links.mjs';
+import { readWidget, widgetPath } from './widgets.mjs';
 
 /** @param {string} data */
 const sha = (data) => createHash('sha256').update(data).digest('hex');
+/** @param {string} thread @param {string} raw */
+const previewID = (thread, raw) => sha(thread + String.raw`\n` + raw);
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
 // The desktop can answer requests that only its own app-server connection received.
 // There is no arbitrary RPC passthrough. The companion is optional and local.
-/** @returns {Promise<{ok?:boolean,enabled?:{codex:boolean,claude:boolean},revision?:number,waiting?:string[],threads?:import("./contracts.ts").DesktopThread[],requests?:import("../codex/types.ts").Request[],projects?:import("./contracts.ts").Metadata[]}>} @param {object} payload @param {AbortSignal} [signal] */
+/** @returns {Promise<{insight?:import('../agent/protocol.ts').Insight,limits?:import('../agent/protocol.ts').Usage,extras?:import('../agent/protocol.ts').Item[],ok?:boolean,enabled?:{codex:boolean,claude:boolean},revision?:number,waiting?:string[],threads?:import("./contracts.ts").DesktopThread[],requests?:import("../agent/protocol.ts").Request[],projects?:import("./contracts.ts").Metadata[]}>} @param {object} payload @param {AbortSignal} [signal] */
 export async function desktop(payload, signal) {
   const home = join(homedir(), '.gleam-mobile');
   let sockets;
@@ -39,7 +54,7 @@ export async function desktop(payload, signal) {
             path: '/',
             signal,
             socketPath: join(home, entry.name),
-            timeout: 'watch' in payload ? 27_000 : 1200,
+            timeout: 'watch' in payload ? 27_000 : 'drop' in payload ? 9000 : 1200,
           },
           (res) => {
             let data = '';
@@ -82,18 +97,35 @@ function display(item, turnId) {
       : undefined;
   return phoneRow(view, receipt);
 }
-/** @param {import('../codex/types.ts').Item} view @param {string} [receipt] */
+/** @param {import('../agent/protocol.ts').Item} view @param {string} [receipt] */
 function phoneRow(view, receipt) {
   const { id, paths, phase, status, text, turnId, type } = view;
-  if (!text && !view.questions?.length) {
+  if (!text && !view.pictures?.length && !view.questions?.length) {
     return;
   }
-  /** @type {Pick<typeof view,'id'|'phase'|'status'|'type'|'text'|'questions'> & {images?:{id:string,label:string}[],paths?:string[],receipt?:string,turnId:string,truncated:boolean}} */
+  /** @type {Pick<typeof view,'pictures'|'standalone'|'inspector'|'detail'|'failure'|'exitCode'|'id'|'phase'|'status'|'type'|'text'|'questions'> & {previews?:{id:string,label:string,kind:string}[],images?:{id:string,label:string}[],paths?:string[],receipt?:string,turnId:string,truncated:boolean}} */
   const row = {
+    detail: view.detail,
+    exitCode: view.exitCode,
+    failure: view.failure,
     id,
+    inspector: view.inspector,
     phase,
+    pictures: view.pictures,
+    standalone: view.standalone,
     status,
-    text: type === 'agent' ? 'Agent activity' : text.slice(0, 96_000),
+    text:
+      type === 'agent'
+        ? (
+            view.agents
+              ?.map((agent) =>
+                [agent.name, agent.status, agent.message?.slice(0, 2000)]
+                  .filter(Boolean)
+                  .join(' · '),
+              )
+              .join('\n') || 'Agent activity'
+          ).slice(0, 12_000)
+        : (view.command || text).slice(0, 96_000),
     truncated: text.length > 96_000,
     turnId,
     type,
@@ -104,15 +136,12 @@ function phoneRow(view, receipt) {
   if (type === 'user' && receipt && /^[a-f0-9]{64}$/.test(receipt)) {
     row.receipt = receipt;
   }
-  if (type === 'user' && row.receipt && text.startsWith('I sent feedback from Gleam on “')) {
-    row.text = text.split('. Continue our work')[0];
-  }
   if (view.questions?.length) {
     row.questions = view.questions;
   }
   return row;
 }
-/** @param {import('../codex/types.ts').Request} req @param {Record<string,any>} input */
+/** @param {import('../agent/protocol.ts').Request} req @param {Record<string,any>} input */
 function validateAnswer(req, input) {
   if (input.dismiss === true) {
     if (req.kind !== 'questions') {
@@ -144,29 +173,119 @@ function validateAnswer(req, input) {
 /** @param {ReturnType<ConnectClaude>['call']} call @param {string} threadId */
 export async function listedClaude(call, threadId) {
   const { threads } = await call('list', { threadId });
-  return /** @type {import('../codex/types.ts').Thread[]} */ (threads).find(
+  return /** @type {import('../agent/protocol.ts').Thread[]} */ (threads).find(
     (t) => t.id === threadId && !t.parentId,
   );
 }
 
 export class ChatSession {
+  /** @type {((id: string, title: string) => string) | undefined} */
+  branchTitle;
+
+  /** @param {string} id @param {string} title @param {string} branchID @param {(title: string) => Promise<unknown>} rename */
+  async nameBranch(id, title, branchID, rename) {
+    const branchTitle = this.branchTitle?.(id, title) ?? nextBranchTitle(title, []);
+    try {
+      await rename(branchTitle);
+      return { branchID, branchTitle };
+    } catch {
+      // The fork succeeded. Retrying the whole request would duplicate it.
+      return { branchID };
+    }
+  }
+
+  activity = new ActivityState();
+  /** @type {import('../codex/inspection.ts').Lookup|undefined} */
+  lookup;
+  /** @type {Promise<void>|undefined} */
+  refreshing;
+
+  checkedLimitsAt = 0;
+  /** @type {Map<string,import('../codex/inspection.ts').Target & {index:number}>} */
+  pictures = new Map();
+  /** @type {{handle:string,bytes:Buffer,version:string}|undefined} */
+  currentPicture;
+  /** @param {import('./contracts.ts').RPC} rpc @param {string} handle @param {Record<string,any>} input */
+  async photo(rpc, handle, input) {
+    const ref = this.pictures.get(handle);
+    if (!ref) {
+      throw Error('Unavailable');
+    }
+    let cached = this.currentPicture;
+    if (cached?.handle !== handle) {
+      const data = await picture(this.lookup ?? rpc, ref);
+      if (!data) {
+        throw Error('Unavailable');
+      }
+      const bytes = Buffer.from(data.slice(data.indexOf(',') + 1), 'base64');
+      cached = { bytes, handle, version: createHash('sha256').update(bytes).digest('hex') };
+      this.currentPicture = cached;
+    }
+    const { bytes, version } = cached;
+    const offset = input.previewOffset ?? 0;
+    if (
+      !Number.isSafeInteger(offset) ||
+      offset < 0 ||
+      offset >= bytes.length ||
+      offset % 1_500_000 !== 0 ||
+      (offset && input.version !== version)
+    ) {
+      throw Error('Invalid offset');
+    }
+    return {
+      chunk: bytes.subarray(offset, offset + 1_500_000).toString('base64'),
+      picture: true,
+      total: bytes.length,
+      version,
+    };
+  }
+  /** @type {((id:string,clientId?:string)=>import('../agent/tools.ts').ToolScope) | undefined} */
+  toolScope;
+  /** @type {Map<string,string>} */
+  turnClients = new Map();
+  resolving = new ReviewResolutions();
+  /** @param {string} thread @param {string} turn @param {string} status */
+  finishReview(thread, turn, status) {
+    for (const token of this.resolving.finish(thread, turn, status)) {
+      void this.reviews?.resolveToken(thread, token).catch(() => {});
+    }
+  }
+  /** @type {import('../codex/reviewIndex.ts').ReviewIndex | undefined} */
+  reviews;
+  /** @type {import('../agent/repositories.ts').RepositoryTracker|undefined} */
+  repositories;
+
   /** @type {ReturnType<ConnectClaude>['call'] | undefined} */
   claude;
-  /** @param {import('../codex/types.ts').CodexEvent} event */
+  /** @param {import('../agent/protocol.ts').AgentEvent} event */
   receiveClaude(event) {
     if (!('threadId' in event) || !isClaude(event.threadId)) {
       return;
     }
     const { threadId, type } = event;
+    if (type === 'completed') {
+      this.closed.close(threadId, event.turnId);
+    }
+    if (type === 'delta' && this.closed.has(threadId, event.turnId)) {
+      return;
+    }
+    if (type === 'started' || type === 'completed') {
+      void this.repositories?.track(threadId, type === 'started' ? 'begin' : 'finish');
+    }
+    if (resetsThread(event)) {
+      this.resetThread(event);
+    }
+    if (type === 'item' && event.item.resolvedReview) {
+      this.resolving.add(threadId, event.item.turnId, event.item.resolvedReview);
+    }
+    if (type === 'completed') {
+      this.finishReview(threadId, event.turnId, event.status);
+    }
+    if (type === 'item' && event.item.type === 'assistant') {
+      void this.reviews?.record(threadId, event.item.id, event.item.text).catch(() => {});
+    }
     if (type === 'delta') {
-      const row = this.streaming.get(threadId);
-      const prefix = row?.id === event.id ? row.text : '';
-      this.streaming.set(threadId, {
-        id: event.id,
-        text: (prefix + event.text).slice(0, 96_000),
-        turnId: event.turnId,
-        type: 'assistant',
-      });
+      this.streaming.delta(event);
     } else if (
       type === 'completed' ||
       type === 'started' ||
@@ -179,7 +298,7 @@ export class ChatSession {
       this.changed?.();
     }
   }
-  /** @param {Record<string,any>} input @param {import('../codex/types.ts').Thread} source */
+  /** @param {Record<string,any>} input @param {import('../agent/protocol.ts').Thread} source */
   async manageClaude(input, source) {
     const call = this.claude;
     if (!call) {
@@ -199,7 +318,7 @@ export class ChatSession {
         threadId,
         unread: input.unread,
       });
-      return { readRevision: next.revision, unread: !!next.firstUnread };
+      return readReceipt(next);
     }
     if (input.action === 'rename') {
       if (typeof input.title !== 'string' || !input.title.trim() || input.title.length > 240) {
@@ -219,7 +338,9 @@ export class ChatSession {
         throw Error('Invalid turn');
       }
       const fork = await call('branch', { lastTurnId: input.turnId, threadId });
-      return { branchID: fork.id };
+      return this.nameBranch(threadId, source.title, fork.id, (title) =>
+        call('rename', { threadId: fork.id, title }),
+      );
     }
     return {};
   }
@@ -229,9 +350,85 @@ export class ChatSession {
   prompts;
   ancestry = new Ancestry();
   requests = new Map();
-  streaming = new Map();
+  closed = closedTurns();
+  streaming = createRelayGraph();
   updates = new LiveUpdates();
   dismissed = new Set();
+  answering = new Set();
+  /** @type {Map<string,{head:string,turnId:string,question?:import('../agent/protocol.ts').Request}>} */
+  questionHeads = new Map();
+  // Only the latest question since the last user input can be answered.
+  // Stop at the last inspected head on append. A reply rechecks the actual
+  // history so a stale card cannot steer a newer turn.
+  /** @param {string} threadId @param {import('./contracts.ts').ItemPage} page @param {import('./contracts.ts').RPC} rpc @param {boolean} fresh */
+  async findQuestion(threadId, page, rpc, fresh) {
+    const first = page.data[0];
+    if (!first) {
+      return;
+    }
+    const previous = fresh ? undefined : this.questionHeads.get(threadId);
+    const seen = new Set();
+    let question;
+    pages: for (;;) {
+      for (const { item, turnId } of page.data) {
+        if (turnId !== first.turnId || item.type === 'userMessage') {
+          break pages;
+        }
+        if (item.type === 'agentMessage' && item.questions?.length) {
+          const view = toItem(item, turnId, new Map());
+          if (view) {
+            question = sideQuestion(threadId, view);
+          }
+          break pages;
+        }
+        if (previous?.turnId === turnId && previous.head === item.id) {
+          question = previous.question;
+          break pages;
+        }
+      }
+      const cursor = page.nextCursor;
+      if (!cursor) {
+        break;
+      }
+      if (seen.has(cursor)) {
+        return;
+      }
+      seen.add(cursor);
+      const older = await rpc(
+        'thread/items/list',
+        {
+          cursor,
+          deferImages: true,
+          limit: 40,
+          sortDirection: 'desc',
+          threadId,
+        },
+        2500,
+      ).catch(() => undefined);
+      // Don't cache an incomplete scan or hold the chat hostage to older history.
+      if (!older) {
+        return;
+      }
+      page = older;
+    }
+    this.questionHeads.delete(threadId);
+    if (this.questionHeads.size >= 64) {
+      this.questionHeads.delete(this.questionHeads.keys().next().value ?? '');
+    }
+    this.questionHeads.set(threadId, { head: first.item.id, question, turnId: first.turnId });
+    return this.openQuestion(threadId);
+  }
+  /** @param {string} threadId */
+  openQuestion(threadId) {
+    const question = this.questionHeads.get(threadId)?.question;
+    if (
+      question &&
+      !this.dismissed.has(question.id) &&
+      !this.blockers?.questionDismissed(question.id)
+    ) {
+      return question;
+    }
+  }
   seen = new Map();
   /** @type {Map<string,string>} */
   links = new Map();
@@ -239,14 +436,87 @@ export class ChatSession {
   exchange;
   /** @type {(()=>void)|undefined} */
   changed;
+  /** @type {((thread:string,model:string,fast:boolean)=>void)|undefined} */
+  speed;
+  /** @type {((receipt:string)=>void)|undefined} */
+  started;
   /** @param {Buffer} key */
   constructor(key, companion = desktop) {
     this.key = key;
     this.companion = companion;
   }
+  /** @param {string} thread @param {string[]} ids @param {import('./contracts.ts').RPC} rpc */
+  async restorePreviews(thread, ids, rpc, olderImages = false) {
+    const missing = new Set(
+      ids.filter(
+        (id) => !this.links.has(thread + ':' + id) && !this.pictures.has(thread + ':' + id),
+      ),
+    );
+    if (!missing.size) {
+      return;
+    }
+    // Recover handles after reconnect from this chat, never from a client path.
+    for (const review of this.reviews?.list(thread) ?? []) {
+      if (missing.delete(previewID(thread, review.path))) {
+        this.registerPreview(thread, review.path);
+      }
+    }
+    if (!missing.size) {
+      return;
+    }
+    const input = { inlineImages: true, richMedia: true, thread, visualSearch: true };
+    const latest = await this.read(input, rpc);
+    if (!olderImages || !capabilitiesFor(thread).imageHistory || !('cursor' in latest)) {
+      return;
+    }
+    // A phone can reopen up to 400 cached rows after a relay restart. Rebuild
+    // their opaque handles from this chat only, never from client-supplied paths.
+    let cursor = latest.cursor;
+    const scanned = new Set();
+    while (cursor && scanned.size < 9 && !scanned.has(cursor)) {
+      for (const id of missing) {
+        if (this.links.has(thread + ':' + id) || this.pictures.has(thread + ':' + id)) {
+          missing.delete(id);
+        }
+      }
+      if (!missing.size) {
+        break;
+      }
+      scanned.add(cursor);
+      const page = await rpc('thread/items/list', {
+        cursor,
+        deferImages: true,
+        limit: 40,
+        sortDirection: 'desc',
+        threadId: thread,
+      });
+      for (const { item, turnId } of page.data) {
+        if (item.type === 'agentMessage') {
+          const row = display(item, turnId);
+          if (row) {
+            this.renderLinks(row, thread, input);
+          }
+        } else if (['userMessage', 'imageGeneration', 'imageView'].includes(item.type)) {
+          for (const { index } of display(item, turnId)?.pictures ?? []) {
+            this.registerPicture(thread, turnId, item.id, index);
+          }
+        }
+      }
+      cursor = page.nextCursor;
+    }
+  }
+  /** @param {string} threadId @param {string} turnId @param {string} itemId @param {number} index */
+  registerPicture(threadId, turnId, itemId, index) {
+    const id = sha(JSON.stringify([threadId, turnId, itemId, index]));
+    this.pictures.set(threadId + ':' + id, { index, itemId, threadId, turnId });
+    if (this.pictures.size > 2048) {
+      this.pictures.delete(this.pictures.keys().next().value ?? '');
+    }
+    return id;
+  }
   /** @param {string} thread @param {string} raw */
   registerPreview(thread, raw) {
-    const id = sha(thread + String.raw`\n` + raw);
+    const id = previewID(thread, raw);
     const key = thread + ':' + id;
     this.links.delete(key);
     this.links.set(key, raw);
@@ -260,9 +530,17 @@ export class ChatSession {
     const byId = new Map(rows.map((row) => [row.id, row]));
     for (const thread of threads) {
       const row = byId.get(thread.id);
-      if (row?.mockups.length) {
+      const entries = new Map(row?.mockups.map((m) => [m.path, m]));
+      for (const review of this.reviews?.list(thread.id) ?? []) {
+        if (review.remaining === 0) {
+          entries.delete(review.path);
+        } else {
+          entries.set(review.path, review);
+        }
+      }
+      if (entries.size) {
         Object.assign(thread, {
-          mockups: row.mockups.map(({ label, path, revision }) => ({
+          mockups: [...entries.values()].map(({ label, path, revision }) => ({
             id: this.registerPreview(thread.id, path),
             label: label.slice(0, 200),
             revision: sha(revision),
@@ -280,15 +558,53 @@ export class ChatSession {
     }
   }
   disconnected() {
+    this.repositories?.disconnect();
+    this.resolving.clear();
     this.updates.signal();
+    this.activity.clear();
+    this.questionHeads.clear();
+    this.currentPicture = undefined;
+    this.checkedLimitsAt = 0;
     this.ancestry = new Ancestry();
     this.requests.clear();
     this.streaming.clear();
+    this.turnClients.clear();
     this.blockers?.disconnect();
+  }
+  /** @param {import('../agent/protocol.ts').ThreadReset} event */
+  resetThread(event) {
+    this.resolving.delete(event.threadId);
+    this.activity.reset(event.threadId);
+    this.streaming.delete(event.threadId);
+    this.questionHeads.delete(event.threadId);
+    for (const [id, { request }] of this.requests) {
+      if (request.threadId === event.threadId || request.rootThreadId === event.threadId) {
+        this.requests.delete(id);
+        this.updates.signal(request.rootThreadId ?? request.threadId);
+      }
+    }
+    if (event.change === 'delete') {
+      this.reviews?.forget(event.threadId);
+    }
+    if (event.change === 'revert') {
+      this.reviews?.invalidate(event.threadId);
+    }
+    return this.blockers?.reset(event);
   }
   /** @param {Record<string,any>} message @param {(result?:unknown,error?:unknown)=>void} reply */
   receive(message, reply) {
     const { id, method, params: p = {} } = message;
+    if (
+      (method === 'item/started' || method === 'item/completed') &&
+      p.item?.type === 'userMessage' &&
+      p.item.clientId &&
+      p.turnId
+    ) {
+      this.turnClients.set(p.threadId + ':' + p.turnId, p.item.clientId);
+    }
+    if (method === 'turn/completed' && p.turn) {
+      this.turnClients.delete(p.threadId + ':' + p.turn.id);
+    }
     const children =
       method === 'thread/started' && p.thread?.parentThreadId
         ? [p.thread.id]
@@ -306,6 +622,21 @@ export class ChatSession {
       this.reroute();
     }
     if (id != null) {
+      if (
+        method === 'item/tool/call' &&
+        typeof p.tool === 'string' &&
+        p.tool.startsWith('gleam_')
+      ) {
+        void dynamicCall(
+          this.toolScope?.(p.threadId, this.turnClients.get(p.threadId + ':' + p.turnId)) ?? {
+            device: 'iphone',
+          },
+          p,
+        )
+          .then((result) => reply(result))
+          .catch(() => {});
+        return;
+      }
       const pending = question(method, id, p);
       if (!pending) {
         reply(undefined, { code: -32_601, message: 'Unsupported request' });
@@ -315,44 +646,85 @@ export class ChatSession {
       this.updates.signal(pending.request.rootThreadId ?? pending.request.threadId);
       this.requests.set(pending.request.id, { ...pending, reply });
       this.changed?.();
+      return pending.request.id;
+    }
+    if (method === 'account/updated') {
+      this.checkedLimitsAt = 0;
+      this.streaming.limits = undefined;
+    }
+    if (this.activity.receive(method, p)) {
+      this.updates.signal(p.threadId);
+    }
+    if (
+      method === 'account/rateLimits/updated' &&
+      p.rateLimits &&
+      (!p.rateLimits.limitId || p.rateLimits.limitId === 'codex')
+    ) {
+      this.streaming.limits = usage(p.rateLimits, this.streaming.limits);
+    }
+    if (method === 'turn/completed' && p.turn) {
+      this.closed.close(p.threadId, p.turn.id);
+    }
+    if (method === 'item/agentMessage/delta' && this.closed.has(p.threadId, p.turnId)) {
       return;
+    }
+    const event = lifecycleEvent(method, p);
+    if (event?.type === 'threadSettings') {
+      this.speed?.(event.threadId, event.model, p.threadSettings.serviceTier === 'priority');
     }
     if (method === 'item/agentMessage/delta') {
       this.updates.signal(p.threadId, true);
     } else if (
+      (event && 'threadId' in event) ||
       [
         'item/started',
         'item/completed',
         'turn/started',
         'turn/completed',
-        'thread/status/changed',
-        'thread/queue/changed',
         'thread/closed',
-        'thread/archived',
-        'thread/unarchived',
-        'thread/readState/changed',
         'serverRequest/resolved',
       ].includes(method)
     ) {
       this.updates.signal(p.threadId);
     }
-    const change = this.blockers?.receive(method, p);
+    if (method === 'turn/started' || method === 'turn/completed' || method === 'thread/closed') {
+      void this.repositories?.track(
+        p.threadId,
+        method === 'turn/started' ? 'begin' : method === 'turn/completed' ? 'finish' : 'cancel',
+      );
+    }
+    if (method === 'turn/started' || (event?.type === 'status' && event.active)) {
+      this.reviews?.invalidate(p.threadId);
+    }
+    if (method === 'item/completed' && p.item) {
+      const data = codexEffect(p.item);
+      if (data?.kind === 'resolved') {
+        this.resolving.add(p.threadId, p.turnId, data.token);
+      }
+      const text = data
+        ? toolItem(p.item.id, p.turnId, data).text
+        : p.item.type === 'agentMessage'
+          ? p.item.text
+          : undefined;
+      if (text) {
+        void this.reviews?.record(p.threadId, p.item.id, text).catch(() => {});
+      }
+    }
+    if (method === 'turn/completed' && p.turn) {
+      this.finishReview(p.threadId, p.turn.id, p.turn.status);
+    }
+    const change = resetsThread(event)
+      ? this.resetThread(event)
+      : this.blockers?.receive(method, p);
     if (change) {
       // The Mac may not be subscribed to a phone-initiated turn.
       void this.companion({ blockerChanged: true, threadId: change.threadId }).catch(() => {});
     }
     if (
-      [
-        'turn/started',
-        'turn/completed',
-        'thread/name/updated',
-        'thread/status/changed',
-        'thread/started',
-        'thread/archived',
-        'thread/unarchived',
-        'thread/readState/changed',
-        'serverRequest/resolved',
-      ].includes(method)
+      (event && event.type !== 'queue') ||
+      ['turn/started', 'turn/completed', 'thread/started', 'serverRequest/resolved'].includes(
+        method,
+      )
     ) {
       this.changed?.();
     }
@@ -365,13 +737,12 @@ export class ChatSession {
       }
     }
     if (method === 'item/agentMessage/delta') {
-      const row = this.streaming.get(p.threadId);
-      const prefix = row?.id === p.itemId ? row.text : '';
-      this.streaming.set(p.threadId, {
+      this.streaming.delta({
         id: p.itemId,
-        text: (prefix + p.delta).slice(0, 96_000),
+        text: p.delta,
+        threadId: p.threadId,
         turnId: p.turnId,
-        type: 'assistant',
+        type: 'delta',
       });
     }
     if (method === 'item/completed' && this.streaming.get(p.threadId)?.id === p.item?.id) {
@@ -387,8 +758,19 @@ export class ChatSession {
       }
     }
   }
-  /** @param {string} sealed @param {import('./contracts.ts').RPC} rpc */
-  async handle(sealed, rpc, key = this.key, readOnly = false) {
+  /** @param {import('../electron/bridge.ts').MobileDrop} drop */
+  async applyDrop(drop) {
+    const { ok } = await this.companion({ drop });
+    if (!ok) {
+      return {
+        error: 'Open the latest Gleam on your Mac and refresh the chat list before trying again.',
+      };
+    }
+    this.changed?.();
+    return { accepted: true };
+  }
+  /** @param {string} sealed @param {import('./contracts.ts').RPC} rpc @param {((frame:string)=>boolean)=} emit */
+  async handle(sealed, rpc, key = this.key, readOnly = false, emit) {
     const bytes = Buffer.from(sealed, 'base64');
     const cipher = createDecipheriv('aes-256-gcm', key, bytes.subarray(0, 12));
     cipher.setAAD(Buffer.from('gleam-chat-v1'));
@@ -402,7 +784,8 @@ export class ChatSession {
       !(
         (typeof thread === 'string' && uuid.test(thread)) ||
         isClaude(thread) ||
-        (thread === 'directory' && typeof input.directory === 'string' && !input.action)
+        (thread === 'directory' &&
+          ((typeof input.directory === 'string' && !input.action) || input.action === 'reorder'))
       ) ||
       !uuid.test(id) ||
       !Number.isSafeInteger(time) ||
@@ -417,23 +800,77 @@ export class ChatSession {
       }
     }
     this.seen.set(id, now + 125_000);
+    let sequence;
     let result;
     const claude = isClaude(thread);
     try {
-      if (readOnly && input.action) {
+      if (readOnly && input.action && !['visualSearch', 'changes'].includes(input.action)) {
         throw Error('Read only');
       }
       const source = claude && this.claude ? await listedClaude(this.claude, thread) : undefined;
       if (claude && !source) {
         result = { error: 'This chat is no longer available.' };
       } else if (thread === 'directory') {
-        result = await this.updates.directoryChange(input.directory);
+        if (input.action === 'reorder') {
+          const { before, projectID: id } = input;
+          if (
+            typeof id !== 'string' ||
+            !uuid.test(id) ||
+            id === before ||
+            (before !== undefined && (typeof before !== 'string' || !uuid.test(before)))
+          ) {
+            throw Error('Invalid project');
+          }
+          result = await this.applyDrop({ before, id, type: 'project' });
+        } else {
+          result = await this.updates.directoryChange(input.directory);
+        }
       } else if (typeof input.listen === 'string' && !input.action) {
-        result = await this.updates.next(input.listen, thread, key, this.streaming);
+        if (emit && input.stream === true) {
+          // Bounded subscriptions fit inside the existing SSH and Worker deadlines.
+          // A continuation ticket bridges the gap while the phone renews.
+          sequence = 0;
+          const until = now + 8500;
+          let ticket = input.listen;
+          for (;;) {
+            const frame = await this.updates.next(ticket, thread, key, this.streaming, (row) => {
+              this.renderLinks(row, thread, input, true);
+              return this.describePreviews([row], thread, input.visualSearch === true);
+            });
+            if (!frame.live || frame.unchanged || Date.now() >= until) {
+              result = frame;
+              break;
+            }
+            if (!emit(this.sealPage(key, { id, sequence, ...frame }))) {
+              this.updates.tickets.delete(frame.live);
+              throw Error('Stream closed');
+            }
+            sequence++;
+            ticket = frame.live;
+          }
+        } else {
+          result = await this.updates.next(input.listen, thread, key, this.streaming);
+        }
       } else if (input.action === 'data' && !claude) {
         result = (await this.exchange?.(input)) ?? {};
       } else if (!claude && !(await listThreads(rpc, thread)).some((t) => t.id === thread)) {
         result = { error: 'This chat is no longer available.' };
+      } else if (
+        input.action === 'inspect' &&
+        typeof input.turnId === 'string' &&
+        typeof input.item === 'string'
+      ) {
+        const target = { itemId: input.item, threadId: thread, turnId: input.turnId };
+        const inspection = claude
+          ? await this.claude?.('inspect', target)
+          : await inspector(this.lookup ?? rpc, target);
+        result = { inspection: inspection ?? {} };
+      } else if (input.action === 'move') {
+        const project = input.projectID;
+        if (typeof project !== 'string' || (project !== 'gleam:chats' && !uuid.test(project))) {
+          throw Error('Invalid destination');
+        }
+        result = await this.applyDrop({ id: thread, project, type: 'thread' });
       } else if (input.action === 'promptDraft' && this.prompts) {
         const promptDraft = this.prompts.sync(thread, input.promptChange, input.consumeDraft);
         result =
@@ -447,36 +884,84 @@ export class ChatSession {
         void this.companion({ blockerChanged: true, threadId: thread }).catch(() => {});
         result = { accepted: true };
         this.changed?.();
-      } else if (input.action === 'preview') {
+      } else if (input.action === 'widget') {
+        try {
+          result = readWidget(
+            input.preview,
+            this.links.get(thread + ':' + input.preview),
+            (raw) => previewID(thread, raw),
+            input.widgetEdits ?? [],
+          );
+        } catch {
+          result = { error: 'Couldn’t load the widget. Check the file on your Mac.' };
+        }
+      } else if (input.action === 'changes') {
+        if (!this.repositories?.has(thread)) {
+          throw Error('Chat unavailable');
+        }
+        result = { changes: await this.repositories.changes(thread) };
+      } else if (input.action === 'visualSearch') {
+        const ids = input.visualIDs;
+        if (
+          !Array.isArray(ids) ||
+          ids.length > 8 ||
+          ids.some((id) => typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id))
+        ) {
+          throw Error('Invalid preview list');
+        }
+        await this.restorePreviews(thread, ids, rpc);
+        const visuals = [];
+        for (const id of new Set(ids)) {
+          const raw = this.links.get(thread + ':' + id);
+          if (!raw) {
+            continue;
+          }
+          const info = await previewMetadata(raw).catch(() => undefined);
+          if (info) {
+            visuals.push({
+              id,
+              searchText: info.searchText ?? '',
+              searchVersion: info.searchVersion,
+            });
+          }
+        }
+        result = { visuals };
+      } else if (input.action === 'preview' || input.action === 'reviewChoices') {
         if (!/^[a-f0-9]{64}$/.test(input.preview)) {
           throw Error('Invalid preview');
         }
         const handle = thread + ':' + input.preview;
-        if (!this.links.has(handle)) {
-          // A cached phone conversation can outlive the relay. Rebuild the
-          // handles from this thread only, never from a phone-supplied path.
-          await this.read({ thread }, rpc);
-        }
+        await this.restorePreviews(thread, [input.preview], rpc, input.action === 'preview');
         const raw = this.links.get(handle);
-        if (!raw) {
-          throw Error('Reopen the conversation.');
-        }
-        try {
-          result = await phoneLink(
-            raw,
-            input.previewOffset,
-            input.version,
-            input.largeHTML === true,
-          );
-        } catch (error) {
-          result = {
-            error:
-              error instanceof PreviewError
-                ? error.message
-                : raw.startsWith('http')
-                  ? 'No matching Tailscale Serve route on the Mac.'
-                  : 'The file is unavailable on your Mac. Ask for a new copy.',
-          };
+        if (!raw && this.pictures.has(handle) && !claude && input.action === 'preview') {
+          result = await this.photo(rpc, handle, input);
+        } else {
+          if (!raw) {
+            throw Error('Reopen the conversation.');
+          }
+          try {
+            result = await phoneLink(
+              raw,
+              input.previewOffset,
+              input.version,
+              input.largeHTML === true,
+              input.action === 'reviewChoices'
+                ? { base: input.choiceBase, body: input.choiceBody }
+                : undefined,
+            );
+            if (input.action === 'reviewChoices') {
+              await this.reviews?.refresh(thread).catch(() => {});
+            }
+          } catch (error) {
+            result = {
+              error:
+                error instanceof PreviewError
+                  ? error.message
+                  : raw.startsWith('http')
+                    ? 'No matching Tailscale Serve route on the Mac.'
+                    : 'The file is unavailable on your Mac. Ask for a new copy.',
+            };
+          }
         }
       } else if (['branch', 'rename', 'archive', 'mark'].includes(input.action)) {
         if (source) {
@@ -503,7 +988,7 @@ export class ChatSession {
               operation: { type: input.unread ? 'unread' : 'read' },
               threadId,
             });
-            result = { readRevision: next.revision, unread: !!next.firstUnread };
+            result = readReceipt(next);
           } else if (input.action === 'rename') {
             if (
               typeof input.title !== 'string' ||
@@ -537,7 +1022,12 @@ export class ChatSession {
                 threadId: fork.id,
               }).catch(() => {});
             }
-            result = { branchID: fork.id };
+            result = await this.nameBranch(
+              threadId,
+              source.name || previewTitle(source.preview ?? ''),
+              fork.id,
+              (name) => rpc('thread/name/set', { name, threadId: fork.id }),
+            );
           }
         }
         result = { ...result, accepted: true };
@@ -560,12 +1050,17 @@ export class ChatSession {
           : 'Couldn’t read this chat.',
       };
     }
+    return this.sealPage(key, { id, sequence, ...result });
+  }
+
+  /** @param {Buffer} key @param {object} result */
+  sealPage(key, result) {
     const nonce = randomBytes(12),
       out = createCipheriv('aes-256-gcm', key, nonce);
     out.setAAD(Buffer.from('gleam-page-v1'));
     return Buffer.concat([
       nonce,
-      out.update(JSON.stringify({ id, ...result })),
+      out.update(JSON.stringify(result)),
       out.final(),
       out.getAuthTag(),
     ]).toString('base64');
@@ -581,17 +1076,24 @@ export class ChatSession {
         throw Error('Unavailable');
       }
       const source = /** @type {import('./contracts.ts').ClaudeThread} */ (
-        await this.claude('phoneRead', { threadId })
+        await this.claude('phoneRead', { cursor, paged: true, threadId })
       );
       if (source.id !== threadId || source.parentId) {
         throw Error('Unavailable');
       }
-      const end = cursor ? source.items.findIndex((row) => row.id === cursor) : source.items.length;
-      if (end < 0) {
-        throw Error('Invalid cursor');
+      // A running older host still returns an unpaged session.
+      let rows = source.items;
+      let next = source.nextCursor ?? undefined;
+      if (source.nextCursor === undefined) {
+        const end = cursor ? rows.findIndex((row) => row.id === cursor) : rows.length;
+        if (end < 0) {
+          throw Error('Invalid cursor');
+        }
+        const start = Math.max(0, end - 40);
+        next = start ? rows[start].id : undefined;
+        rows = rows.slice(start, end);
       }
-      const start = Math.max(0, end - 40);
-      const items = source.items.slice(start, end).flatMap((item) => {
+      const items = rows.flatMap((item) => {
         const row = phoneRow(item, item.receipt);
         if (!row) {
           return [];
@@ -620,13 +1122,51 @@ export class ChatSession {
       }
       return this.page(input, subscription, {
         active: source.active,
-        cursor: start ? source.items[start].id : undefined,
+        cursor: next,
         items,
-        readRevision: source.readState?.revision,
+        ...readReceipt(source.readState),
         requests,
         turnId: source.turnId,
-        unread: source.readState ? !!source.readState.firstUnread : undefined,
       });
+    }
+    // A live request belongs to its connection, independently of transcript
+    // availability. handle() has checked device permissions and thread membership.
+    const localRequest = action === 'respond' && this.requests.get(input.requestID);
+    if (localRequest) {
+      const req = localRequest.request;
+      if (
+        (req.rootThreadId ?? req.threadId) !== threadId ||
+        req.questions.some((/** @type {{secret?:boolean}} */ q) => q.secret)
+      ) {
+        throw Error('Closed');
+      }
+      const answer = validateAnswer(req, input);
+      if (!this.requests.delete(req.id)) {
+        throw Error('Closed');
+      }
+      localRequest.reply(localRequest.answer(answer));
+      this.changed?.();
+      return { accepted: true };
+    }
+    const companion = cursor
+      ? Promise.resolve({ extras: [], insight: undefined, limits: undefined, requests: [] })
+      : this.companion({ threadId });
+    if (action === 'respond') {
+      const req = (await companion).requests?.find((r) => r.id === input.requestID);
+      if (req) {
+        if (
+          (req.rootThreadId ?? req.threadId) !== threadId ||
+          req.questions.some((q) => q.secret)
+        ) {
+          throw Error('Closed');
+        }
+        const answer = validateAnswer(req, input);
+        const result = await this.companion({ answer, threadId });
+        if (!result.ok) {
+          throw Error('Closed');
+        }
+        return { accepted: true };
+      }
     }
     const [{ readState, thread }, page, local, queue] = await Promise.all([
       rpc('thread/read', { includeTurns: false, threadId }),
@@ -637,7 +1177,7 @@ export class ChatSession {
         sortDirection: 'desc',
         threadId,
       }),
-      cursor ? { requests: [] } : this.companion({ threadId }),
+      companion,
       // Older phones use only their own delivery receipts. Keep queue
       // previews separate from transcript rows and off historical pages.
       input.showQueue && !cursor && !action
@@ -647,51 +1187,123 @@ export class ChatSession {
     if (thread.id !== threadId || thread.path?.includes('/archived_sessions/')) {
       throw Error('Unavailable');
     }
-    const active = thread.status.type === 'active';
+    const { active, waiting } = threadStatus(thread.status);
     /** @type {NonNullable<ReturnType<typeof display>>[]} */
     const items = [];
-    let side;
+    const side = cursor
+      ? this.openQuestion(threadId)
+      : action && action !== 'respond'
+        ? undefined
+        : await this.findQuestion(threadId, page, rpc, !!action);
     for (const { item, turnId } of page.data.toReversed()) {
       const row = display(item, turnId);
+      if (row) {
+        delete row.questions;
+        items.push(row);
+      }
+    }
+    const latest = page.data[0]?.turnId;
+    // A cold relay did not receive the terminal error. Item pages omit it.
+    if (
+      input.showActivity &&
+      !active &&
+      !action &&
+      !cursor &&
+      latest &&
+      this.activity.get(threadId)?.turnId !== latest &&
+      local.insight?.turnId !== latest
+    ) {
+      const summary = await rpc(
+        'thread/turns/list',
+        {
+          deferImages: true,
+          itemsView: 'summary',
+          limit: 1,
+          sortDirection: 'desc',
+          threadId,
+        },
+        1800,
+      ).catch(() => undefined);
+      const turn = summary?.data[0];
+      if (turn?.id === latest && this.activity.get(threadId)?.turnId !== latest) {
+        this.activity.receive('turn/completed', {
+          threadId,
+          turn: { error: turn.error, id: latest },
+        });
+      }
+    }
+    const own = this.activity.get(threadId);
+    const source = [own, local.insight].filter(
+      (v) => v && (!latest || v.turnId === latest || (!v.turnId && v.notice)),
+    );
+    const insight =
+      cursor || !source.length
+        ? undefined
+        : (source.find((s) => s?.error || s?.retry || s?.compacting) ??
+          source.find((s) => s?.context || s?.notice) ??
+          source[0]);
+    if (
+      insight?.problem === 'limit' &&
+      !this.streaming.limits?.primary &&
+      !this.streaming.limits?.secondary &&
+      !local.limits?.primary &&
+      !local.limits?.secondary &&
+      (this.refreshing || Date.now() - this.checkedLimitsAt > 30_000)
+    ) {
+      this.checkedLimitsAt = Date.now();
+      this.refreshing ??= rpc('account/rateLimits/read', {}, 1800)
+        .then((data) => {
+          if (data?.rateLimits) {
+            this.streaming.limits = usage(data.rateLimitsByLimitId?.codex ?? data.rateLimits);
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          this.refreshing = undefined;
+        });
+      await this.refreshing;
+    }
+    if (active && insight?.compacting && latest) {
+      const current = items.find(
+        (item) => item.turnId === latest && item.id === insight.compacting,
+      );
+      const next = display(
+        { id: insight.compacting, status: 'inProgress', type: 'contextCompaction' },
+        latest,
+      );
+      if (current) {
+        Object.assign(current, next);
+      } else if (next) {
+        items.push(next);
+      }
+    }
+    const turns = new Set(items.map((i) => i.turnId));
+    for (const entry of [...(local.extras ?? []), ...this.activity.history(threadId)]) {
+      if (!turns.has(entry.turnId)) {
+        continue;
+      }
+      const row = phoneRow(entry);
       if (!row) {
         continue;
       }
-      if (row.type === 'user') {
-        side = undefined;
+      const old = items.findIndex((i) => sameItem(i, row));
+      if (old >= 0) {
+        items[old] = row;
+      } else {
+        items.splice(items.findLastIndex((i) => i.turnId === entry.turnId) + 1, 0, row);
       }
-      if (row.questions) {
-        side = sideQuestion(threadId, row);
-        if (side && (this.dismissed.has(side.id) || this.blockers?.questionDismissed(side.id))) {
-          side = undefined;
-        }
-        delete row.questions;
-      }
-      items.push(row);
     }
     const live = this.streaming.get(threadId);
-    if (live && active && !cursor) {
-      const row = items.find((r) => r.id === live.id);
-      if (!row) {
-        items.push({ ...live, text: answerText(live.text, undefined, true) });
-      } else if (row.text.length < live.text.length) {
-        row.text = answerText(live.text, row.phase, true);
-      }
-    }
     const pending = cursor
       ? []
       : [...this.requests.values()].flatMap(({ request }) =>
           (request.rootThreadId ?? request.threadId) === threadId ? [request] : [],
         );
     const prompts = pending.concat(local.requests ?? []);
-    if (!cursor && side && !prompts.some((r) => r.id === side.id)) {
+    // The card may refer to an item on an earlier page. The shared selector
+    // hides that copy but exposes controls only on the latest page.
+    if (side && !prompts.some((r) => r.id === side.id)) {
       prompts.push(side);
-    }
-    if (side && prompts.some((r) => r.id === side.id)) {
-      // The question card already shows the text and choices.
-      const index = items.findIndex((row) => row.id === side.itemId);
-      if (index >= 0) {
-        items.splice(index, 1);
-      }
     }
     const requests = prompts.filter(
       (r) =>
@@ -702,115 +1314,255 @@ export class ChatSession {
     if (action) {
       if (action === 'stop' && turnId && input.turnId === turnId) {
         await rpc('turn/interrupt', { threadId, turnId });
+      } else if (
+        action === 'steer' &&
+        turnId &&
+        (input.turnId === undefined || input.turnId === turnId)
+      ) {
+        await steerQueued(rpc, threadId, turnId, input.receipt);
+        this.started?.(input.receipt);
       } else if (action === 'respond') {
         const req = requests.find((r) => r.id === input.requestID);
         if (!req) {
           throw Error('Closed');
         }
         const answer = validateAnswer(req, input);
-        const localRequest = this.requests.get(req.id);
-        if (localRequest) {
-          if (!this.requests.delete(req.id)) {
-            throw Error('Closed');
-          }
-          localRequest.reply(localRequest.answer(answer));
-        } else if (local.requests?.some((r) => r.id === req.id)) {
-          const result = await this.companion({ answer, threadId });
-          if (!result.ok) {
-            throw Error('Closed');
-          }
-        } else if (side?.id === req.id && input.dismiss === true) {
+        if (side?.id !== req.id || this.answering.has(req.id) || this.dismissed.has(req.id)) {
+          throw Error('Closed');
+        }
+        if (input.dismiss === true) {
           this.dismissed.add(req.id);
           this.blockers?.dismissQuestion(req.id);
-        } else if (side?.id === req.id) {
-          const content = [
-            {
-              text: sideReply(req, /** @type {Record<string,string>} */ (answer.answers)),
-              text_elements: [],
-              type: 'text',
-            },
-          ];
-          if (turnId) {
-            await rpc('turn/steer', { expectedTurnId: turnId, input: content, threadId });
-          } else {
-            await rpc('thread/queue/add', {
-              clientUserMessageId: 'gleam-question-' + sha(req.id),
-              input: content,
-              threadId,
-            });
-            if (thread.status.type === 'notLoaded') {
+        } else {
+          this.answering.add(req.id);
+          try {
+            const content = [
+              {
+                text: sideReply(req, /** @type {Record<string,string>} */ (answer.answers)),
+                text_elements: [],
+                type: 'text',
+              },
+            ];
+            const clientUserMessageId = 'gleam-question-' + sha(req.id);
+            if (turnId && turnId !== latest) {
+              throw Error('Closed');
+            }
+            if (turnId) {
+              await rpc('turn/steer', {
+                clientUserMessageId,
+                expectedTurnId: turnId,
+                input: content,
+                threadId,
+              });
+            } else {
+              await rpc('thread/queue/add', {
+                clientUserMessageId,
+                input: content,
+                threadId,
+              });
+            }
+            this.dismissed.add(req.id);
+            this.blockers?.dismissQuestion(req.id);
+            if (!turnId && thread.status.type === 'notLoaded') {
               await rpc('thread/resume', { excludeTurns: true, threadId });
             }
+          } finally {
+            this.answering.delete(req.id);
           }
-        } else {
-          throw Error('Closed');
         }
       } else {
         throw Error('Invalid action');
       }
       return { accepted: true };
     }
-    const sharedQueue = queue?.data.flatMap(({ clientUserMessageId, id, input }) => {
-      if (
-        !clientUserMessageId?.startsWith('gleam-desktop-') ||
-        page.data.some(({ item }) => item.clientId === clientUserMessageId)
-      ) {
-        return [];
-      }
-      const text = input.find((part) => part.type === 'text')?.text?.slice(0, 2000);
-      return text ? [{ id, text }] : [];
-    });
+    const sharedQueue =
+      queue &&
+      visibleQueue(
+        queue.data.map(({ clientUserMessageId: clientId, id, input }) => ({ clientId, id, input })),
+        page.data.map(({ item }) => ({ clientId: item.clientId })),
+      ).flatMap(({ clientId, id, input }) => {
+        if (!clientId?.startsWith('gleam-desktop-')) {
+          return [];
+        }
+        const text = input.find((part) => part.type === 'text')?.text?.slice(0, 2000);
+        return text ? [{ id, text }] : [];
+      });
     const result = {
       active,
       cursor: page.nextCursor ?? undefined,
+      insight,
       items,
-      readRevision: readState?.revision,
+      limits:
+        insight?.problem === 'limit'
+          ? this.streaming.limits?.primary || this.streaming.limits?.secondary
+            ? this.streaming.limits
+            : local.limits
+          : undefined,
+      ...readReceipt(readState),
       requests,
       sharedQueue,
       turnId,
-      unread: readState ? !!readState.firstUnread : undefined,
+
+      waitingFor: waiting,
     };
     return this.page(input, subscription, result);
   }
 
-  /** @param {Record<string,any>} input @param {string | undefined} subscription @param {{active:boolean, cursor?:string,items:NonNullable<ReturnType<typeof display>>[],readRevision?:string,requests:import('../codex/types.ts').Request[],turnId?:string,unread?:boolean}} result */
-  page(input, subscription, result) {
-    const { thread: threadId } = input;
-    const { active, items } = result;
-    for (const row of items) {
-      if (row.type === 'assistant') {
-        row.text = row.text.replaceAll(
-          /(!?\[([^\]\n]*)\])\((?:<([^>\n]+)>(?:#[^)\n]*)?|((?:\/|~\/|file:\/\/)[^)\n]*?\.html?(?:[?#][^)\n]*)?|[^\s)]+))\)/gi,
-          (match, prefix, label, quoted, plain) => {
-            const raw = quoted ?? plain;
-            const picture = /^(?:\/|file:\/\/).*\.(?:png|jpe?g|webp)$/i.test(raw);
-            if (
-              !picture &&
-              !/^(?:\/|file:\/\/|~\/).*\.html?(?:[?#].*)?$|^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?=[:/?#]|$)/i.test(
-                raw,
-              )
-            ) {
-              return match;
-            }
-            const id = this.registerPreview(threadId, raw);
-            if (picture && prefix.startsWith('!') && input.inlineImages) {
-              (row.images ??= []).push({ id, label: label || 'Image' });
-              return '';
-            }
-            return (
-              (picture ? prefix.replace(/^!/, '') : prefix) + '(gleam-preview://open/' + id + ')'
-            );
-          },
-        );
+  /** @param {{text:string,previews?:{id:string,label:string,kind:string}[],images?:{id:string,label:string}[]}} row @param {string} threadId @param {Record<string,any>} input */
+  renderLinks(row, threadId, input, streaming = false) {
+    // Don't expose half a local path or make an incomplete link tappable.
+    if (streaming) {
+      const open = row.text.lastIndexOf('](');
+      if (open >= 0 && !/[)\n]/.test(row.text.slice(open + 2))) {
+        row.text = row.text.slice(0, open + 1);
       }
     }
-    const version = sha(JSON.stringify(result));
+    row.text = row.text.replaceAll(
+      /(!?\[([^\]\n]*)\])\((?:<([^>\n]+)>(?:#[^)\n]*)?|((?:\/|~\/|file:\/\/)[^)\n]*?\.html?(?:[?#][^)\n]*)?|[^\s)]+))\)/gi,
+      (match, prefix, label, quoted, plain) => {
+        const raw = quoted ?? plain;
+        if (input.widgetCards && /\.widget\.json$/i.test(raw) && widgetPath(raw)) {
+          const id = this.registerPreview(threadId, raw);
+          if (!row.previews?.some((page) => page.id === id)) {
+            (row.previews ??= []).push({ id, kind: 'widget', label });
+          }
+          return prefix + '(gleam-preview://open/' + id + ')';
+        }
+        const video = input.richMedia && /^(?:\/|file:\/\/).*\.(?:mp4|mov|m4v)$/i.test(raw);
+        const picture = /^(?:\/|file:\/\/).*\.(?:png|jpe?g|webp)$/i.test(raw);
+        if (
+          !video &&
+          !picture &&
+          !/^(?:\/|file:\/\/|~\/).*\.html?(?:[?#].*)?$|^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?=[:/?#]|$)/i.test(
+            raw,
+          )
+        ) {
+          return match;
+        }
+        const id = this.registerPreview(threadId, raw);
+        if (
+          input.richMedia &&
+          (video || (/\.html?(?:[?#].*)?$/i.test(raw) && !raw.startsWith('http')))
+        ) {
+          if (!row.previews?.some((page) => page.id === id)) {
+            (row.previews ??= []).push({ id, kind: video ? 'video' : 'page', label });
+          }
+        }
+        if (
+          picture &&
+          (prefix.startsWith('!') || (input.richMedia && /^(before|after)\b/i.test(label))) &&
+          input.inlineImages
+        ) {
+          (row.images ??= []).push({ id, label: label || 'Image' });
+          return '';
+        }
+        return (picture ? prefix.replace(/^!/, '') : prefix) + '(gleam-preview://open/' + id + ')';
+      },
+    );
+  }
+
+  /** @param {Array<{previews?:Array<{id:string,kind:string}>}>} items @param {string} thread */
+  async describePreviews(items, thread, deferred = false) {
+    // Bound both local reads and the extra text in each encrypted response.
+    let remaining = 48_000;
+    let count = 0;
+    for (const row of items.toReversed()) {
+      for (const preview of row.previews ?? []) {
+        if (preview.kind !== 'page') {
+          continue;
+        }
+        if (++count > 128) {
+          return;
+        }
+        const raw = this.links.get(thread + ':' + preview.id);
+        if (!raw) {
+          continue;
+        }
+        const info = await previewMetadata(raw, deferred || count > 24).catch(() => undefined);
+        if (info) {
+          const searchText =
+            deferred || count > 24
+              ? undefined
+              : info.searchText?.slice(0, Math.min(remaining, 2400)) || undefined;
+          remaining -= searchText?.length ?? 0;
+          Object.assign(preview, info, { searchText });
+        }
+      }
+    }
+  }
+
+  /** @param {Record<string,any>} input @param {string | undefined} subscription @param {import('../agent/workspace.ts').RelayPage} result */
+  async page(input, subscription, result) {
+    const { thread: threadId } = input;
+    const snapshot = this.streaming.page(threadId, result, !!input.cursor, (text, phase) =>
+      answerText(text, phase, true),
+    );
+    const { active, items } = snapshot;
+    const capabilities = capabilitiesFor(threadId);
+    for (const row of items) {
+      if (row.pictures && input.inlineImages && capabilities.imageHistory) {
+        row.images = row.pictures.map(({ index, label }) => ({
+          id: this.registerPicture(threadId, row.turnId, row.id, index),
+          label,
+        }));
+      }
+      delete row.pictures;
+      if (row.type === 'assistant') {
+        this.renderLinks(row, threadId, input, active && row === items.at(-1));
+      }
+    }
+    await this.describePreviews(items, threadId, input.visualSearch === true);
+    const page = {
+      ...snapshot,
+      capabilities,
+      protocolVersion,
+      ...(this.repositories?.has(threadId) && { canReviewChanges: true }),
+    };
+    const version = sha(JSON.stringify(page));
     const ticket = subscription && this.updates.tickets.get(subscription);
     if (ticket) {
       const last = items.at(-1);
       ticket.active = active;
       ticket.row = last?.type === 'assistant' ? last : undefined;
     }
-    return input.version === version ? { unchanged: true } : { ...result, version };
+    return input.version === version ? { unchanged: true } : { ...page, version };
   }
+}
+
+/** @param {import('./contracts.ts').RPC} rpc @param {string} threadId @param {string} expectedTurnId @param {string} receipt */
+async function steerQueued(rpc, threadId, expectedTurnId, receipt) {
+  if (typeof receipt !== 'string' || !/^[a-f0-9]{64}$/.test(receipt)) {
+    throw Error('Invalid receipt');
+  }
+  const clientUserMessageId = 'gleam-' + receipt;
+  /** @type {string|undefined} */
+  let cursor;
+  do {
+    const page = await rpc('thread/queue/list', { cursor, limit: 100, threadId });
+    cursor = page.nextCursor;
+    const entry = page.data.find((item) => item.clientUserMessageId === clientUserMessageId);
+    if (!entry) {
+      continue;
+    }
+    // Only the winner of a race with queue consumption or another tap can steer.
+    const { deleted } = await rpc('thread/queue/delete', {
+      queuedSubmissionId: entry.id,
+      threadId,
+    });
+    if (!deleted) {
+      break;
+    }
+    const message = { clientUserMessageId, input: entry.input, threadId };
+    try {
+      await rpc('turn/steer', { ...message, expectedTurnId });
+    } catch (error) {
+      // Restore a rejected steer, but never replay an unconfirmed delivery on disconnect.
+      if (Error.isError(error) && error.cause === 'rpc-rejected') {
+        await rpc('thread/queue/add', message);
+      }
+      throw error;
+    }
+    return;
+  } while (cursor);
+  throw Error('No longer queued');
 }

@@ -1,6 +1,6 @@
 # How Gleam fits together
 
-Gleam lets someone review work on a phone, go offline and continue the same Codex conversation later. A Mac running Codex owns the checkout and executes the work. The phone and the Mac can connect to the host at different times.
+Gleam lets someone review work on a phone, go offline and continue the same conversation later. The machine running Codex or Claude Code owns the checkout and executes the work. The phone and the Mac can connect to the host at different times.
 
 ## Follow a review
 
@@ -13,11 +13,53 @@ Keep these states distinct in the UI and in tests. A retry after a lost connecti
 
 ## Who owns what
 
-- **Codex** owns conversation history and execution. Preserve thread IDs across clients. Sidebar organization can change without changing the checkout. Respect the single writer for a thread.
+- **Codex and Claude Code** own conversation history and execution for their respective threads. Preserve thread IDs across clients. Sidebar organization can change without changing the checkout. Respect the single writer for a thread.
 - **The Mac desktop client** can run independently. It renders interactive replies in isolated frames without access to the desktop bridge.
-- **The relay** connects the paired phone to local Codex and its projects. Run one relay per agent. Keep local thread routing and project access on the Mac.
+- **The relay** connects the paired phone to the local providers and their projects. Run one relay per agent. Keep local thread routing and project access on the Mac.
 - **The host** stores the catalog, revisions, receipts and queued messages. Chat payloads are sealed between paired endpoints. The host can read published artifacts, review data and routing metadata. Choose a host you trust.
 - **The iPhone shell** owns navigation, chats, pairing, downloads, drafts and delivery. Scope local state to the host and paired agent. Keep personal apps, content and credentials out of the binary.
+
+## Shared conversation state
+
+`agent/protocol.ts` describes provider capabilities, operations and events. The Codex adapter and the Mac relay use the same mapping for lifecycle changes, waiting states and activity. A Claude session uses the same event types. Check capabilities before offering an operation. A waiting flag can explain why a turn has paused, but only the connection that owns the request can answer it.
+
+Desktop and the relay each instantiate the same headless Fate graph in `agent/workspace.ts`. Provider history remains authoritative. Both clients apply the same streaming mutation and select directory summaries, timelines, pending requests and account limits independently. A token arriving in one thread leaves the sidebar and other conversations unchanged.
+
+Within a chat, match items by both turn and item ID. A provider may reuse an item ID in another turn. Prefer a live reply over history only when it extends the same text. Match queued submissions to user messages by client ID. A missing read receipt leaves the device's local read state in effect.
+
+On desktop, `src/workspace.ts` binds the views to React. An open chat selects its summary, timeline and live reply together so a received message and the removal of its pending copy paint together. The first chunk places the reply in the timeline. Further chunks update only the live reply. An interrupted turn keeps the partial text until provider history replaces it. `src/timeline.ts` batches text by thread and flushes it before final events. `src/storage.ts` restores local preferences and unsent work.
+
+The relay runs without Electron. `mobile/relay.mjs` reads the directory view and `mobile/chat.mjs` selects authorized chat pages. One replaceable page selection keeps device-specific data and older pages separate from live replies. Only the current page merges matching live text. Swift reads serialized snapshots and updates over the encrypted relay and keeps its native cache, offline outbox and rendering. Older peers can still exchange the original fields. `scripts/pack-agent.mjs` bundles the shared runtime for the CLI and runner.
+
+Exercise changes with `agent/fixtures/status.json` and `agent/fixtures/failures.json` across the desktop adapter, relay and Swift store. Keep old payloads readable, verify that a live request takes precedence over a passive waiting label and check the packed CLI and runner whenever imports change.
+
+## Agent tools and prompts
+
+`agent/tools.ts` defines the tool schemas, turn context, argument checks and shared results. Codex registers dynamic tools when Gleam creates a thread. The desktop connection and Mac relay both handle `item/tool/call`. Claude Code uses the same handlers via its SDK-hosted MCP server over the existing control stream. No extra listener or global provider configuration is required.
+
+The host supplies the review root, read-only pins, app identity and eligible review tokens. Never accept a model-supplied thread ID or read a model-supplied feedback path. Explicit attachments stay with the message. A successful presentation produces a normal inline artifact from the provider's recorded tool result. Replaying a transcript must never execute a tool. Resolve a mockup only on successful completion of the corresponding turn, against the same thread and revision.
+
+Send the original user text, including through Codex’s queue. Supply application context separately on direct Codex turns and via Claude’s UserPromptSubmit hook. Only successful Gleam tool results mark a review resolved or report a user blocker. Treat historical prompt wrappers and status directives as ordinary text. Start a new Gleam conversation for tools when the existing Codex thread lacks them. Before dispatch, the relay records app and feedback revision IDs in the shared `reviews.sqlite` index, keyed by thread and Codex client message ID. This lets the desktop recover the right receipt when it owns the turn without storing a second copy of the feedback text. The app and feedback tools receive only the current turn’s metadata. Hosted runners use the publishing CLI for artifacts. A local presentation never publishes a file.
+
+Exercise the native protocols with `scripts/codex-loopback.mjs` and `scripts/claude-smoke.mjs`. Both use isolated test homes and local model fixtures. The Codex test covers a phone submission while the desktop owns the turn, then resumes the thread with only the relay connected.
+
+## Standalone review discovery
+
+The desktop and primary Mac relay share `reviews.sqlite` in the Gleam profile. Both can observe an assistant reply and register a link under an approved review root. The index stores link metadata, progress, revision-specific dismissals and per-thread checkpoints. Apollo’s sibling decisions file owns the choices. The phone receives the label and a thread-scoped handle through the existing encrypted directory.
+
+Codex sometimes sends only activity changes to the other connection. On startup, reconnect and background completion, the clients reconcile changed chats on a separate connection. Read small pages of full turns newest first because Codex summaries omit tool calls. Defer images and retry oversized pages one turn at a time. Stop at the last processed turn and advance the checkpoint only after all intervening pages succeed. Live events can add a link immediately but cannot advance that checkpoint. Reading review history never resumes a conversation or acknowledges unread messages.
+
+## Chat widgets
+
+A standalone widget starts with a link in an assistant reply. The Mac relay resolves a regular `*.widget.json` file directly inside the reviews folder, then remembers the thread-bound handle for later refreshes. A phone request supplies the handle, never a path. The Mac checks thread access on the existing sealed chat channel. Refreshes and taps never start an agent turn.
+
+The phone keeps saved snapshots and the destination chat in its paired library. WidgetKit receives only display snapshots, opaque IDs and control state through the shared Keychain group. Individual taps have independent IDs so publishing new data cannot overwrite a pending tap. The Mac writes values and receipts together beside the widget, applying each counter delta once and matching controls by key and kind. For app widgets the installed app owns that acknowledgement instead.
+
+## Live replies
+
+The phone subscribes to a chat snapshot, then sends a read-only listen request. When both ends opt in, the host forwards newline-delimited JSON with one sealed envelope per frame. The phone verifies the request ID, sequence, turn and item before applying updates. The relay renews short streams with a continuation ticket. A lost ticket, changed turn or missed frame triggers a fresh page. Older clients and hosts still exchange single envelopes.
+
+The relay resolves local links on the Mac and can replace the active row when a preview arrives. The phone feeds changes to Rill and reveals new text independently of delivery timing. A streaming update never sends a message or acknowledges a pending action.
 
 ## Prompt handoff
 
@@ -28,6 +70,8 @@ For existing Codex and Claude threads, the primary Mac relay and desktop share `
 Codex owns compatible follow-ups through `thread/queue`. A queue entry inherits the current writer’s settings. Keep follow-ups that require separate context or changed settings local, along with later messages behind them. Preserve Claude’s separate delivery path. Only show previews of desktop submissions on iPhone. The phone retains its own offline receipts.
 
 The desktop assigns a client ID before sending. On reconnect, check the shared queue first and then full turns, including steers. A client ID correlates a receipt but does not make a write safe to repeat. Never retry a timed-out mutation automatically. Only remove a queued message for editing or steering after Codex confirms its deletion.
+
+The desktop and relay match Codex receipts with `codex/delivery.ts`. An explicit rejection and an uncertain write have different outcomes. A rejected receipt travels inside the sealed directory so the phone can recover the draft without overwriting newer edits. An uncertain write waits for evidence in the queue or history.
 
 Resolve a nested approval to the root conversation for display. The original request, agent thread and connection still own the reply. A timeout expires one RPC. Only a disconnected owner invalidates all its outstanding approvals.
 
@@ -40,7 +84,21 @@ The desktop client routes `claude:<session UUID>` to a separate local host over 
 - The host keeps one CLI process per live Claude session. Opening a transcript is a read. The first send starts or resumes the installed CLI with the bundled skills. Pending questions and active turns survive closing the desktop window or quitting Gleam while the host stays alive. A machine restart ends those processes.
 - Claude Code owns the transcript. The SDK's filesystem helpers read, fork and manage it. The host keeps project assignments, model choices, draft chat metadata, read revisions, history visibility and phone receipts in `Claude/state.sqlite` in the Gleam profile. Message search uses the same local index as Codex.
 - A paired primary Mac relay can attach to an existing socket. It checks the selected thread against the visible catalog and forwards a limited set of chat actions. A phone send reserves its receipt before writing to the CLI. Retrying an accepted receipt returns its original turn. An uncertain write is never silently replayed.
-- Claude permission requests use the CLI's manual mode. The host maps recognized tool prompts and questions to Gleam cards, rejects unsupported requests and keeps raw tool inputs and control frames out of the renderer.
+- Claude uses the CLI's manual mode unless the local host's private `Claude/settings.json` explicitly selects `bypassPermissions`. Cloud runners keep manual mode. Keep the host prompt channel open in both modes for questions and any remaining CLI approvals. The host maps recognized tool prompts and questions to Gleam cards, rejects unsupported requests and keeps raw tool inputs and control frames out of the renderer.
+
+## Code review
+
+The desktop and paired Mac relay resolve Git roots from the chat’s working directory and project folders. They deduplicate nested paths and keep review targets, including commit ranges, scoped to the thread and checkout. Working changes and chat commits have separate groups. The paired phone requests only group labels, file counts and line totals on demand.
+
+Both processes record commit attribution in the same local SQLite database. An overlapping chat, branch change or non-linear update prevents attribution. The checkout revision includes commit ranges, Git object IDs, modes, paths and working file content. Files beyond the diff budget use file metadata. A dismissed summary stays dismissed until the revision changes.
+
+## Chat visuals
+
+A linked standalone HTML file can declare `<meta name="gleam-presentation" content="inline">` in its head. Inline visuals use the natural body height with an optional initial `gleam-height` in pixels, clamped to 48–800. A `card` has an embedded preview and an expand action. A `workspace` loads on request in the thread’s review viewer. Missing or unknown modes keep the existing preview behavior. The bundled [visualize skill](mobile/skills/visualize/SKILL.md) covers when to use each mode.
+
+Desktop and the paired relay read the same metadata from trusted review files through `agent/visual.ts`. The phone receives it alongside the existing thread-bound preview handle. Opening a preview still uses the normal download and offline cache. A presentation hint never grants access to a file.
+
+Desktop search indexes the visual with the originating assistant reply. Find in chat on iOS searches loaded pages. The relay sends layout hints from the first 32 KiB independently of search. Opening search requests missing excerpts in batches of up to eight thread-bound handles. The protected history cache reuses text only when the file revision still matches. Older clients receive bounded excerpts with their page. Both use bounded static text, including titles and optional `gleam-search` descriptions for script-rendered figures. Indexing never runs page scripts or fetches network resources. For files over 2 MiB only the first 32 KiB are inspected. Keep metadata near the start of the head.
 
 ## Desktop search
 

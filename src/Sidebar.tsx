@@ -38,6 +38,7 @@ import {
   type MouseEvent,
   type KeyboardEvent,
 } from 'react';
+import { needsReply, questionTargets } from '../agent/workspace.ts';
 import { Wordmark } from './Brand.tsx';
 import { isClaude, newChatChoices, newChatModel, providerFor } from './models.ts';
 import { ungrouped } from './projects.ts';
@@ -61,9 +62,12 @@ import {
   setCollapsed,
   stored,
   upsert,
+  useDirectory,
+  useRequests,
+  useLimits,
   useWorkspace,
   useWindow,
-  type Chat,
+  type ChatSummary as Chat,
   type Project,
 } from './state.ts';
 import { Excerpt, useThreadSearch } from './ThreadSearch.tsx';
@@ -334,9 +338,6 @@ function projectRows(chats: Array<Chat>, limit: number, active: string, editing:
   return { overflow, visible };
 }
 
-function needsReply(t: Chat, questions: Set<string>) {
-  return questions.has(t.id) || t.agents.some((a) => questions.has(a.id));
-}
 function StatusDot({ chat, nav }: { chat: Chat; nav: Navigation }) {
   const container = useRef<HTMLElement | null>(null);
   const [show, setShow] = useState(false);
@@ -473,6 +474,15 @@ function hiddenChatHint(chats: Array<Chat>, questions: Set<string>) {
     ? { blocked: false, choices: !!choices, label: labels.join(' · ') }
     : undefined;
 }
+function ThreadBadge({ children }: { children: string }) {
+  return (
+    <Badge className="threadBadge">
+      <TextShimmer duration={2600} intensity={38}>
+        {children}
+      </TextShimmer>
+    </Badge>
+  );
+}
 function Activity({ chats, questions }: { chats: Array<Chat>; questions: Set<string> }) {
   const waiting = chats.some((t) => needsReply(t, questions));
   const working = chats.some(workingOn);
@@ -484,11 +494,7 @@ function Activity({ chats, questions }: { chats: Array<Chat>; questions: Set<str
   return (
     <span aria-label={label} className="threadStatus" role="img" title={label}>
       {waiting ? (
-        <Badge className="replyBadge">
-          <TextShimmer duration={2600} intensity={38}>
-            Reply
-          </TextShimmer>
-        </Badge>
+        <ThreadBadge>Reply</ThreadBadge>
       ) : working ? (
         <CircleNotchIcon className="threadSpinner" size={15} weight="bold" />
       ) : (
@@ -507,17 +513,10 @@ export function Sidebar({
   reserve: number;
 }) {
   const { change, state } = useWindow();
-  const {
-    collapsed: hidden,
-    cursor,
-    models,
-    offline,
-    preferences,
-    projects,
-    requests,
-    threads,
-    usage,
-  } = useWorkspace();
+  const requests = useRequests();
+  const { claudeUsage, usage } = useLimits();
+  const { collapsed: hidden, cursor, models, offline, preferences, projects } = useWorkspace();
+  const threads = useDirectory();
   const [expanded, expand] = useState(() => stored<Array<string>>('expandedProjects', []));
   const [menu, open] = useState<{
     anchor: DOMRect;
@@ -574,7 +573,7 @@ export function Sidebar({
       }
     }
   }
-  const questions = new Set(requests.map((r) => r.rootThreadId ?? r.threadId));
+  const questions = questionTargets(requests);
   const q = state.query.trim();
   const search = useThreadSearch(q);
   const candidates = Object.values(threads).flatMap((chat) => {
@@ -750,6 +749,11 @@ export function Sidebar({
               title={t.title}
             >
               {content}
+              {t.hasDraft && (
+                <span className="threadStatus">
+                  <ThreadBadge>Draft</ThreadBadge>
+                </span>
+              )}
               {!blocked && !choices && <Activity chats={[t]} questions={questions} />}
             </button>
             {(blocked || choices) && (
@@ -1033,7 +1037,7 @@ export function Sidebar({
       <div className="row">
         <Icon icon={<GearSixIcon />} label="Settings" onClick={() => change({ settings: true })} />
         <i />
-        {usage && <UsageRing usage={usage} />}
+        <UsageRing claude={claudeUsage} codex={usage} />
       </div>
       {menu && (
         <DropdownMenu

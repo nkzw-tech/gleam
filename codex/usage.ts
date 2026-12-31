@@ -1,4 +1,4 @@
-import type { Usage, UsageWindow } from './types.ts';
+import type { Usage, UsageWindow } from '../agent/protocol.ts';
 
 type Window = { resetsAt: number | null; usedPercent: number; windowDurationMins: number | null };
 export type Limits = {

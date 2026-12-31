@@ -1,6 +1,6 @@
 import { constants, open } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
-import type { Send } from '../codex/types.ts';
+import type { Send } from '../agent/protocol.ts';
 
 function imageType(data: Buffer) {
   if (data.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) {
@@ -38,19 +38,6 @@ async function image(path: string) {
   }
 }
 
-export async function content({ context, images, reviews, skills, text }: Send) {
-  const blocks = [{ text, type: 'text' }];
-  if (context || reviews?.length || skills?.length) {
-    blocks.push({
-      text:
-        '<gleam_context>' +
-        JSON.stringify({ context, reviews, skills }).replaceAll(
-          '</gleam_context>',
-          String.raw`\u003c/gleam_context>`,
-        ) +
-        '</gleam_context>',
-      type: 'text',
-    });
-  }
-  return [...blocks, ...(await Promise.all((images ?? []).map(image)))];
+export async function content(p: Send) {
+  return [{ text: p.text, type: 'text' }, ...(await Promise.all((p.images ?? []).map(image)))];
 }

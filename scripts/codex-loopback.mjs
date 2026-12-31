@@ -2,6 +2,7 @@
 // real Codex, isolated home directories and a loopback-only model provider.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
@@ -10,6 +11,9 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { zstdDecompressSync } from 'node:zlib';
+import { readReviewPage, ReviewIndex } from '../codex/reviewIndex.ts';
+import { ChatSession } from '../mobile/chat.mjs';
+import { connect } from '../mobile/relay.mjs';
 import { launchTestApp } from './test-app.mjs';
 
 const root = resolve(import.meta.dirname, '..');
@@ -19,7 +23,9 @@ const home = join(temp, 'codex');
 const prompt = 'Check the local transport';
 const text = 'Local transport **verified**.';
 const requests = [];
+const tools = [];
 let ask = false;
+let present;
 let hold;
 const server = createServer(async (req, res) => {
   if (req.method !== 'POST' || req.url !== '/v1/responses') {
@@ -37,7 +43,7 @@ const server = createServer(async (req, res) => {
   await hold?.promise;
   res.writeHead(200, { 'content-type': 'text/event-stream' });
   const send = (obj) => res.write('data: ' + JSON.stringify(obj) + '\n\n');
-  if (ask) {
+  if (ask || present || tools.length) {
     ask = false;
     const item = {
       arguments: JSON.stringify({
@@ -52,6 +58,23 @@ const server = createServer(async (req, res) => {
       status: 'completed',
       type: 'function_call',
     };
+    if (present) {
+      Object.assign(item, {
+        arguments: JSON.stringify(present),
+        call_id: 'call_present',
+        id: 'fc_present',
+        name: 'gleam_present',
+      });
+      present = undefined;
+    } else if (tools.length) {
+      const { input, name } = tools.shift();
+      Object.assign(item, {
+        arguments: JSON.stringify(input),
+        call_id: 'call_' + name,
+        id: 'fc_' + name,
+        name,
+      });
+    }
     send({ response: { id: 'resp_0', status: 'in_progress' }, type: 'response.created' });
     send({
       item: { ...item, arguments: '', status: 'in_progress' },
@@ -187,7 +210,7 @@ trust_level = "trusted"
   assert.equal(requests.length, 1);
   assert(requests[0].includes(prompt));
   assert(requests[0].includes('Gleam'));
-  for (const skill of ['mockup', 'report', 'design', 'gleam']) {
+  for (const skill of ['mockup', 'report', 'design', 'gleam', 'visualize']) {
     assert(requests[0].includes(skill + '/SKILL.md'), 'Missing bundled ' + skill + ' skill.');
   }
   // Confirm a manual mark goes through the native server, even for the open chat.
@@ -238,14 +261,16 @@ trust_level = "trusted"
   const rename = other.locator('.navEntry[data-current] .threadNameEdit:focus');
   await rename.waitFor();
   assert(sourceTitle);
+  const branchTitle = sourceTitle + ' 1';
   assert.deepEqual(await rename.evaluate((el) => [el.value, el.selectionStart, el.selectionEnd]), [
-    sourceTitle,
+    branchTitle,
     0,
-    sourceTitle.length,
+    branchTitle.length,
   ]);
   await other.keyboard.press('Escape');
   const original = other.locator('.navButton[aria-current="page"]').first();
   await original.waitFor();
+  assert.equal(await original.getAttribute('title'), branchTitle);
   await other.locator('.navButton[title]:not([aria-current])').last().click();
   await other.waitForFunction(() => document.querySelectorAll('.prose').length === 1);
   const retry = 'Retry the original conversation';
@@ -287,12 +312,48 @@ trust_level = "trusted"
       questionItemId: JSON.stringify(['request_user_input_async', 'call_test', index]),
     })),
   );
+  const folder = join(temp, 'other', 'reviews');
+  await mkdir(folder, { recursive: true });
+  present = { kind: 'report', path: join(folder, 'report.html'), title: 'Native report' };
+  await writeFile(present.path, '<h1>Test report</h1>');
+  const fresh = await other.evaluate(
+    async (cwd) => (await window.gleam.codex('create', { cwd })).id,
+    cwd,
+  );
+  const delivered = await other.evaluate(async (threadId) => {
+    const finished = Promise.withResolvers();
+    const stop = window.gleam.listen((event) => {
+      if (event.threadId === threadId && event.type === 'completed') {
+        finished.resolve();
+      }
+    });
+    await window.gleam.codex('send', { text: 'Show report', threadId });
+    await finished.promise;
+    stop();
+    return (await window.gleam.codex('read', { threadId })).items;
+  }, fresh);
+  assert(
+    delivered.some((item) => item.type === 'assistant' && item.text.includes('[Native report]')),
+    JSON.stringify(delivered),
+  );
   assert.deepEqual(errors, []);
   console.log(
     'Codex loopback passed: native app-server, new project, skills, streaming, Markdown, title, persisted history and side questions.',
   );
 
   if (process.platform !== 'win32') {
+    await second.close();
+    second = await launch('other');
+    const restored = await second.firstWindow();
+    await restored.locator('.promptText').first().waitFor();
+    const replay = await restored.evaluate(
+      async (threadId) => (await window.gleam.codex('read', { threadId })).items,
+      fresh,
+    );
+    assert(
+      replay.some((item) => item.type === 'assistant' && item.text.includes('[Native report]')),
+      JSON.stringify(replay),
+    );
     await second.close();
     second = undefined;
     // Connect two clients to one real local daemon. Hold the model response
@@ -374,8 +435,159 @@ trust_level = "trusted"
     await spinner.waitFor({ state: 'detached' });
     await observer.locator('.navButton[title="New background chat"]').click();
     await observer.locator('.mine').filter({ hasText: 'New background chat' }).waitFor();
+    await second.close();
+    second = undefined;
+    // The phone enqueues through a separate connection, but Codex assigns
+    // tool calls to the desktop while it owns the loaded thread.
+    const relay = await connect(socket, new ChatSession(randomBytes(32), async () => ({})));
+    const profile = join(temp, 'writer');
+    const shared = new ReviewIndex(
+      join(profile, 'reviews.sqlite'),
+      [join(profile, 'reviews')],
+      () => {},
+    );
+    try {
+      const receipt = randomBytes(32).toString('hex');
+      const revision = randomBytes(32).toString('hex');
+      const clientUserMessageId = 'gleam-' + receipt;
+      const mockup = join(profile, 'reviews', 'pending.html');
+      await mkdir(join(profile, 'reviews'), { recursive: true });
+      await writeFile(mockup, '<meta name="nkzw-mockup-server" content="local">');
+      await shared.record(threadId, 'pending', '[Pending](<' + mockup + '>)');
+      const [review] = shared.tokens(threadId);
+      shared.sharePhoneInput(threadId, clientUserMessageId, {
+        app: { id: 'packing', revision },
+        submission: { id: 'demo', receipt, revision },
+      });
+      tools.push(
+        { input: {}, name: 'gleam_feedback' },
+        { input: {}, name: 'gleam_app' },
+        { input: { token: review.token }, name: 'gleam_resolve_review' },
+        { input: { reason: 'Waiting for review' }, name: 'gleam_blocked' },
+      );
+      await relay.rpc('thread/queue/add', {
+        clientUserMessageId,
+        input: [{ text: 'Review it', type: 'text' }],
+        threadId,
+      });
+      let completed;
+      for (let i = 0; i < 200 && !completed; i++) {
+        const { data } = await relay.rpc('thread/turns/list', {
+          itemsView: 'full',
+          limit: 1,
+          sortDirection: 'desc',
+          threadId,
+        });
+        if (
+          data[0]?.status === 'completed' &&
+          data[0].items.some((item) => item.clientId === clientUserMessageId)
+        ) {
+          completed = data[0];
+        } else {
+          await delay(25);
+        }
+      }
+      assert(completed, 'The queued phone turn did not finish');
+      const result = (tool) =>
+        JSON.parse(completed.items.find((item) => item.tool === tool).contentItems[0].text);
+      assert.deepEqual(result('gleam_app').app, { id: 'packing', revision });
+      assert.deepEqual(result('gleam_feedback').reviews, [review]);
+      assert.equal(
+        result('gleam_feedback').submission.command,
+        `gleam feedback demo --revision ${revision} --receipt ${receipt}`,
+      );
+      const read = () =>
+        writer.evaluate((threadId) => window.gleam.codex('read', { threadId }), threadId);
+      assert.equal((await read()).blocker, 'Waiting for review');
+      await writer.evaluate(({ threadId, turn }) => window.gleam.dismissBlocker(threadId, turn), {
+        threadId,
+        turn: completed.id,
+      });
+      assert.equal((await read()).blocker, undefined);
+      for (let i = 0; i < 100 && shared.tokens(threadId).length; i++) {
+        await delay(25);
+      }
+      assert.deepEqual(shared.tokens(threadId), []);
+    } finally {
+      shared.close();
+      relay.close();
+    }
+    await app.close();
+    app = undefined;
+    // The phone relay must also own calls in a desktop-created thread.
+    const phoneRoot = join(temp, 'observer', 'reviews');
+    await mkdir(phoneRoot, { recursive: true });
+    const phone = new ChatSession(randomBytes(32), async () => ({}));
+    const clientUserMessageId = 'gleam-' + randomBytes(32).toString('hex');
+    let toolClient;
+    phone.toolScope = (id, clientId) => {
+      toolClient = [id, clientId];
+      return { device: 'iphone', root: phoneRoot };
+    };
+    const client = await connect(socket, phone);
+    try {
+      await client.rpc('thread/resume', { excludeTurns: true, threadId });
+      present = { kind: 'mockup', path: join(phoneRoot, 'routes.html'), title: 'Pick a route' };
+      await writeFile(present.path, '<meta name="nkzw-mockup-server" content="local">');
+      const reviewIndex = () => new ReviewIndex(':memory:', [phoneRoot], () => {});
+      phone.reviews = reviewIndex();
+      await client.rpc('thread/queue/add', {
+        clientUserMessageId,
+        input: [{ text: 'Present it on my phone', type: 'text' }],
+        threadId,
+      });
+      let shown = false;
+      for (let i = 0; i < 200 && !shown; i++) {
+        const page = await client.rpc('thread/items/list', {
+          limit: 8,
+          sortDirection: 'desc',
+          threadId,
+        });
+        shown = page.data.some(
+          ({ item }) =>
+            item.type === 'dynamicToolCall' && item.tool === 'gleam_present' && item.success,
+        );
+        if (!shown) {
+          await delay(25);
+        }
+      }
+      assert(shown, 'The relay did not receive the presentation after both desktops closed');
+      assert.deepEqual(toolClient, [threadId, clientUserMessageId]);
+      const expectReview = () => {
+        const rows = [{ id: threadId, unread: true }];
+        phone.shareReviews(rows);
+        assert.equal(rows[0].mockups?.[0].label, 'Pick a route');
+      };
+      for (let i = 0; i < 100 && !phone.reviews.list(threadId).length; i++) {
+        await delay(25);
+      }
+      expectReview();
+      // Rebuild from provider history alone, as after missing the live event.
+      phone.reviews.close();
+      phone.reviews = reviewIndex();
+      for (let i = 0; i < 60 && !phone.reviews.list(threadId).length; i++) {
+        await phone.reviews.reconcile([{ id: threadId, updated: 1 }], (id, cursor) =>
+          readReviewPage(id, cursor, (params) => client.rpc('thread/turns/list', params)),
+        );
+        if (!phone.reviews.list(threadId).length) {
+          await delay(50);
+        }
+      }
+      expectReview();
+    } finally {
+      phone.reviews?.close();
+      client.close();
+    }
+    // This desktop missed the entire turn. Its own database has no live link.
+    app = await launch('observer', sharedHome);
+    const reopened = await app.firstWindow();
+    reopened.setDefaultTimeout(10_000);
+    const dot = reopened.locator('.choiceDot');
+    await dot.waitFor();
+    await dot.hover();
+    await reopened.locator('.statusDetails').getByText('Pick a route').waitFor();
     console.log(
-      'Shared Codex daemon passed: active at launch, external start, completion and refreshed replies.',
+      'Shared Codex daemon passed: background turns, queue, phone tool delivery and desktop mockup recovery.',
     );
   }
 } catch (error) {

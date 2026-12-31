@@ -1,6 +1,6 @@
 import SwiftUI
 
-private enum InboxFilter: String, CaseIterable {
+private enum PublicationFilter: String, CaseIterable {
     case all = "All"
     case unread = "Unread"
 }
@@ -12,7 +12,7 @@ struct LibraryView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Namespace private var appIcons
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var filter = InboxFilter.all
+    @State private var filter = PublicationFilter.all
     @State private var search = ""
     @State private var slots: [String: CGRect] = [:]
     @GestureState private var dragging = false
@@ -27,7 +27,8 @@ struct LibraryView: View {
     }
     @State private var searching = false
     @FocusState private var searchFocus: Bool
-    @State private var offlineSheet = false
+    @State private var settingsSheet = false
+    @State private var refreshing = false
     @State private var open: GleamItem?
 
     private var items: [GleamItem] {
@@ -59,15 +60,15 @@ struct LibraryView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                GleamTitle(title: apps ? "Apps" : "Inbox", brand: !apps, count: apps ? 0 : store.library.unreadCount) {
-                    if apps {
-                        Button("Settings", systemImage: "gearshape") { offlineSheet = true }
+                if apps {
+                    GleamTitle(title: "Apps") {
+                        Button("Settings", systemImage: "gearshape") { settingsSheet = true }
                             .labelStyle(.iconOnly).buttonStyle(.glass)
-                    } else {
-                        filters
                     }
+                    .padding(.top, 8)
+                } else {
+                    filters.frame(maxWidth: .infinity)
                 }
-                .padding(.top, 8)
                 if items.isEmpty {
                     emptyState
                         .frame(maxWidth: .infinity, minHeight: 250)
@@ -100,18 +101,30 @@ struct LibraryView: View {
         .background {
             if apps { HomeWallpaper() } else { GleamBackground() }
         }
-        .navigationTitle(apps ? "Apps" : "Inbox")
-        .toolbar(.hidden, for: .navigationBar)
+        .navigationTitle(apps ? "Apps" : "Published items")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(apps ? .hidden : .visible, for: .navigationBar)
         .scrollDismissesKeyboard(.immediately)
-        .refreshable { await store.refresh() }
-        .sheet(isPresented: $offlineSheet) { DownloadsView() }
+        .modifier(HomeRefresh(label: apps ? "Refresh apps" : "Refresh published items", refreshing: $refreshing))
+        .overlay(alignment: .top) {
+            if refreshing {
+                ProgressView().controlSize(.small).padding(12)
+                    .background(.regularMaterial, in: Circle()).allowsHitTesting(false)
+            }
+        }
+        .task(id: refreshing) {
+            guard refreshing else { return }
+            await store.refresh()
+            refreshing = false
+        }
+        .sheet(isPresented: $settingsSheet) { GleamSettings() }
         .onChange(of: selection) { open = nil; if search.isEmpty { searching = false } }
         .task(id: apps && selection == .apps ? AppLauncher.shared.requested : nil) {
             guard apps, selection == .apps, let id = AppLauncher.shared.requested,
                   let item = store.library.orderedApps.first(where: { store.disk.widgetID($0) == id }),
                   !store.library.pinned.contains(item.id) else { return }
             AppLauncher.shared.requested = nil
-            offlineSheet = false
+            settingsSheet = false
             menuID = nil
             search = ""
             launch(item)
@@ -137,7 +150,7 @@ struct LibraryView: View {
             VStack(spacing: 5) {
                 AppIcon(item: item, size: size)
                     .matchedTransitionSource(id: item.id, in: appIcons) { source in
-                        source.clipShape(RoundedRectangle(cornerRadius: size * 0.225, style: .continuous))
+                        source.clipShape(RoundedRectangle.appIcon(size))
                     }
                 Text(item.title)
                     .font(.caption.weight(.medium))
@@ -295,9 +308,9 @@ struct LibraryView: View {
     }
 
     private var filters: some View {
-        Picker("Inbox", selection: $filter) {
-            Text("All").tag(InboxFilter.all)
-            Text("Unread").tag(InboxFilter.unread)
+        Picker("Published items", selection: $filter) {
+            Text("All").tag(PublicationFilter.all)
+            Text("Unread").tag(PublicationFilter.unread)
         }
         .labelsHidden()
         .pickerStyle(.segmented)
@@ -324,7 +337,7 @@ struct LibraryView: View {
         } else if apps {
             ContentUnavailableView(search.isEmpty ? "No apps yet" : "No matches", systemImage: "square.grid.2x2")
         } else {
-            ContentUnavailableView(filter == .unread ? "You’re caught up" : "Inbox is empty",
+            ContentUnavailableView(filter == .unread ? "You’re caught up" : "No published items",
                                     systemImage: "tray")
         }
     }
@@ -375,6 +388,12 @@ struct LibraryView: View {
         .buttonStyle(GleamPress())
         .contextMenu {
             if item.isApp { PinMenu(item: item) }
+            if item.kind == "mockup" {
+                let resolved = store.library.resolvedReviews?.contains(item.key) == true
+                Button(resolved ? "Reopen review" : "Mark as resolved", systemImage: resolved ? "arrow.uturn.backward" : "checkmark") {
+                    store.resolveReview(item, reopen: resolved)
+                }
+            }
             archiveAction(item)
             if !store.current(item) {
                 Button("Download", systemImage: "arrow.down.circle") {
@@ -390,13 +409,21 @@ struct LibraryView: View {
     }
 }
 
-private struct PinMenu: View {
-    @Environment(GleamStore.self) private var store
+struct PinMenu: View {
     let item: GleamItem
     var body: some View {
         AccentMenu(id: item.id)
+        PinActions(item: item)
+    }
+}
+
+struct PinActions: View {
+    @Environment(GleamStore.self) private var store
+    let item: GleamItem
+
+    var body: some View {
         let pinned = store.library.pinned.contains(item.id)
-        if pinned || store.library.pinned.count < 2 {
+        if pinned || store.library.pinned.count < GleamLibrary.pinLimit {
             Button(pinned ? "Unpin from tab bar" : "Pin to tab bar", systemImage: pinned ? "pin.slash" : "pin") {
                 store.togglePin(item)
             }
@@ -437,14 +464,19 @@ struct AppIcon: View {
     }
 
     private var styledIcon: some View {
-        let shape = RoundedRectangle(cornerRadius: size * 0.225, style: .continuous)
+        let shape = RoundedRectangle.appIcon(size)
+        let ink = Color(red: 0.07, green: 0.09, blue: 0.2)
         return artwork
+            .overlay(shape.strokeBorder(
+                LinearGradient(colors: [.white.opacity(0.56), .white.opacity(0.04), ink.opacity(0.19)],
+                               startPoint: .top, endPoint: .bottom),
+                lineWidth: size / 44
+            ))
             .clipShape(shape)
-            .overlay(shape.strokeBorder(LinearGradient(colors: [.white.opacity(0.58), .white.opacity(0.09),
-                .black.opacity(0.08)], startPoint: .top, endPoint: .bottom), lineWidth: size / 70))
-            .shadow(color: .black.opacity(scheme == .dark ? 0.26 : 0.10), radius: size * 0.06, y: size * 0.035)
+            .compositingGroup()
+            .shadow(color: ink.opacity(scheme == .dark ? 0.32 : 0.13), radius: size * 0.055, y: size * 0.045)
             .shadow(color: .black.opacity(0.09), radius: size * 0.012, y: size * 0.012)
-        .accessibilityHidden(true)
+            .accessibilityHidden(true)
     }
 
     // Home Screen shortcuts apply their own mask and shadow.
@@ -455,8 +487,9 @@ struct AppIcon: View {
             } else {
                 if item.isApp { symbolBackground } else { item.gradient }
                 Image(systemName: UIImage(systemName: item.icon) == nil ? "app.fill" : item.icon)
-                    .font(.system(size: size * 0.50, weight: .medium))
-                    .symbolRenderingMode(.hierarchical)
+                    .resizable().scaledToFit()
+                    .symbolRenderingMode(.monochrome)
+                    .frame(width: size * 0.56, height: size * 0.56)
                     .foregroundStyle(.white)
                     .shadow(color: .black.opacity(0.18), radius: size * 0.045, y: size * 0.028)
             }
@@ -467,8 +500,7 @@ struct AppIcon: View {
 
     private var symbolBackground: some View {
         if let accent = store.appAccent(item) {
-            return LinearGradient(colors: [accent.color, accent.color.mix(with: .black, by: 0.3)],
-                                  startPoint: .top, endPoint: .bottomTrailing)
+            return IconPalette(accent).gradient
         }
         let hue = Double(item.id.utf8.reduce(0) { ($0 * 31 + Int($1)) % 360 }) / 360
         return LinearGradient(colors: [

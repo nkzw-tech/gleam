@@ -1,4 +1,4 @@
-import type { Thread } from '../codex/types.ts';
+import type { Thread } from '../agent/protocol.ts';
 export type Project = {
   folders: Array<string>;
   icon?: string;

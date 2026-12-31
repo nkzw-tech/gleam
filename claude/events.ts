@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { blockerReason } from '../codex/blocker.ts';
+import type { Agent, AgentEvent, Item } from '../agent/protocol.ts';
+import { effect, toolItem } from '../agent/tools.ts';
+import { excerpt, failure } from '../codex/activity.ts';
+import type { Target } from '../codex/inspection.ts';
 import { toItem } from '../codex/protocol.ts';
-import type { Agent, CodexEvent, Item } from '../codex/types.ts';
 
 // A narrow view over untrusted JSON. Validate each consumed field at use.
 type RecordValue = {
@@ -45,13 +47,6 @@ export function visibleText(content: unknown) {
     .map(record)
     .filter((b) => b.type === 'text')
     .map((b) => string(b.text));
-  if (
-    texts.length > 1 &&
-    texts.at(-1)?.startsWith('<gleam_context>') &&
-    texts.at(-1)?.endsWith('</gleam_context>')
-  ) {
-    texts.pop();
-  }
   return texts.join('\n');
 }
 
@@ -73,17 +68,33 @@ export class ClaudeEvents {
   private message = '';
   private index: number | undefined;
   private partial?: string;
+  private blocked?: string;
   private finalText = false;
 
-  constructor(sessionId: string) {
+  // Never put command output on an event or a thread snapshot. Live workers
+  // keep a bounded window. A transcript replay captures only the requested row.
+  private readonly capture?: 'live' | Target;
+  // Store independent bytes. V8 substrings can keep an entire command's
+  // output alive behind a short preview. At most 64 × 8,001 UTF-16 units.
+  private readonly outputs = new Map<Item, Buffer>();
+
+  constructor(sessionId: string, capture?: 'live' | Target) {
+    this.capture = capture;
     this.threadId = sessionId;
+  }
+
+  inspect({ itemId, threadId, turnId }: Target) {
+    const item = this.history.get(threadId)?.get(itemId);
+    if (item?.turnId === turnId && this.outputs.has(item)) {
+      return { output: this.outputs.get(item)?.toString('utf16le') };
+    }
   }
 
   snapshot(threadId = this.threadId): Array<Item> {
     return Array.from(this.history.get(threadId)?.values() ?? []);
   }
 
-  receive(value: unknown): Array<CodexEvent> {
+  receive(value: unknown): Array<AgentEvent> {
     const frame = record(value);
     const type = frame.type;
     if (!['stream_event', 'assistant', 'result', 'system', 'user'].includes(string(type))) {
@@ -102,7 +113,7 @@ export class ClaudeEvents {
       this.seen.add(uuid);
     }
 
-    const events: Array<CodexEvent> = [];
+    const events: Array<AgentEvent> = [];
     const rows = this.history.get(threadId) ?? new Map<string, Item>();
     this.history.set(threadId, rows);
     const emit = (item: Item | undefined) => {
@@ -202,7 +213,8 @@ export class ClaudeEvents {
     }
     if (type === 'result') {
       const failed = frame.is_error === true || frame.subtype !== 'success';
-      const reason = blockerReason(string(frame.result));
+      const reason = failed ? undefined : this.blocked;
+      this.blocked = undefined;
       if (reason) {
         events.push({ blockerID: turnId, reason, threadId, type: 'blocker' });
       }
@@ -242,7 +254,48 @@ export class ClaudeEvents {
             agentState(id, block.is_error ? 'failed' : 'completed');
           }
         } else if (item) {
-          emit({ ...item, status: block.is_error ? 'failed' : 'completed' });
+          if (
+            !parent &&
+            !block.is_error &&
+            item.type === 'activity' &&
+            item.text.startsWith('mcp__gleam__')
+          ) {
+            const data = effect(item.text.slice('mcp__gleam__'.length), visibleText(block.content));
+            if (data) {
+              if (data.kind === 'blocked') {
+                this.blocked = data.reason;
+              }
+              emit(toolItem(id, item.turnId, data));
+              continue;
+            }
+          }
+          const result = { ...item, status: block.is_error ? 'failed' : 'completed' };
+          if (item.inspector === 'command') {
+            const target = this.capture;
+            const include =
+              target === 'live' ||
+              (target?.threadId === threadId &&
+                target.turnId === item.turnId &&
+                target.itemId === item.id);
+            if (include || block.is_error) {
+              const output = visibleText(block.content);
+              if (block.is_error) {
+                result.failure = failure({
+                  aggregatedOutput: output,
+                  id,
+                  status: 'failed',
+                  type: 'commandExecution',
+                });
+              }
+              if (include && output) {
+                if (this.outputs.size >= 64) {
+                  this.outputs.delete(this.outputs.keys().next().value!);
+                }
+                this.outputs.set(result, Buffer.from(excerpt(output), 'utf16le'));
+              }
+            }
+          }
+          emit(result);
         }
       }
       if (!frame.isSynthetic && !frame.isMeta && !blocks.some((b) => b.type === 'tool_result')) {

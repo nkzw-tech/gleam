@@ -6,6 +6,7 @@ import { useEffect, useState, type KeyboardEvent, type MouseEvent } from 'react'
 import { createPortal } from 'react-dom';
 import { pullRequest } from '../review/github.ts';
 import type { ReviewTarget } from '../review/types.ts';
+import { openArtifact } from './artifacts.ts';
 import { ChatImages, galleryFor, type Gallery } from './ChatImages.tsx';
 import { useFilePreview } from './FilePreview.tsx';
 import { fileTarget, imagePath, videoPath } from './localLinks.ts';
@@ -82,7 +83,7 @@ export function useChatLinks(
       /\.html?$/i.test(path) &&
       roots.some((root) => root && path.startsWith(root + '/'))
     ) {
-      attempt(window.gleam.artifact(path).then((page) => window.gleam.open(page.url)));
+      attempt(openArtifact(path));
     } else {
       attempt(window.gleam.open(path ?? href, cwd));
     }

@@ -66,39 +66,50 @@ type Conversation = {
   preview?: string;
   projectId?: string;
   reasoningEffort?: string | null;
-  status: { type: string };
+  status: import('../codex/protocol.ts').WireStatus;
   updatedAt: number;
 };
 type Page<T> = { data: Array<T>; nextCursor?: string };
+export type ItemPage = Page<{ item: import('../codex/protocol.ts').WireItem; turnId: string }>;
 type Replies = {
+  'account/rateLimits/read': import('../codex/usage.ts').UsageResponse;
   'model/list': import('../codex/protocol.ts').Models;
   'project/list': Page<Project>;
   'thread/fork': { thread: Conversation };
-  'thread/items/list': Page<{
-    item: Parameters<typeof import('../codex/protocol.ts').toItem>[0];
-    turnId: string;
-  }>;
-  'thread/list': Page<Conversation> & {
-    readStates?: Record<string, import('../codex/types.ts').ReadState>;
+  'thread/images/read': { result?: string; url?: string };
+  'thread/items/list': ItemPage;
+  'thread/items/read': {
+    data: Array<{ item: import('../codex/protocol.ts').WireItem; turnId: string }>;
   };
+  'thread/list': Page<Conversation> & {
+    readStates?: Record<string, import('../agent/protocol.ts').ReadState>;
+  };
+  'thread/queue/delete': { deleted: boolean };
   'thread/queue/list': Page<{
     clientUserMessageId?: string;
     id: string;
     input: Array<{ text: string; text_elements: Array<never>; type: string }>;
   }>;
-  'thread/read': { readState?: import('../codex/types.ts').ReadState; thread: Conversation };
-  'thread/readState/update': { readState: import('../codex/types.ts').ReadState };
+  'thread/read': { readState?: import('../agent/protocol.ts').ReadState; thread: Conversation };
+  'thread/readState/update': { readState: import('../agent/protocol.ts').ReadState };
   'thread/start': { thread: Conversation };
-  'thread/turns/list': Page<{ items: Array<{ clientId?: string; type: string }> }>;
+  'thread/turns/list': Page<{
+    error?: import('../codex/activity.ts').TurnError;
+    id?: string;
+    items: Array<{ clientId?: string; type: string }>;
+  }>;
 };
 export type RPC = <M extends string>(
   method: M,
   params: {
     [key: string]:
+      | typeof import('../agent/tools.ts').dynamicTools
+      | { gleam: { kind: string; value: string } }
       | string
       | { type: string }
       | boolean
       | number
+      | null
       | Array<string | { text: string; text_elements: Array<never>; type: string }>
       | undefined;
     cursor?: string;
@@ -126,9 +137,10 @@ export type PhoneHandlers<T> = {
   iconFor: (
     item: Pick<Item, 'id' | 'kind'> & { installation: { space: string } },
   ) => { bytes: Uint8Array | string; digest: string } | undefined;
-  json: () => Promise<{ claim?: string; id?: string; sealed: string }>;
+  json: () => Promise<{ claim?: string; id?: string; sealed: string; stream?: boolean }>;
   proxy: (item: Item, path: string) => T | Promise<T>;
   send: (status: number, body: unknown, type?: string) => T;
+  stream?: (sealed: string) => T | Promise<T>;
 };
 
 export type Delivery = {
@@ -141,7 +153,8 @@ export type Delivery = {
   thread: string;
 };
 
-export type ClaudeThread = Omit<import('../codex/types.ts').Thread, 'items'> & {
-  items: Array<import('../codex/types.ts').Item & { receipt?: string }>;
-  requests: Array<import('../codex/types.ts').Request>;
+export type ClaudeThread = Omit<import('../agent/protocol.ts').Thread, 'items'> & {
+  items: Array<import('../agent/protocol.ts').Item & { receipt?: string }>;
+  nextCursor?: string | null;
+  requests: Array<import('../agent/protocol.ts').Request>;
 };

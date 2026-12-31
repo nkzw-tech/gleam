@@ -22,7 +22,7 @@ Press Space to select any combination and Enter to continue. Running setup again
 - **Mac app** installs the signed Apple silicon app through [Homebrew](https://brew.sh) from `nkzw-tech/tap/gleam`. Use the arm64 version of Node.js.
 - **iPhone or iPad app** builds with Xcode, signs with your Apple Account and pairs with the configured host. Connect an unlocked iPhone or iPad running iOS or iPadOS 26 or newer, trust the Mac and enable Developer Mode. Install the iOS 26 SDK or newer and sign in under Xcode → Settings → Accounts.
 - **Hosting and relay** connects to Void or a private gateway and starts the Mac relay at login. Only pair a trusted phone. It can initiate Codex turns and respond to approvals.
-- **Codex skills** links `$gleam`, `$design`, `$mockup` and `$report` without replacing unrelated installations.
+- **Codex skills** links `$gleam`, `$visualize`, `$design`, `$mockup` and `$report` without replacing unrelated installations.
 
 For just the desktop, use `gleam setup --mac`. Add `--skills` to install the skills too. These paths skip the phone and hosting toolchain. The Mac app and relay use the Codex CLI. Setup offers to install missing Codex and Cloudflare Access tools with Homebrew when needed. Run `codex login` if you haven’t signed in.
 

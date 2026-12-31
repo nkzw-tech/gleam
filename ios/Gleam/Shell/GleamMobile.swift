@@ -36,6 +36,10 @@ struct GleamMobile: App {
                 }
                 .onOpenURL { url in
                     guard url.scheme == "gleam" else { return }
+                    if url.host == "widget" {
+                        AppLauncher.shared.widget = url.lastPathComponent
+                        return
+                    }
                     if url.host == "app" {
                         let id = url.lastPathComponent
                         AppLauncher.shared.route = nil
@@ -59,7 +63,7 @@ struct GleamMobile: App {
                 .environment(store)
                 .tint(accent.color)
                 .task {
-                    // Cache the picker before going offline, independently of the inbox.
+                    // Cache the picker before going offline, independently of the catalog.
                     if Pairing.messagingKey != nil { await store.loadThreads() }
                 }
                 .task(id: scenePhase) {
@@ -93,7 +97,10 @@ struct GleamMobile: App {
         }
         .backgroundTask(.appRefresh(InboxAlerts.identifier)) {
             if await InboxAlerts.enabled { await store.refresh(background: true) }
+            else if UserDefaults.standard.bool(forKey: "gleam.activityPlaced") { await store.loadThreads() }
             await store.refreshWidgets()
+            // A background launch may have no active window to publish the new index.
+            try? await WidgetPublisher.shared.sync(WidgetIndex(store))
             await InboxAlerts.schedule()
         }
     }
@@ -101,36 +108,29 @@ struct GleamMobile: App {
 
 private extension GleamStore {
     func refreshWidgets() async {
+        await chatWidgets.refresh(self)
         let installed = library.orderedApps.compactMap { library.installed[$0.id] }
-        guard !installed.isEmpty else {
-            UserDefaults.standard.removeObject(forKey: "gleam.widgetFeeds")
-            return
-        }
         await WidgetPublisher.shared.refresh(installed, disk: disk, api: api)
     }
 }
 
 enum Destination: Hashable {
-    case inbox, apps, chats, pinned(String)
+    case apps, chats, pinned(String)
 }
 
 private struct MainTabs: View {
     @Environment(GleamStore.self) private var store
-    @State private var selection = Destination.inbox
+    @State private var selection = Destination.chats
     @State private var apps = AppPool()
 
     var body: some View {
         TabView(selection: $selection) {
             ForEach(store.library.tabs, id: \.self) { key in
                 switch key {
-                case "inbox":
-                    Tab("Inbox", systemImage: "tray.fill", value: Destination.inbox) {
-                        NavigationStack { LibraryView(apps: false, selection: $selection) }
-                    }.badge(store.library.unreadCount)
                 case "chats":
                     Tab("Chats", systemImage: "bubble.left.and.bubble.right.fill", value: Destination.chats) {
                         NavigationStack { ChatsView(selection: $selection) }
-                    }.badge(store.outbox.count)
+                    }
                 case "apps":
                     Tab("Apps", systemImage: "square.grid.2x2.fill", value: Destination.apps) {
                         NavigationStack { LibraryView(apps: true, selection: $selection) }
@@ -141,6 +141,9 @@ private struct MainTabs: View {
             }
         }
         .environment(apps)
+        .onChange(of: AppLauncher.shared.widget, initial: true) { _, id in
+            if id != nil { selection = .chats }
+        }
         .onChange(of: AppLauncher.shared.requested, initial: true) { _, id in
             guard let id else { return }
             guard let item = store.library.orderedApps.first(where: { store.disk.widgetID($0) == id }) else {

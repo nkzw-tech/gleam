@@ -1,10 +1,10 @@
-import { Badge, Button, Card, ChangeCount, SearchField } from '@nkzw/design';
+import { Badge, Button, Card, ChangeCount, SearchField, Select } from '@nkzw/design';
 import { ArrowSquareOutIcon } from '@phosphor-icons/react/ArrowSquareOut';
 import { CaretDownIcon } from '@phosphor-icons/react/CaretDown';
 import { CheckIcon } from '@phosphor-icons/react/Check';
 import { GitBranchIcon } from '@phosphor-icons/react/GitBranch';
 import { GitCommitIcon } from '@phosphor-icons/react/GitCommit';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { pullRequest } from './github.ts';
 import type { Commit, Repo, ReviewContent, ReviewMethods, ReviewTarget } from './types.ts';
@@ -19,36 +19,32 @@ function request<K extends keyof ReviewMethods>(method: K, params: ReviewMethods
 // Expanded diffs refresh every turn. The inline summary keeps its identity across replies.
 type LiveRepo = Repo & { refreshKey?: number | string };
 
-export function useRepo(
-  cwd?: string | null,
-  threadId?: string | null,
-  refreshKey?: number | string,
-) {
-  const [result, setResult] = useState<{ cwd: string; repo: LiveRepo | null } | null>(null);
+export function useRepos(folders: Array<string>, threadId: string, refreshKey?: string | number) {
+  const key = JSON.stringify(folders);
+  const [result, setResult] = useState<{ key: string; repos: Array<LiveRepo>; threadId: string }>();
   useEffect(() => {
-    if (!cwd || !threadId) {
+    const paths = JSON.parse(key) as Array<string>;
+    if (!paths.length || !threadId) {
       return;
     }
     let live = true;
     let pending = false;
     async function refresh() {
-      if (!cwd || !threadId || pending) {
+      if (pending) {
         return;
       }
       pending = true;
       try {
-        const repo = await request('status', { cwd, threadId });
-        // A new turn can replace text while leaving all file names and line counts intact.
+        const repos = await request('repositories', {
+          cwd: paths[0],
+          folders: paths.slice(1),
+          threadId,
+        });
         if (live) {
-          setResult({
-            cwd,
-            repo: repo && { ...repo, refreshKey },
-          });
+          setResult({ key, repos: repos.map((repo) => ({ ...repo, refreshKey })), threadId });
         }
       } catch {
-        if (live) {
-          setResult({ cwd, repo: null });
-        }
+        /* Keep the last good review on transient connection failures. */
       } finally {
         pending = false;
       }
@@ -59,10 +55,43 @@ export function useRepo(
       live = false;
       window.removeEventListener('focus', refresh);
     };
-  }, [cwd, threadId, refreshKey]);
-  return result && result.cwd === cwd && result.repo?.threadId === threadId ? result.repo : null;
+  }, [key, threadId, refreshKey]);
+  return result?.key === key && result.threadId === threadId ? result.repos : [];
 }
 
+export function RepoPicker({
+  onChange,
+  repo,
+  repos,
+}: {
+  onChange: (repo: Repo) => void;
+  repo: Repo;
+  repos: Array<Repo>;
+}) {
+  if (repos.length < 2) {
+    return null;
+  }
+  return (
+    <div className="gleamRepoPicker">
+      <Select
+        aria-label="Repository"
+        onChange={(root) => {
+          const next = repos.find((r) => r.root === root);
+          if (next) {
+            onChange(next);
+          }
+        }}
+        value={repo.root}
+      >
+        {repos.map((r) => (
+          <option key={r.root} value={r.root}>
+            {r.label}
+          </option>
+        ))}
+      </Select>
+    </div>
+  );
+}
 function label(target: ReviewTarget) {
   return target.scope === 'working'
     ? 'Working tree'
@@ -76,6 +105,7 @@ type PanelProps = {
   onChange: (target: ReviewTarget) => void;
   onClose?: () => void;
   repo: LiveRepo | null;
+  repos?: Array<LiveRepo>;
   target: ReviewTarget;
   toolbar?: HTMLElement | null;
 };
@@ -336,7 +366,7 @@ function History({ onChange, repo, target }: { repo: Repo } & Omit<PanelProps, '
 }
 
 const frameOrigin = location.protocol === 'gleam:' ? 'gleam://review' : location.origin;
-export function ReviewPanel({ onChange, onClose, repo, target, toolbar }: PanelProps) {
+export function ReviewPanel({ onChange, onClose, repo, repos = [], target, toolbar }: PanelProps) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [loaded, setLoaded] = useState(false);
   const [result, setResult] = useState<{ error?: string; key: string }>();
@@ -399,18 +429,20 @@ export function ReviewPanel({ onChange, onClose, repo, target, toolbar }: PanelP
       active = false;
     };
   }, [root, threadId, key, loaded, base, path, scope, sha, url]);
-  useEffect(() => {
-    const close = (event: MessageEvent) => {
-      if (
-        event.origin === frameOrigin &&
-        event.source === frame.current?.contentWindow &&
-        event.data?.type === 'gleam:close-diff'
-      ) {
+  useLayoutEffect(() => {
+    const receive = (event: MessageEvent) => {
+      if (event.origin !== frameOrigin || event.source !== frame.current?.contentWindow) {
+        return;
+      }
+      if (event.data?.type === 'gleam:review-ready') {
+        setLoaded(true);
+      }
+      if (event.data?.type === 'gleam:close-diff') {
         onClose?.();
       }
     };
-    window.addEventListener('message', close);
-    return () => window.removeEventListener('message', close);
+    window.addEventListener('message', receive);
+    return () => window.removeEventListener('message', receive);
   }, [onClose]);
   const picker =
     pr && url ? (
@@ -424,14 +456,27 @@ export function ReviewPanel({ onChange, onClose, repo, target, toolbar }: PanelP
         {pr.owner}/{pr.repo}#{pr.number}
       </Button>
     ) : (
-      repo && <History onChange={onChange} repo={repo} target={target} />
+      repo && (
+        <>
+          <RepoPicker
+            onChange={(r) => onChange({ root: r.root, scope: r.scope, sha: r.latest?.sha })}
+            repo={repo}
+            repos={repos}
+          />
+          <History
+            key={repo.root}
+            onChange={(t) => onChange({ ...t, root: repo.root })}
+            repo={repo}
+            target={target}
+          />
+        </>
+      )
     );
   return (
     <div className="gleamReview">
       {toolbar ? createPortal(picker, toolbar) : <div className="gleamReviewBar">{picker}</div>}
       <iframe
         allow="clipboard-write"
-        onLoad={() => setLoaded(true)}
         ref={frame}
         sandbox="allow-scripts allow-same-origin"
         src={frameOrigin + '/review/frame.html'}

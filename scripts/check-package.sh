@@ -19,7 +19,7 @@ if [[ "$(uname -s)-$(uname -m)" == Darwin-arm64 ]]; then
 echo "$*" >> "$GLEAM_CLI_HOME/brew.log"
 SH
     chmod +x "$tmp/tools/brew"
-    export GLEAM_CLI_HOME="$tmp/basic" CODEX_HOME="$tmp/basic-codex" PATH="$tmp/tools:$PATH"
+    export HOME="$tmp" GLEAM_CLI_HOME="$tmp/basic" CODEX_HOME="$tmp/basic-codex" PATH="$tmp/tools:$PATH"
     mkdir -p "$GLEAM_CLI_HOME" "$CODEX_HOME/skills/design"
     echo custom > "$CODEX_HOME/skills/design/SKILL.md"
     gleam setup --mac --skills --yes
@@ -36,14 +36,58 @@ upgrade --cask nkzw-tech/tap/gleam
 LOG
   )
 fi
+# Materialize the CLI with its pinned dependencies before changing HOME.
+gleam --help >/dev/null
+# Use a separate profile with only a managed SSH relay and Mac app.
+# It must still reach the installed updater without shell or platform settings.
+if [[ "$(uname -s)-$(uname -m)" == Darwin-arm64 ]]; then
+  (
+    export HOME="$tmp" PATH="$tmp/tools:$PATH"
+    cat > "$tmp/tools/launchctl" <<'SH'
+#!/bin/sh
+echo "$1" >> "$HOME/relay.log"
+SH
+    chmod +x "$tmp/tools/launchctl"
+    gleam relay install --remote example-host
+    touch "$GLEAM_CLI_HOME/mac.managed"
+    gleam update
+    test "$(grep -c '^bootstrap$' "$tmp/relay.log")" = 2
+    grep -q 'example-host' "$HOME/Library/LaunchAgents/tech.nakazawa.gleam.relay.plist"
+    rm "$GLEAM_CLI_HOME/mac.managed"
+  )
+fi
 gleam setup --local --origin https://gleam.example.org --yes
 gleam skills
 test -f "$CODEX_HOME/skills/gleam/SKILL.md"
+test -f "$CODEX_HOME/skills/visualize/SKILL.md"
 echo '<h1>Report</h1>' > report.html
 gleam publish report.html --id fixture --kind report
 gleam list | grep '"id": "fixture"'
 cd "$tmp"/cli/*/mobile
-node --input-type=module -e "await import('./websocket.mjs')"
+# Load the installed relay and its Fate runtime outside the checkout.
+node --input-type=module <<'JS'
+import assert from 'node:assert/strict';
+import './websocket.mjs';
+import { RepositoryTracker } from '../agent/repositories.ts';
+const tracker = new RepositoryTracker(process.cwd());
+await assert.rejects(tracker.changes('unknown'), /unavailable/);
+import { describeVisual } from '../agent/visual.ts';
+const visual = describeVisual('<meta name="gleam-presentation" content="inline"><title>Latency</title>');
+assert.equal(visual.presentation, 'inline');
+assert.equal(visual.searchText, 'Latency');
+import { dynamicCall } from '../agent/tools.ts';
+const tool = await dynamicCall({device:'iphone'}, {tool:'gleam_environment',arguments:{}});
+assert(tool.success);
+assert.equal(JSON.parse(tool.contentItems[0].text).device,'iphone');
+import { createDirectory, createRelayGraph } from '../agent/workspace.ts';
+const directory = createDirectory();
+const chat = { active: true, id: 'fixture', title: 'Package test' };
+directory.replace([], [chat], []);
+assert.equal(directory.read().threads[0].id, chat.id);
+const stream = createRelayGraph();
+stream.delta({ id: 'reply', text: 'Hello', threadId: chat.id, turnId: 'turn', type: 'delta' });
+assert.equal(stream.get(chat.id).text, 'Hello');
+JS
 node_modules/.bin/vp build
 if [[ "${1:-}" == --ios ]]; then
   cd ../ios

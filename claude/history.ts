@@ -2,8 +2,9 @@ import { execFile } from 'node:child_process';
 import { isAbsolute } from 'node:path';
 import { promisify } from 'node:util';
 import type { SDKSessionInfo, SessionMessage } from '@anthropic-ai/claude-agent-sdk';
+import type { Thread } from '../agent/protocol.ts';
+import type { Target } from '../codex/inspection.ts';
 import { previewTitle } from '../codex/protocol.ts';
-import type { Thread } from '../codex/types.ts';
 import { ClaudeEvents } from './events.ts';
 
 const run = promisify(execFile);
@@ -81,8 +82,7 @@ function endOfTurn(messages: Array<SessionMessage>, turnId: string) {
   return messages[last].uuid;
 }
 
-function replay(chat: Thread, messages: Array<SessionMessage>) {
-  const events = new ClaudeEvents(chat.id);
+function replay(chat: Thread, messages: Array<SessionMessage>, events: ClaudeEvents) {
   let started = false;
   let internal = false;
   for (const row of messages) {
@@ -119,6 +119,7 @@ function replay(chat: Thread, messages: Array<SessionMessage>) {
 export class ClaudeHistory {
   private readonly binary: string;
   private readonly env: NodeJS.ProcessEnv;
+  private lastRead?: { chat: Thread; size: number };
 
   constructor(binary: string, env: NodeJS.ProcessEnv = process.env) {
     this.binary = binary;
@@ -161,7 +162,13 @@ export class ClaudeHistory {
     return result.sort((a, b) => b.updatedAt - a.updatedAt);
   }
 
-  async read(threadId: string) {
+  async inspect(target: Target) {
+    const events = new ClaudeEvents(target.threadId, target);
+    await this.read(target.threadId, events);
+    return events.inspect(target);
+  }
+
+  async read(threadId: string, events?: ClaudeEvents) {
     const id = sessionId(threadId);
     const sdk = await this.sdk();
     const info = await sdk.getSessionInfo(id);
@@ -169,7 +176,26 @@ export class ClaudeHistory {
     if (!chat) {
       throw Error('This Claude Code session is unavailable.');
     }
-    return replay(chat, await sdk.getSessionMessages(id, { dir: chat.cwd }));
+    // Reuse only one local transcript during pagination. Inspectors must
+    // always replay the original events to resolve the requested output.
+    const size = info?.fileSize;
+    const previous = this.lastRead;
+    if (
+      !events &&
+      previous?.chat.id === threadId &&
+      previous.size === size &&
+      previous.chat.updatedAt === chat.updatedAt &&
+      previous.chat.cwd === chat.cwd
+    ) {
+      return { ...chat, items: previous.chat.items, model: previous.chat.model };
+    }
+    const messages = await sdk.getSessionMessages(id, { dir: chat.cwd });
+    const result = replay(chat, messages, events ?? new ClaudeEvents(threadId));
+    if (!events) {
+      this.lastRead =
+        size !== undefined && size <= 32 * 1024 * 1024 ? { chat: result, size } : undefined;
+    }
+    return result;
   }
 
   async branch(threadId: string, lastTurnId?: string) {

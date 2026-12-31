@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
-import { save, stored } from './state.ts';
+import { save, savePromptDraft, stored } from './state.ts';
 
 type Cursor = { base: string; pending?: string };
 export function usePromptDraft(id: string, conflict: (text: string) => void) {
@@ -60,7 +60,7 @@ export function usePromptDraft(id: string, conflict: (text: string) => void) {
         conflict(text);
       }
       if (next.text !== text) {
-        save(key, next.text);
+        savePromptDraft(id, next.text);
       }
       if (next.revision !== local.base || revision) {
         save(cursor, { base: next.revision });
@@ -83,7 +83,7 @@ export function usePromptDraft(id: string, conflict: (text: string) => void) {
     }
   }
   function update(text: string) {
-    save(key, text);
+    savePromptDraft(id, text);
     edit(text);
     const { base } = stored<Cursor>(cursor, { base: '' });
     if (!enabled.current && !base) {

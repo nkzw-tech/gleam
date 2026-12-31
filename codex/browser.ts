@@ -1,4 +1,4 @@
-import type { Item } from './types.ts';
+import type { Item } from '../agent/protocol.ts';
 
 const prefix = '::browser-complete{title="';
 

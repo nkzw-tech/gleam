@@ -1,4 +1,4 @@
-import { Button, accents, DropdownMenu } from '@nkzw/design';
+import { Dialog, Progress, Button, accents, DropdownMenu } from '@nkzw/design';
 import { ArchiveIcon } from '@phosphor-icons/react/Archive';
 import { CaretDownIcon } from '@phosphor-icons/react/CaretDown';
 import { EnvelopeSimpleIcon } from '@phosphor-icons/react/EnvelopeSimple';
@@ -7,7 +7,9 @@ import { FoldersIcon } from '@phosphor-icons/react/Folders';
 import { GitBranchIcon } from '@phosphor-icons/react/GitBranch';
 import { PencilSimpleIcon } from '@phosphor-icons/react/PencilSimple';
 import { TrashIcon } from '@phosphor-icons/react/Trash';
+import { useState } from 'react';
 import type { ReactElement } from 'react';
+import type { ContextUse } from '../agent/protocol.ts';
 import { shortcutLabel, type Keymap } from './shortcuts.ts';
 export function Icon({
   className = '',
@@ -86,27 +88,72 @@ export function chatItems(unread: boolean, shortcuts?: Keymap) {
 }
 export function Title({
   action,
+  context,
   name,
   shortcuts,
   unread,
 }: {
   action: (key: string) => void;
+  context?: ContextUse;
   name: string;
   shortcuts: Keymap;
   unread: boolean;
 }) {
+  const [details, setDetails] = useState(false);
   return (
-    <DropdownMenu
-      action={action}
-      className="chatActions"
-      items={chatItems(unread, shortcuts)}
-      label="Chat actions"
-      trigger={
-        <button className="chatTitle flat" title={name} type="button">
-          <strong>{name}</strong>
-          <CaretDownIcon size={12} weight="bold" />
-        </button>
-      }
-    />
+    <>
+      {context && (
+        <Dialog onOpenChange={setDetails} open={details} title="Chat context">
+          {context.window && (
+            <Progress label="Model window" max={context.window} value={context.input} />
+          )}
+          <dl className="contextCounts">
+            {[
+              ['Latest input', context.input],
+              ['Latest output', context.output],
+              ['Total across turns', context.total],
+            ].map(([label, n]) => (
+              <div className="row" key={label}>
+                <dt>{label}</dt>
+                <i />
+                <dd>{n.toLocaleString()}</dd>
+              </div>
+            ))}
+          </dl>
+        </Dialog>
+      )}
+      <DropdownMenu
+        action={(key) => {
+          if (key === 'context') {
+            setDetails(true);
+          } else {
+            action(key);
+          }
+        }}
+        className="chatActions"
+        items={[
+          ...(context
+            ? [
+                {
+                  label:
+                    'Context' +
+                    (context.window
+                      ? ' · ' + Math.round((100 * context.input) / context.window) + '% used'
+                      : ''),
+                  value: 'context',
+                },
+              ]
+            : []),
+          ...chatItems(unread, shortcuts),
+        ]}
+        label="Chat actions"
+        trigger={
+          <button className="chatTitle flat" title={name} type="button">
+            <strong>{name}</strong>
+            <CaretDownIcon size={12} weight="bold" />
+          </button>
+        }
+      />
+    </>
   );
 }

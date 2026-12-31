@@ -12,6 +12,7 @@ import {
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { gzipSync } from 'node:zlib';
 import { build } from 'vite-plus';
 import { launchTestApp } from './test-app.mjs';
 const temp = await realpath(await mkdtemp(join(tmpdir(), 'gleam-smoke-')));
@@ -48,13 +49,19 @@ async function fixtures() {
   });
   const { output } = Array.isArray(result) ? result[0] : result;
   const style = output.find((file) => file.fileName.endsWith('.css')).source;
-  const script = output
-    .find((file) => file.type === 'chunk')
-    .code.replaceAll('</script', String.raw`<\/script`);
-  await writeFile(
-    mockup,
-    `<!doctype html><meta charset="utf-8"><title>Design review</title><style>body{margin:0}${style}</style><div id="root"></div><script>${script}</script>`,
-  );
+  // Exercise the real tool size limit with the standalone Apollo bundle.
+  const script = gzipSync(output.find((file) => file.type === 'chunk').code).toString('base64');
+  const html = `<!doctype html><meta charset="utf-8"><meta name="nkzw-mockup-server" content="local"><title>Design review</title><style>body{margin:0}${style}</style><div id="root"></div><script>
+    const bytes = Uint8Array.fromBase64('${script}');
+    const source = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+    new Response(source).text().then(text => {
+      const script = document.createElement('script');
+      script.textContent = text;
+      document.body.append(script);
+    });
+  </script>`;
+  assert(Buffer.byteLength(html) <= 2_000_000);
+  await writeFile(mockup, html);
 }
 const env = {
   ...process.env,
@@ -371,8 +378,10 @@ async function checkChatClipboard() {
   assert.equal(await tags.count(), 1);
   await page.locator('.replyMenu').nth(-2).click();
   await item('Ask about this').click();
+  await tags.nth(1).waitFor();
   assert.equal(await tags.count(), 2);
   await btn('Remove Received: Review this').click();
+  await tags.nth(1).waitFor({ state: 'detached' });
   assert.equal(await tags.count(), 1);
   await tags.locator('button').click();
   await page.locator('.promptReferences').waitFor({ state: 'detached' });
@@ -552,6 +561,7 @@ try {
   await prompt().click();
   await page.keyboard.insertText('Unsent draft');
   await btn('Edit queued message').click();
+  await page.locator('.queuedCard').nth(1).waitFor({ state: 'detached' });
   assert.equal(await page.locator('.queuedCard').count(), 1);
   await prompt().filter({ hasText: 'Another request' }).waitFor();
   await page.keyboard.press('Meta+Enter');
@@ -567,7 +577,11 @@ try {
     .locator('summary [data-variant="slide"] .nkzw-number-text')
     .filter({ hasText: /^3$/ })
     .waitFor({ state: 'attached' });
+  const failure = page.getByText('Error: Check failed', { exact: true });
+  assert.equal(await failure.count(), 0);
   await activity.locator('summary').click();
+  await failure.waitFor();
+  await activity.getByText('Exit 1').waitFor();
   await activity.locator('code span[style*="--hls-light"]').first().waitFor();
   assert.deepEqual(await activity.locator('code').allTextContents(), [
     'git status --short',
@@ -575,10 +589,31 @@ try {
     'pnpm exec vp check',
   ]);
   assert.equal(await activity.evaluate((el) => getComputedStyle(el).borderTopWidth), '0px');
+  await activity.getByText('git status --short').first().click();
+  const output = activity.locator('.actionInspector pre');
+  await output.waitFor();
+  assert.equal(await output.innerText(), 'Saved command output\n[hidden]');
+  await activity.locator('.actionTarget').first().click();
+  await output.waitFor({ state: 'detached' });
   await activity.locator('summary').press('Enter');
   await activity.locator('code').first().waitFor({ state: 'hidden' });
+  await failure.waitFor({ state: 'detached' });
+  await send('single failure');
+  const single = page.locator('.activity summary').filter({ hasText: /^1 action$/ });
+  await single.waitFor();
+  assert.equal(await failure.count(), 0);
+  await single.click();
+  await failure.waitFor();
+  await single.click();
+  await failure.waitFor({ state: 'detached' });
+  const notice = page.locator('.activity summary').filter({ hasText: 'Agent notice' });
+  await notice.waitFor();
+  const warning = page.getByText('Using cached results', { exact: true });
+  assert.equal(await warning.isVisible(), false);
+  await notice.click();
+  await warning.waitFor();
   await send('ask');
-  const badge = page.locator('.navEntry [aria-label="Needs input"] .replyBadge');
+  const badge = page.locator('.navEntry [aria-label="Needs input"] .threadBadge');
   await badge.waitFor();
   assert.equal(await badge.innerText(), 'Reply');
   assert.equal(
@@ -787,7 +822,10 @@ try {
   await page.locator('.artifact').first().getByText('Expand').click();
   await recommendation.waitFor();
   await shot('latency');
-  const size = await page.locator('.artifactFrame iframe').first().boundingBox();
+  const size = await page
+    .locator('.artifactFrame[data-expanded="true"] iframe')
+    .first()
+    .boundingBox();
   const chatBounds = await page.locator('.chat[data-full="true"]').boundingBox();
   assert.equal(size.x, chatBounds.x);
   assert.equal(size.width, chatBounds.width);
@@ -928,10 +966,11 @@ try {
       'rows',
     );
     assert.equal(await marker.count(), 1);
-    await mock.getByRole('button', { exact: true, name: 'Next' }).click();
+    await mock.getByText('Next', { exact: true }).click();
     await mock.getByRole('button', { name: 'Choose A · Rows' }).first().click();
     await marker.waitFor({ state: 'detached' });
     await dot.waitFor({ state: 'detached' });
+    await shot('decided');
     await btn('Apply choices').click();
     await page
       .getByText('Received: Apply my mockup choices and address my comments.', { exact: true })
@@ -1031,6 +1070,42 @@ try {
     );
     await link.hover();
     assert.equal(await link.evaluate((el) => getComputedStyle(el).textDecorationLine), 'underline');
+  }
+  for (const mode of ['inline', 'card', 'workspace']) {
+    await writeFile(
+      join(data, 'reviews', mode + '.html'),
+      `<!doctype html><meta name="gleam-presentation" content="${mode}"><style>body{margin:0;height:116px}</style><button onclick="document.body.style.height='271px';this.textContent='Changed'">Change</button>`,
+    );
+    await send(mode);
+    const frame = page.locator('iframe[title="' + mode + '"]');
+    if (mode === 'inline') {
+      await frame.contentFrame().getByText('Change').waitFor();
+      await page.waitForFunction(
+        () => document.querySelector('.inlineVisual iframe')?.clientHeight === 116,
+      );
+      await frame.contentFrame().getByText('Change').click();
+      await page.waitForFunction(
+        () => document.querySelector('.inlineVisual iframe')?.clientHeight === 271,
+      );
+    } else {
+      const card = page.locator('.artifact').filter({ has: page.getByText(mode, { exact: true }) });
+      const expand = card.getByText('Expand');
+      await expand.waitFor();
+      if (mode === 'workspace') {
+        assert.equal(await frame.count(), 0);
+      } else {
+        await frame.waitFor();
+      }
+      await expand.click();
+      await frame.contentFrame().getByText('Change').click();
+      await btn('Back to chat').click();
+      if (mode === 'workspace') {
+        await frame.waitFor({ state: 'hidden' });
+        await expand.click();
+        await frame.contentFrame().getByText('Changed').waitFor();
+        await btn('Back to chat').click();
+      }
+    }
   }
   assert.deepEqual(errors, []);
   console.log(

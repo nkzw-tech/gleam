@@ -2,98 +2,387 @@ import AppIntents
 import SwiftUI
 import UniformTypeIdentifiers
 
-struct DownloadsView: View {
+struct GleamSettings: View {
     @Environment(GleamStore.self) private var store
     @Environment(\.dismiss) private var dismiss
-    @State private var downloading = false
-
-    private var installed: Int { store.library.items.filter(store.current).count }
+    @State private var apps = false
+    @AppStorage("voice.redux") private var redux = false
+    @AppStorage("gleam.bottomAccent") private var bottom = GleamAccent.purple
 
     var body: some View {
         NavigationStack {
-            List {
-                Appearance()
-                NavigationLink("Home Screen shortcuts") { HomeScreenShortcuts() }
-                NavigationLink("Voice input") { VoiceSettings() }
-                Section("Connected Mac") {
-                    if let server=Pairing.server { Label(server.host ?? "Mac",systemImage:"desktopcomputer") }
-                    if store.readOnly {Text("Read only").foregroundStyle(.secondary)}
-                    ForEach(Pairing.others,id:\.self) { url in
-                        Button("Switch to " + (url.host ?? "Mac")) {
-                            do {try Pairing.select(url)} catch {store.operationError=error.localizedDescription}
-                        }
-                    }
-                    NavigationLink("Connect a Mac") { ConnectMac(link:nil) }
-                }
-                Section {
-                    NotificationSetting()
-                    NavigationLink("Archived items") { ArchivedItems() }
-                }
-                Section("Offline access") {
-                    Label {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("\(installed) of \(store.library.items.count) downloaded")
-                                .font(.headline)
-                            if let error = store.connectionError {
-                                Text(error).font(.footnote).foregroundStyle(.secondary)
-                            }
-                        }
-                    } icon: {
-                        Image(systemName: store.connectionError == nil ? "iphone" : "icloud.slash")
-                    }
-                    Toggle("Download automatically on Wi-Fi", isOn: Binding(
-                        get: { store.library.autoDownload },
-                        set: { store.setAutoDownload($0) }
-                    ))
-                    if installed < store.library.items.count {
-                        Button {
-                            downloading = true
-                            Task {
-                                await store.downloadAll()
-                                downloading = false
-                            }
-                        } label: {
-                            HStack {
-                                Text("Download all")
-                                Spacer()
-                                if downloading { ProgressView() }
-                            }
-                        }
-                        .disabled(downloading)
-                    }
-                }
-                ForEach(store.library.items) { item in
-                    HStack(spacing: 12) {
-                        AppIcon(item: item, size: 38)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(item.title).font(.body.weight(.medium))
-                            if let error = store.downloadErrors[item.key] {
-                                Text(error).font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                        Spacer()
-                        if store.current(item) {
-                            Image(systemName: "checkmark")
-                                .foregroundStyle(.secondary)
-                                .accessibilityLabel("Downloaded")
-                        } else if store.transferring.contains(item.key) {
-                            ProgressView()
-                        } else {
-                            Button("Download \(item.title)", systemImage: "icloud.and.arrow.down") {
-                                Task { await store.download(item) }
-                            }
-                            .labelStyle(.iconOnly)
-                        }
-                    }
-                }
+            Group {
+                if apps { appList } else { general }
             }
+            .contentMargins(.top, 14, for: .scrollContent)
+            .scrollContentBackground(.hidden)
+            .background(GleamBackground())
             .refreshable { await store.refresh() }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .principal) {
+                    Picker("Settings", selection: $apps) {
+                        Text("General").tag(false)
+                        Text("Apps").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(idealWidth: 210)
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done", systemImage: "checkmark") { dismiss() }.labelStyle(.iconOnly)
                 }
+            }
+        }
+    }
+
+    private var general: some View {
+        List {
+            Appearance()
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
+            Section {
+                NavigationLink {
+                    TabOrder()
+                } label: {
+                    SettingsLabel("Tab order", "rectangle.split.3x1.fill", .blue)
+                }
+            }
+            .listRowInsets(.vertical, 8)
+            Section("Alerts and voice") {
+                NotificationSetting()
+                NavigationLink {
+                    VoiceSettings()
+                } label: {
+                    LabeledContent {
+                        Text(redux && VoiceModels.shared.installed ? "Parakeet Redux" : "Apple")
+                    } label: {
+                        SettingsLabel("Voice input", "mic.fill", .blue)
+                    }
+                }
+            }
+            .listRowInsets(.vertical, 8)
+            Section("Library") {
+                NavigationLink {
+                    ManageWidgets()
+                } label: {
+                    SettingsLabel("Widgets", "square.grid.2x2.fill", .purple)
+                }
+                NavigationLink {
+                    HomeScreenShortcuts()
+                } label: {
+                    SettingsLabel("Home Screen shortcuts", "square.3.layers.3d", .blue)
+                }
+                NavigationLink {
+                    DownloadsView()
+                } label: {
+                    LabeledContent {
+                        Text(downloadSummary(store))
+                    } label: {
+                        SettingsLabel("Downloads", "icloud.and.arrow.down.fill", .blue)
+                    }
+                }
+                NavigationLink {
+                    ArchivedItems()
+                } label: {
+                    LabeledContent {
+                        if let archive = store.library.archived, !archive.isEmpty { Text(archive.count, format: .number) }
+                    } label: {
+                        SettingsLabel("Archived items", "archivebox.fill", .orange)
+                    }
+                }
+            }
+            .listRowInsets(.vertical, 8)
+            Section {
+                NavigationLink {
+                    ConnectedMac()
+                } label: {
+                    LabeledContent {
+                        Text(Pairing.server?.host ?? "Connect").lineLimit(1).truncationMode(.middle)
+                    } label: {
+                        SettingsLabel("Connected Mac", "desktopcomputer", .teal)
+                    }
+                }
+            }
+            .listRowInsets(.vertical, 8)
+        }
+        .listSectionSpacing(14)
+    }
+
+    private var appList: some View {
+        let items = store.library.orderedApps
+        return List(items) { app in
+            NavigationLink {
+                AppPreferences(id: app.id)
+            } label: {
+                HStack(spacing: 12) {
+                    AppIcon(item: app, size: 40)
+                    Text(app.title)
+                    Spacer()
+                    Circle().fill((store.appAccent(app) ?? bottom).color).frame(width: 16, height: 16)
+                        .accessibilityLabel(store.library.appAccents?[app.id]?.capitalized ?? "Automatic")
+                }
+            }
+        }
+        .overlay {
+            if items.isEmpty { ContentUnavailableView("No apps", systemImage: "square.grid.2x2") }
+        }
+    }
+}
+
+struct SettingsLabel: View {
+    let title: String
+    let symbol: String
+    let accent: GleamAccent
+
+    init(_ title: String, _ symbol: String, _ accent: GleamAccent) {
+        self.title = title
+        self.symbol = symbol
+        self.accent = accent
+    }
+
+    var body: some View {
+        Label {
+            Text(title)
+        } icon: {
+            Image(systemName: symbol)
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(.white)
+                .frame(width: 29, height: 29)
+                .background(IconPalette(accent).gradient, in: RoundedRectangle.appIcon(29))
+        }
+        .frame(minHeight: 32)
+    }
+}
+
+private struct Appearance: View {
+    @AppStorage("gleam.topAccent") private var top = GleamAccent.blue
+    @AppStorage("gleam.bottomAccent") private var bottom = GleamAccent.purple
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 10) {
+                GleamMark()
+                Text("Gleam").font(.title2.bold())
+            }
+            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+            layout {
+                control("Top", $top)
+                control("Bottom", $bottom)
+            }
+        }
+        .padding(16)
+        .background {
+            LinearGradient(colors: [top.color, bottom.color], startPoint: .topLeading, endPoint: .bottomTrailing)
+                .opacity(0.24)
+        }
+        .clipShape(.rect(cornerRadius: 26))
+    }
+
+    private func control(_ name: String, _ selection: Binding<GleamAccent>) -> some View {
+        Menu {
+            Picker(name + " accent", selection: selection) {
+                ForEach(GleamAccent.allCases, id: \.self) { accent in
+                    accent.menuLabel.tag(accent)
+                }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            HStack(spacing: 8) {
+                Circle().fill(selection.wrappedValue.color).frame(width: 18, height: 18)
+                Text(name).font(.subheadline.weight(.medium))
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.down").font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background(Color(uiColor: .secondarySystemGroupedBackground).opacity(0.76),
+                        in: RoundedRectangle(cornerRadius: 14))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(name + " accent")
+        .accessibilityValue(selection.wrappedValue.rawValue.capitalized)
+    }
+}
+
+private struct AppPreferences: View {
+    @Environment(GleamStore.self) private var store
+    @AppStorage("gleam.bottomAccent") private var bottom = GleamAccent.purple
+    @State private var widgets: WidgetApp?
+    let id: String
+
+    var body: some View {
+        if let app = store.library.orderedApps.first(where: { $0.id == id }) {
+            let selection = store.library.appAccents?[id]
+            List {
+                VStack(spacing: 12) {
+                    AppIcon(item: app, size: 76)
+                    Text(app.title).font(.title2.bold())
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+                .listRowBackground((store.appAccent(app) ?? bottom).color.opacity(0.12))
+                Section("Accent") {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 40), spacing: 0)], spacing: 4) {
+                        ForEach(GleamAccent.allCases, id: \.self) { accent in
+                            let selected = selection == accent.rawValue
+                            Button { store.setAccent(accent.rawValue, for: id, chat: false) } label: {
+                                Circle().fill(accent.color)
+                                    .frame(width: 28, height: 28)
+                                    .overlay {
+                                        if selected {
+                                            Image(systemName: "checkmark").font(.caption.bold())
+                                                .foregroundStyle(Color(uiColor: .systemBackground))
+                                        }
+                                    }
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(accent.rawValue.capitalized)
+                            .accessibilityAddTraits(selected ? .isSelected : [])
+                        }
+                    }
+                    Button {
+                        store.setAccent(nil, for: id, chat: false)
+                    } label: {
+                        HStack {
+                            Text("Automatic")
+                            Spacer()
+                            if selection == nil { Image(systemName: "checkmark") }
+                        }
+                    }
+                    .accessibilityAddTraits(selection == nil ? .isSelected : [])
+                }
+                Section {
+                    PinActions(item: app)
+                    NavigationLink {
+                        HomeScreenShortcuts(app: app)
+                    } label: {
+                        Label("Home Screen shortcut", systemImage: "square.3.layers.3d")
+                    }
+                    DownloadRow(item: app, showTitle: false)
+                }
+                if let widgets {
+                    Section("Widgets") { AppWidgetLinks(app: widgets) }
+                }
+            }
+            .contentMargins(.top, 14, for: .scrollContent)
+            .listSectionSpacing(16)
+            .task(id: store.library.installed[id]?.revision) {
+                widgets = WidgetCatalog.read().first { $0.id == store.disk.widgetID(app) && !$0.tiles.isEmpty }
+            }
+        } else {
+            ContentUnavailableView("App unavailable", systemImage: "app.dashed")
+        }
+    }
+}
+
+private struct ConnectedMac: View {
+    @Environment(GleamStore.self) private var store
+
+    var body: some View {
+        List {
+            Section {
+                if let server = Pairing.server { Label(server.host ?? "Mac", systemImage: "desktopcomputer") }
+                if store.readOnly { Text("Read only").foregroundStyle(.secondary) }
+                ForEach(Pairing.others, id: \.self) { url in
+                    Button("Switch to " + (url.host ?? "Mac")) {
+                        do { try Pairing.select(url) }
+                        catch { store.operationError = error.localizedDescription }
+                    }
+                }
+                NavigationLink("Connect a Mac") { ConnectMac(link: nil) }
+            }
+        }
+        .navigationTitle("Connected Mac")
+    }
+}
+
+@MainActor private func downloadSummary(_ store: GleamStore) -> String {
+    "\(store.library.items.filter(store.current).count) of \(store.library.items.count)"
+}
+
+private struct DownloadsView: View {
+    @Environment(GleamStore.self) private var store
+    @State private var downloading = false
+
+    var body: some View {
+        List {
+            Section("Offline access") {
+                Label {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("\(downloadSummary(store)) downloaded")
+                            .font(.headline)
+                        if let error = store.connectionError {
+                            Text(error).font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                } icon: {
+                    Image(systemName: store.connectionError == nil ? "iphone" : "icloud.slash")
+                }
+                Toggle("Download automatically on Wi-Fi", isOn: Binding(
+                    get: { store.library.autoDownload },
+                    set: { store.setAutoDownload($0) }
+                ))
+                if !store.library.items.allSatisfy(store.current) {
+                    Button {
+                        downloading = true
+                        Task {
+                            await store.downloadAll()
+                            downloading = false
+                        }
+                    } label: {
+                        HStack {
+                            Text("Download all")
+                            Spacer()
+                            if downloading { ProgressView() }
+                        }
+                    }
+                    .disabled(downloading)
+                }
+            }
+            ForEach(store.library.items) { item in
+                DownloadRow(item: item)
+            }
+        }
+        .refreshable { await store.refresh() }
+        .navigationTitle("Downloads")
+    }
+}
+
+private struct DownloadRow: View {
+    @Environment(GleamStore.self) private var store
+    let item: GleamItem
+    var showTitle = true
+
+    var body: some View {
+        let current = store.current(item)
+        HStack(spacing: 12) {
+            if showTitle { AppIcon(item: item, size: 38) }
+            VStack(alignment: .leading, spacing: 3) {
+                if showTitle {
+                    Text(item.title).font(.body.weight(.medium))
+                } else {
+                    Label(current ? "Available offline" : "Download", systemImage: "iphone")
+                }
+                if let error = store.downloadErrors[item.key] {
+                    Text(error).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Spacer()
+            if current {
+                Image(systemName: "checkmark")
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("Downloaded")
+            } else if store.transferring.contains(item.key) {
+                ProgressView()
+            } else {
+                Button("Download \(item.title)", systemImage: "icloud.and.arrow.down") {
+                    Task { await store.download(item) }
+                }
+                .labelStyle(.iconOnly)
             }
         }
     }
@@ -101,17 +390,22 @@ struct DownloadsView: View {
 
 private struct HomeScreenShortcuts: View {
     @Environment(GleamStore.self) private var store
+    var app: GleamItem?
     @State private var icon: IconFile?
     @State private var exporting = false
     @State private var failed = false
 
     var body: some View {
         List {
-            if !store.library.orderedApps.isEmpty {
+            if app != nil || !store.library.orderedApps.isEmpty {
                 Section {
-                    Menu("Save app icon to Files", systemImage: "square.and.arrow.down") {
-                        ForEach(store.library.orderedApps) { item in
-                            Button(item.title) { saveIcon(item) }
+                    if let app {
+                        Button("Save app icon to Files", systemImage: "square.and.arrow.down") { saveIcon(app) }
+                    } else {
+                        Menu("Save app icon to Files", systemImage: "square.and.arrow.down") {
+                            ForEach(store.library.orderedApps) { item in
+                                Button(item.title) { saveIcon(item) }
+                            }
                         }
                     }
                 } footer: {
@@ -119,7 +413,7 @@ private struct HomeScreenShortcuts: View {
                 }
             }
             Section("Create a shortcut") {
-                Text("In Shortcuts, tap + and search for “Open Gleam app”. Add the action and choose your app.")
+                Text("In Shortcuts, tap + and search for “Open Gleam app”. Add the action and choose \(app?.title ?? "your app").")
                 ShortcutsLink().frame(maxWidth: .infinity)
             }
             Section {
@@ -201,66 +495,6 @@ private struct ArchivedItems: View {
     }
 }
 
-private struct Appearance: View {
-    @Environment(GleamStore.self) private var store
-    @AppStorage("gleam.topAccent") private var top = GleamAccent.blue
-    @AppStorage("gleam.bottomAccent") private var bottom = GleamAccent.purple
-
-    var body: some View {
-        Section("Appearance") {
-            swatches("Top accent", $top)
-            swatches("Bottom accent", $bottom)
-            NavigationLink("Tab order") { TabOrder() }
-            NavigationLink("App settings") {
-                let apps = store.library.orderedApps
-                List(apps) { app in
-                    HStack {
-                        AppIcon(item: app, size: 36)
-                        Text(app.title)
-                        Spacer()
-                        AccentMenu(id: app.id)
-                            .labelStyle(.iconOnly)
-                            .tint((store.appAccent(app) ?? bottom).color)
-                            .accessibilityValue(store.library.appAccents?[app.id]?.capitalized ?? "Automatic")
-                    }
-                }
-                .overlay {
-                    if apps.isEmpty { ContentUnavailableView("No apps", systemImage: "square.grid.2x2") }
-                }
-                .navigationTitle("App settings")
-            }
-        }
-    }
-
-    private func swatches(_ label: String, _ selection: Binding<GleamAccent>) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(label)
-            HStack(spacing: 0) {
-                ForEach(GleamAccent.allCases, id: \.self) { accent in
-                    let selected = selection.wrappedValue == accent
-                    Button {
-                        selection.wrappedValue = accent
-                    } label: {
-                        Circle().fill(accent.color)
-                            .frame(width: 28, height: 28)
-                            .overlay {
-                                if selected {
-                                    Image(systemName: "checkmark").font(.caption.bold())
-                                        .foregroundStyle(Color(uiColor: .systemBackground))
-                                }
-                            }
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(label + ", " + accent.rawValue)
-                    .accessibilityAddTraits(selected ? .isSelected : [])
-                }
-            }
-        }
-    }
-}
-
 private struct TabOrder: View {
     @Environment(GleamStore.self) private var store
 
@@ -268,7 +502,6 @@ private struct TabOrder: View {
 
     private func label(_ key: String) -> (title: String, icon: String) {
         switch key {
-        case "inbox": return ("Inbox", "tray.fill")
         case "chats": return ("Chats", "bubble.left.and.bubble.right.fill")
         case "apps": return ("Apps", "square.grid.2x2.fill")
         default:
@@ -298,7 +531,6 @@ private struct TabOrder: View {
                     Tab(tab.title, systemImage: tab.icon, value: key) {
                         Color(uiColor: .systemGroupedBackground).ignoresSafeArea()
                     }
-                    .badge(key == "inbox" ? store.library.unreadCount : key == "chats" ? store.outbox.count : 0)
                 }
             }
             .frame(height: 84)

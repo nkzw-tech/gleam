@@ -15,25 +15,28 @@ import { shortcutFor } from './shortcuts.ts';
 import { Sidebar, Mark, ProjectDialog, blank, type Navigation } from './Sidebar.tsx';
 import {
   chooseAgents,
-  createWorkspace,
+  client,
   useWindow,
+  useDirectory,
   useWorkspace,
   start,
   stored,
   receive,
   attempt,
   markUnread,
+  mobileDrop,
   isUnread,
   projectFor,
   move,
   create,
   load,
+  readChat,
   refreshChoices,
   updateThread,
   toggleNotes,
   reportError,
   remove,
-  type Chat,
+  type ChatSummary as Chat,
   type Project,
 } from './state.ts';
 import { transition } from './transition.ts';
@@ -42,29 +45,20 @@ import '@nkzw/design/apollo.css';
 import './brand.css';
 import './app.css';
 
-const client = createWorkspace();
 const bridge = window.gleam;
 const visible = (t: Chat) => !!t && !projectFor(t)?.removed;
 function App() {
   const { change, state } = useWindow();
-  const {
-    agents,
-    error,
-    loading,
-    models,
-    offline,
-    preferences: p,
-    projects,
-    threads,
-  } = useWorkspace();
+  const { agents, error, loading, models, offline, preferences: p, projects } = useWorkspace();
+  const threads = useDirectory();
   useEffect(() => {
     bridge.reviewAccents(p.tint, p.tintEnd);
   }, [p.tint, p.tintEnd]);
   useEffect(() => {
     const controller = new AbortController();
-    void shareProjects(projects, p.icons, controller.signal).catch(() => {});
+    void shareProjects(projects, p.icons, p.tint, controller.signal).catch(() => {});
     return () => controller.abort();
-  }, [projects, p.icons]);
+  }, [projects, p.icons, p.tint]);
   const [width, setWidth] = useState(innerWidth);
   const [agentMenu, setAgentMenu] = useState<{ anchor: DOMRect; project: Project }>();
   const choices = newChatChoices(models, p);
@@ -87,12 +81,14 @@ function App() {
     window.addEventListener('resize', resize);
     window.addEventListener('focus', refreshChoices);
     const stop = bridge.listen(receive);
+    const stopDrops = bridge.onMobileDrop(mobileDrop);
     const close = bridge.onClose(flushNotes);
     void start();
     return () => {
       window.removeEventListener('resize', resize);
       window.removeEventListener('focus', refreshChoices);
       stop();
+      stopDrops();
       close();
     };
   }, []);
@@ -130,7 +126,7 @@ function App() {
       change({
         active: threadId,
         editing: origin ? threadId : '',
-        editingTitle: origin?.title ?? '',
+        editingTitle: origin ? (readChat(threadId)?.title ?? origin.title) : '',
         promptFocus: origin ? 0 : state.promptFocus + 1,
         query: '',
         ...(origin && { side: true }),
@@ -330,7 +326,7 @@ function App() {
         />
       )}
       {active ? (
-        <Conversation chat={active} key={active.id} nav={nav} sidebar={sidebar} />
+        <Conversation key={active.id} nav={nav} sidebar={sidebar} threadId={active.id} />
       ) : (
         <div className="threadRoot start">
           {loading ? (

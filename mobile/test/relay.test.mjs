@@ -1,11 +1,18 @@
 import assert from 'node:assert/strict';
-import { createCipheriv, randomBytes } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
+import parity from '../../agent/fixtures/status.json' with { type: 'json' };
+import { RepositoryTracker } from '../../agent/repositories.ts';
+import { runTool } from '../../agent/tools.ts';
+import { ReviewIndex } from '../../codex/reviewIndex.ts';
+import { ChatSession } from '../chat.mjs';
 import { Registry } from '../registry.mjs';
-import { deliver } from '../relay.mjs';
+import { deliver, watch } from '../relay.mjs';
 import { Routes } from '../routes.mjs';
 
 function fixture(t) {
@@ -53,6 +60,8 @@ function reviewTarget({ id, revision }, thread, submission, key) {
 }
 void test('only an explicit submission for the published revision can resume a thread', async (t) => {
   const { db, item, routes, thread } = fixture(t);
+  const reviews = new ReviewIndex(':memory:', [routes.home], () => {});
+  t.after(() => reviews.close());
   const input = { note: 'private note' };
   db.save(item, input, false);
   assert.deepEqual(db.pending(), []);
@@ -86,11 +95,21 @@ void test('only an explicit submission for the published revision can resume a t
     }
     if (method === 'thread/queue/add') {
       assert(!params.input[0].text.includes(input.note));
-      assert(params.input[0].text.includes(receipt));
+      assert(!params.input[0].text.includes(receipt));
+      const scope = routes.turnContext(thread, params.clientUserMessageId);
+      const desktop = reviews.phoneScope(thread, params.clientUserMessageId);
+      assert.deepEqual(desktop.submission, scope.submission);
+      const result = await runTool(desktop, 'feedback', {});
+      assert.equal(
+        JSON.parse(result.text).submission.command,
+        `gleam feedback ${item.id} --revision ${item.revision} --receipt ${receipt}`,
+      );
+      assert.equal(routes.turnContext(thread).submission, undefined);
+      assert.equal(routes.turnContext('other', params.clientUserMessageId).submission, undefined);
       clientId = params.clientUserMessageId;
     }
   }
-  db.acknowledge(receipt, await deliver(routes, event, rpc, key));
+  db.acknowledge(receipt, await deliver(routes, event, rpc, key, undefined, reviews));
   assert.equal(db.delivery(item, receipt).state, 'queued');
   db.acknowledge(receipt, await deliver(routes, db.pending()[0], rpc, key));
   db.acknowledge(receipt, 'queued');
@@ -176,8 +195,7 @@ void test('only a paired device can submit a direct turn to a current thread', a
       }
       if (method === 'thread/queue/add') {
         added = true;
-        assert.ok(params.input[0].text.startsWith('[Gleam iPhone'));
-        assert.ok(params.input[0].text.endsWith('\n\n' + text));
+        assert.equal(params.input[0].text, text);
         return {};
       }
       return { data: [] };
@@ -224,7 +242,8 @@ void test('review overrides stay on one receipt, never on the published revision
     }
     if (method === 'thread/queue/add') {
       queued++;
-      assert.match(params.input[0].text, /--receipt/);
+      assert.doesNotMatch(params.input[0].text, /--receipt/);
+      assert.ok(routes.turnContext(alternate, params.clientUserMessageId).submission);
       return {};
     }
     return { data: [] };
@@ -311,18 +330,22 @@ void test('app agents use the local workspace and one chat per app across revisi
   const second = event('new:app:forecast', 'b'.repeat(64));
   assert.equal(await deliver(routes, second, rpc, key), 'queued');
   assert.equal(routes.created(second.receipt), thread);
-  assert.equal(await deliver(routes, event(thread, 'c'.repeat(64)), rpc, key), 'queued');
+  const third = event(thread, 'c'.repeat(64));
+  assert.equal(await deliver(routes, third, rpc, key), 'queued');
+  for (const [i, request] of [first, second, third].entries()) {
+    const clientId = 'gleam-' + request.receipt;
+    assert.deepEqual(routes.turnContext(thread, clientId).app, {
+      id: 'forecast',
+      revision: ['a', 'b', 'c'][i].repeat(64),
+    });
+    assert.equal(routes.turnContext('other', clientId).app, undefined);
+  }
   assert.deepEqual(
     start.map((s) => s.runtimeWorkspaceRoots),
     [[root]],
   );
   assert.equal(start[0].cwd, root);
-  assert.equal(sent.length, 3);
-  for (const [i, r] of ['a', 'b', 'c'].entries()) {
-    assert.ok(sent[i].startsWith(`[Gleam app forecast at revision ${r.repeat(64)}]\n`));
-    assert.ok(sent[i].includes('gleam data forecast --version'));
-    assert.ok(sent[i].endsWith('\n\nAdd a chart'));
-  }
+  assert.deepEqual(sent, Array(3).fill('Add a chart'));
   const directory = await conversationDirectory(rpc, routes);
   assert.deepEqual(directory.apps, { forecast: thread });
   assert.deepEqual(directory.started, [first.receipt]);
@@ -434,7 +457,8 @@ void test('unassigned chats use the Mac home without looking up or assigning a p
     }
     assert.equal(method, 'turn/start');
     assert.equal(params.threadId, thread);
-    assert.ok(params.input[0].text.endsWith('\n\nPlan a trip'));
+    assert.equal(params.input[0].text, 'Plan a trip');
+    assert.match(params.additionalContext.gleam.value, /Gleam on iPhone/);
   };
   assert.equal(await deliver(routes, event, rpc, key), 'started');
   assert.equal(routes.created(event.receipt), thread);
@@ -472,7 +496,7 @@ void test('Claude delivery requires a paired device, running host and listed thr
     assert.equal(method, 'phoneSend');
     assert.equal(p.receipt, event.receipt);
     assert.equal(p.text, 'test message');
-    assert.ok(p.context.startsWith('[Gleam iPhone'));
+    assert.equal(p.context, undefined);
     sent++;
   };
   assert.equal(await deliver(routes, event, assert.fail, key, call), 'started');
@@ -545,6 +569,7 @@ void test('Codex choices apply to a new turn and wait behind older queued messag
             displayName: 'Example',
             isDefault: true,
             model: 'example',
+            serviceTiers: [{ id: 'priority' }],
             supportedReasoningEfforts: [{ reasoningEffort: 'high' }],
           },
         ],
@@ -567,8 +592,11 @@ void test('Codex choices apply to a new turn and wait behind older queued messag
       return { thread: { id: thread, name: 'New' } };
     }
   };
-  const first = phoneMessage(db, key, { thread: 'new:unassigned', ...selected });
+  const first = phoneMessage(db, key, { fast: 'true', thread: 'new:unassigned', ...selected });
   assert.equal(await deliver(routes, first, rpc, key), 'started');
+  assert.equal(calls[0][1].serviceTier, 'priority');
+  assert.equal(calls[1][1].serviceTier, 'priority');
+  assert.equal(routes.fastModels().get(thread), selected.model);
   assert.equal(calls[0][1].model, selected.model);
   assert.equal(calls[1][1].effort, selected.effort);
   assert.equal(calls[1][1].model, selected.model);
@@ -578,9 +606,12 @@ void test('Codex choices apply to a new turn and wait behind older queued messag
     { ...selected, effort: 'max' },
     { model: 'claude:opus' },
   ]) {
-    await assert.rejects(deliver(routes, phoneMessage(db, key, { thread, ...invalid }), rpc, key));
+    const event = phoneMessage(db, key, { thread, ...invalid });
+    await assert.rejects(deliver(routes, event, rpc, key));
+    assert.equal(routes.state(event.receipt), 'rejected');
+    assert.equal(await deliver(routes, event, assert.fail, key), undefined);
   }
-  const next = phoneMessage(db, key, { thread, ...selected });
+  const next = phoneMessage(db, key, { fast: 'false', thread, ...selected });
   await assert.rejects(deliver(routes, next, rpc, key), /previous queued/);
   assert.deepEqual(calls, []);
   backlog = false;
@@ -589,7 +620,8 @@ void test('Codex choices apply to a new turn and wait behind older queued messag
     calls.map((c) => c[0]),
     ['thread/resume', 'thread/settings/update', 'thread/queue/add'],
   );
-  assert.deepEqual(calls[1][1], { threadId: thread, ...selected });
+  assert.deepEqual(calls[1][1], { serviceTier: null, threadId: thread, ...selected });
+  assert.equal(routes.fastModels().has(thread), false);
   assert.equal(discoveries, 1);
 });
 
@@ -748,3 +780,269 @@ void test(
     assert.equal(client.closed, false);
   },
 );
+
+function deliveryRPC(thread, add) {
+  return async (method, params) => {
+    switch (method) {
+      case 'thread/list':
+        return { data: [{ id: thread, status: { type: 'active' } }] };
+      case 'thread/read':
+        return { thread: { id: thread, status: { type: 'active' } } };
+      case 'project/list':
+      case 'model/list':
+      case 'thread/queue/list':
+      case 'thread/turns/list':
+        return { data: [] };
+      case 'thread/queue/add':
+        return add(params);
+      default:
+        assert.fail(method);
+    }
+  };
+}
+
+function readDirectory(directory, key) {
+  const bytes = Buffer.from(directory, 'base64');
+  const decipher = createDecipheriv('aes-256-gcm', key, bytes.subarray(0, 12));
+  decipher.setAAD(Buffer.from('gleam-threads-v1'));
+  decipher.setAuthTag(bytes.subarray(-16));
+  return JSON.parse(
+    Buffer.concat([decipher.update(bytes.subarray(12, -16)), decipher.final()]).toString(),
+  );
+}
+
+void test(
+  'the phone directory publishes routed requests without sharing their contents',
+  { timeout: 3000 },
+  async (t) => {
+    const { routes, thread } = fixture(t);
+    const key = randomBytes(32);
+    const stdout = new PassThrough();
+    let next = Promise.withResolvers();
+    let session;
+    let listed = true;
+    const projectId = '12345678-abcd-4567-abcd-123456789def';
+    let status = parity.statuses.idle;
+    const rpc = async (method) => ({
+      data:
+        method === 'project/list'
+          ? [{ id: projectId, name: 'Design', roots: [{ path: '/private/checkout' }] }]
+          : listed && method === 'thread/list'
+            ? [{ id: thread, projectId, status, updatedAt: 123 }]
+            : [],
+    });
+    const stdin = {
+      writable: true,
+      write(line) {
+        next.resolve(readDirectory(JSON.parse(line).directory, key));
+      },
+    };
+    watch(
+      { stdin, stdout },
+      routes,
+      async (current) => {
+        session = current;
+        return { close() {}, rpc };
+      },
+      key,
+    );
+    const refresh = () => {
+      next = Promise.withResolvers();
+      session.changed();
+      return next.promise;
+    };
+    try {
+      const initial = await next.promise;
+      assert.equal(initial.threads[0].waiting, undefined);
+      assert.deepEqual(initial.projects, [{ id: projectId, name: 'Design' }]);
+      assert.equal(initial.threads[0].projectID, projectId);
+      assert.ok(!JSON.stringify(initial).includes('/private/checkout'));
+      const request = {
+        id: 'a',
+        kind: 'approval',
+        questions: [],
+        rootThreadId: thread,
+        text: 'sensitive command',
+        threadId: 'child',
+      };
+      session.requests.set(request.id, { request });
+      const waiting = await refresh();
+      assert.equal(waiting.threads[0].waiting, true);
+      assert.equal(waiting.threads[0].id, thread);
+      assert.ok(!JSON.stringify(waiting).includes(request.text));
+      session.requests.set(request.id, { request: { ...request, questions: [{ secret: true }] } });
+      const cleared = await refresh();
+      assert.deepEqual(cleared.threads, initial.threads);
+      status = parity.statuses.waitingInput;
+      const passive = await refresh();
+      assert.equal(passive.threads[0].active, true);
+      assert.equal(passive.threads[0].waiting, true);
+      assert.equal(passive.threads[0].waitingFor, 'input');
+      session.requests.set(request.id, { request });
+      const actionable = await refresh();
+      assert.equal(actionable.threads[0].waiting, true);
+      assert.equal(actionable.threads[0].waitingFor, undefined);
+      listed = false;
+      assert.deepEqual((await refresh()).threads, []);
+    } finally {
+      stdout.end();
+    }
+  },
+);
+
+void test(
+  'a refused phone prompt cannot block the next message or replay after a relay restart',
+  { timeout: 3000 },
+  async (t) => {
+    const { db, routes, thread } = fixture(t);
+    const key = randomBytes(32);
+    const first = phoneMessage(db, key, { thread });
+    const second = phoneMessage(db, key, { thread });
+    const adds = [];
+    const rpc = deliveryRPC(thread, ({ clientUserMessageId }) => {
+      adds.push(clientUserMessageId);
+      if (clientUserMessageId === 'gleam-' + first.receipt) {
+        throw Object.assign(Error('Invalid request', { cause: 'rpc-rejected' }), { code: -32_602 });
+      }
+    });
+    const stdout = new PassThrough();
+    const sent = Promise.withResolvers();
+    const ready = Promise.withResolvers();
+    const rejected = Promise.withResolvers();
+    const stdin = {
+      writable: true,
+      write(line) {
+        const update = JSON.parse(line);
+        if (update.receipt) {
+          sent.resolve(update);
+        }
+        if (update.directory) {
+          const data = readDirectory(update.directory, key);
+          ready.resolve();
+          if (data.rejected?.length) {
+            rejected.resolve(data.rejected);
+          }
+        }
+      },
+    };
+    watch({ stdin, stdout }, routes, async () => ({ close() {}, rpc }), key);
+    try {
+      await ready.promise;
+      stdout.write(JSON.stringify([first, second]) + '\n');
+      assert.deepEqual(await sent.promise, { receipt: second.receipt, state: 'queued' });
+      assert.deepEqual(await rejected.promise, [first.receipt]);
+    } finally {
+      stdout.end();
+    }
+    const restored = new Routes(routes.home);
+    try {
+      assert.deepEqual(restored.recentRejections(), [first.receipt]);
+      assert.equal(await deliver(restored, first, assert.fail, key), undefined);
+      assert.deepEqual(adds, ['gleam-' + first.receipt, 'gleam-' + second.receipt]);
+    } finally {
+      restored.close();
+    }
+  },
+);
+
+void test('only an explicit pre-acceptance refusal unlocks a second dispatch', async (t) => {
+  const { db, routes, thread } = fixture(t);
+  const key = randomBytes(32);
+  const event = phoneMessage(db, key, { thread });
+  let writes = 0;
+  const rpc = deliveryRPC(thread, () => {
+    if (++writes === 1) {
+      throw Error('Codex unavailable.', { cause: 'rpc-rejected' });
+    }
+  });
+  await assert.rejects(deliver(routes, event, rpc, key), /unavailable/);
+  assert.equal(routes.state(event.receipt), 'ready');
+  const results = await Promise.allSettled([
+    deliver(routes, event, rpc, key),
+    deliver(routes, event, rpc, key),
+  ]);
+  assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1);
+  assert.equal(writes, 2);
+  assert.equal(routes.state(event.receipt), 'queued');
+  routes.record(event.receipt, 'started');
+  routes.record(event.receipt, 'ready');
+  assert.equal(routes.state(event.receipt), 'started');
+});
+
+const git = (cwd, ...args) =>
+  execFileSync(
+    'git',
+    [
+      '-c',
+      'commit.gpgsign=false',
+      '-c',
+      'core.hooksPath=/dev/null',
+      '-c',
+      'user.name=Gleam',
+      '-c',
+      'user.email=test@example.org',
+      ...args,
+    ],
+    { cwd },
+  );
+
+test('a phone turn tracks both checkouts without Electron and exports only scoped totals', async (t) => {
+  const { db, item, routes, thread } = fixture(t);
+  const tracker = new RepositoryTracker(routes.home);
+  const key = randomBytes(32);
+  const session = new ChatSession(key, async () => ({}));
+  session.repositories = tracker;
+  const roots = ['App', 'Docs'].map((name) => join(routes.home, name));
+  for (const root of roots) {
+    git(routes.home, 'init', '-q', '-b', 'main', root);
+    git(root, 'commit', '--allow-empty', '-qm', 'Base');
+  }
+  tracker.bind(thread, roots);
+  routes.register(item, thread);
+  db.save(item, { note: 'Edit' }, true, 'one', reviewTarget(item, thread, 'one', key));
+  const [event] = db.pending();
+  const rpc = async (method) => {
+    switch (method) {
+      case 'thread/read':
+        return { thread: { id: thread, status: parity.statuses.idle } };
+      case 'thread/list':
+        return { data: [{ id: thread }] };
+      case 'thread/queue/list':
+      case 'thread/turns/list':
+        return { data: [] };
+      case 'thread/queue/add': {
+        session.receive(
+          { method: 'turn/started', params: { threadId: thread, turn: { id: 'work' } } },
+          assert.fail,
+        );
+        for (const root of roots) {
+          writeFileSync(join(root, 'private'), 'one\ntwo\n');
+          git(root, 'add', 'private');
+          git(root, 'commit', '-qm', 'Updates');
+          writeFileSync(join(root, 'private'), 'three\n');
+        }
+        session.receive(
+          {
+            method: 'turn/completed',
+            params: { threadId: thread, turn: { id: 'work', status: 'completed' } },
+          },
+          assert.fail,
+        );
+        return {};
+      }
+      default:
+        assert.fail(method);
+    }
+  };
+  await deliver(routes, event, rpc, key, undefined, undefined, tracker);
+  const result = await tracker.changes(thread);
+  assert.deepEqual(
+    result,
+    ['App', 'Docs'].flatMap((label) => [
+      { additions: 1, count: 1, deletions: 2, label, scope: 'working' },
+      { additions: 2, count: 1, deletions: 0, label, scope: 'thread' },
+    ]),
+  );
+  tracker.replace(new Map());
+  await assert.rejects(tracker.changes(thread), /unavailable/);
+});

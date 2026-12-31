@@ -1,4 +1,4 @@
-import type { Skill } from '../codex/types.ts';
+import type { Skill } from '../agent/protocol.ts';
 
 export type Visibility = 'show' | 'search' | 'hide';
 export type SkillPreferences = Record<string, Visibility>;

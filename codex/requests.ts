@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import type { Request, AgentAPI, Item } from '../agent/protocol.ts';
 import type { ID } from './transport.ts';
-import type { Request, CodexAPI, Item } from './types.ts';
 
 type Prompt = {
   additionalPermissions?: unknown;
@@ -21,7 +21,7 @@ type Prompt = {
   reason?: string;
   threadId: string;
 };
-type Response = CodexAPI['respond']['params'];
+type Response = AgentAPI['respond']['params'];
 type Answer =
   | { answers: Record<string, { answers: Array<string> }> }
   | { permissions: unknown; scope: 'turn' | 'session' }
@@ -134,6 +134,7 @@ export function sideQuestion(threadId: string, item: Item): Request | undefined 
     })),
     text: '',
     threadId,
+    turnId: item.turnId,
   };
 }
 

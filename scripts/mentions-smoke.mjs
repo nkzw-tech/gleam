@@ -39,7 +39,7 @@ try {
   await page.getByRole('searchbox', { name: 'Search skills' }).fill('pets');
   assert.equal(await toggle.isChecked(), false);
   await toggle.click();
-  assert.equal(await toggle.isChecked(), true);
+  await toggle.and(page.getByRole('switch', { checked: true })).waitFor();
   await page.getByLabel('Close settings', { exact: true }).click();
   await page.reload();
   await editor.click();

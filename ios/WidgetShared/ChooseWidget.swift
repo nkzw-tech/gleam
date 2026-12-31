@@ -17,7 +17,10 @@ struct WidgetChoice: AppEntity {
 
         func suggestedEntities() async throws -> [WidgetChoice] {
             WidgetCatalog.read().flatMap { app in
-                [WidgetChoice(id: app.id, name: app.name, label: "Open app")] +
+                if app.standalone == true {
+                    return [WidgetChoice(id: app.id + "/main", name: app.name, label: "Gleam")]
+                }
+                return [WidgetChoice(id: app.id, name: app.name, label: "Open app")] +
                 app.tiles.keys.sorted().compactMap { key in
                     guard let tile = app.tiles[key] else { return nil }
                     return WidgetChoice(id: app.id + "/" + key, name: app.name, label: tile.title)

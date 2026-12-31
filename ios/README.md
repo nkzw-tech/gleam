@@ -38,7 +38,7 @@ This uploads an internal-only build of Gleam and its widget. Check processing an
 
 ## Widgets and Home Screen icons
 
-Open Gleam once to populate the widget picker. Add **Gleam apps** from the Home Screen or Lock Screen widget gallery, edit it and choose an app or a named widget. Each widget opens that app in the current library. Pinned apps open in their tab. To use a single icon, go to **Apps → Settings → Home Screen shortcuts** and save the app icon to Files. In Shortcuts, create a shortcut with **Open Gleam app**, pick the app and use **Add to Home Screen**. Tap the icon preview and select **Choose File** to use the saved icon.
+Open Gleam once to populate the widget picker. Add **Gleam apps** from the Home Screen or Lock Screen widget gallery, edit it and choose an app or a named widget. App widgets open their app in the current library. Pinned apps open in their tab. To use a single icon, go to **Apps → Settings → Home Screen shortcuts** and save the app icon to Files. In Shortcuts, create a shortcut with **Open Gleam app**, pick the app and use **Add to Home Screen**. Tap the icon preview and select **Choose File** to use the saved icon.
 
 The widget extension uses the app bundle ID with a `.widgets` suffix. For a custom ID, pass `GLEAM_BUNDLE_ID` to xcodebuild so the two targets retain separate identities. The host writes display data to the extension’s Keychain group. Pairing credentials stay private to the host.
 
@@ -58,6 +58,30 @@ Every app has a launcher. For a Void app, include a snapshot in the offline bund
 ```
 
 Keep the key stable across releases. Update data with `window.gleam.widget('snow', tile)` on the `gleam:active` event or when the value changes. The extension renders the latest saved snapshot and schedules countdown changes at local midnight. To refresh a placed widget while the app is closed, add `"widgetFeed": true` to the manifest and serve the same JSON shape from the bound app’s `GET /api/widgets`. Gleam checks for changes during refresh, subject to iOS background scheduling. Failed requests leave the previous snapshot intact. Include a timestamp for time-sensitive data.
+
+### Widgets from chat
+
+Ask for a Home Screen widget in a conversation. Choose a size in the reply. **Add to Home Screen** saves the widget to the iOS picker and shows the remaining system steps. Using a control also saves the widget. In **Apps → Settings → Widgets**, preview saved widgets, swipe a chat widget to remove it or pull down to refresh. Removing a widget from this list keeps the source file on the Mac. To remove a placed widget from the Home Screen use the iOS menu.
+
+Tap the background of a conversation widget to reopen its chat. **Chat activity** goes to the chat list and shows aggregate counts for active work, questions or blockers, and reviews. Counts reflect the most recent sync. The phone refreshes saved widgets on activation and periodically in the background when iOS permits. Pull down in Widgets for an immediate refresh. A failed refresh keeps the last snapshot.
+
+Use the [Gleam skill](../mobile/skills/gleam/SKILL.md#widgets-from-chat) for the JSON format, recurring data sources and precomputed changes. The extension renders timed entries even offline. A widget never starts an agent turn on its own.
+
+### Interactive app widgets
+
+Use a list tile with stable control keys. The extension queues a check as 0 or 1 and a counter adjustment as +1 or −1. Read edits when the installed web app becomes active. Commit the changes and their IDs together in the app’s own store, then acknowledge those IDs with the new snapshot. Retries may return an already processed ID.
+
+```js
+const changes = await window.gleam.widgetChanges('packing');
+const tile = await applyOnceAndBuildTile(changes);
+await window.gleam.widget(
+  'packing',
+  tile,
+  changes.map(({ id }) => id),
+);
+```
+
+The app supplies `applyOnceAndBuildTile`. Keep IDs unique across revisions. Check for the bridge methods on older hosts. Each read returns up to 128 edits for the current installation and key. The extension only sees display data and control changes. It cannot read the chat or connect to the relay.
 
 ### Custom React widgets
 
@@ -113,7 +137,13 @@ This skips pairing and leaves the app closed. If wireless installation fails, un
 
 ## Navigation
 
+Gleam opens on **Chats**. Swipe through the apps above search or open **Apps** for the full grid. The strip follows the grid order. Pin up to three apps beside Chats and Apps.
+
+In **Settings → General**, use Top and Bottom to adjust Gleam’s accent colors. Open **Downloads** to manage offline access and automatic downloads over Wi-Fi. In **Settings → Apps**, choose an app to change its accent, manage pinning, preview its widgets or save its Home Screen icon. Choose **Automatic** to restore its suggested color.
+
 Hold an icon in Apps to open the menu for pinning, accent colors and archiving. Keep holding and drag to dismiss the menu and reorder the apps. In **Apps → Settings → Tab order**, drag the tabs to arrange them. The app grid and tab order are stored separately for each paired workspace.
+
+Use the filter beside search to find unread chats, open reviews, saved drafts or unsent messages. Blue counts unread chats and yellow counts chats with open choices, plus any standalone reviews. Reading a chat leaves its reviews open. **More** opens published items, sent messages and settings.
 
 ## Chats
 
@@ -121,11 +151,11 @@ Tap the microphone to dictate and tap again to finish. Gleam appends the transcr
 
 Apple transcribes live using the current locale and may need to download system language assets on first use. **Apps → Settings → Voice input** also offers Parakeet Redux (about 220 MB). Redux transcribes after recording stops, with a ten-minute recording limit. Download the model before going offline. Removing it restores Apple transcription.
 
-Choose **New chat → No project** to start in the Mac user’s home folder. With no projects, New chat opens the composer directly. Search across projects, tap a project to fold its threads or use its compose button to start a chat. A project with one thread opens it directly. The paper plane opens Outbox. Open a thread to read the latest page and scroll to the top to load older messages automatically. [Textual](https://github.com/gonzalezreal/textual) renders Markdown in SwiftUI. The document button opens reviews linked to this thread.
+Choose **New chat → No project** to start in the Mac user’s home folder. With no projects, New chat opens the composer directly. Search across projects, tap a project to fold its threads or use its compose button to start a chat. A project with one thread opens it directly. Open a thread to read the latest page and scroll to the top to load older messages automatically. [Rill](https://github.com/joydle/rill) parses streamed Markdown. [Textual](https://github.com/gonzalezreal/textual) supplies selection handles for completed paragraphs. The document button opens reviews linked to this thread.
 
 While a chat is visible, the phone keeps an encrypted request open through the existing chat endpoint. The Mac batches incoming text for 65 ms and returns the suffix for the last assistant message. An edit, a new item, a question or a lost subscription triggers a fresh page. Active turns also reconcile after 1.5 seconds of silence. Idle chats renew every 6.5 seconds and reconcile within about 20 seconds. Older relays use the original polling intervals of 1.5 and 5 seconds. The visible chat list watches the directory revision and fetches the encrypted list when it changes.
 
-The phone saves up to 400 messages with their history cursor, falling back to the latest page for longer chats. It keeps up to four standalone HTML previews of at most 16 MiB each in protected cache storage. Opening a cached preview still requires the Mac to authorize the link and verify the file revision.
+The phone saves up to 400 messages with their history cursor, falling back to the latest page for longer chats. It keeps up to four standalone HTML previews of at most 16 MiB each in protected cache storage. Gleam checks the revision with the Mac before opening a preview. If the connection fails, choose Open downloaded copy for a previously cached page.
 
 Drafts and queued replies survive a restart. The Mac creates a thread on the first message. Chats without a project appear under Chats. Stop, approvals and answers require a connection and are never queued.
 
@@ -133,9 +163,13 @@ Long-press a conversation to branch, rename, copy its title, change its read sta
 
 ### Interactive replies
 
-The phone renders Markdown with Textual. A yellow dot takes priority over unread blue when a mockup needs choices. Tap it to open the review, even from a folded project. While Gleam is running on the Mac, the list includes its pending standalone mockups and local project groups. Local groups organize existing chats. Start new chats in a Codex project or without a project.
+Long-press a reply and choose **Ask about this**, or open a screenshot and choose **Ask about image**. Tap a reference above the prompt to inspect it or use its × to remove it. A draft can include several references. The phone keeps them locally across restarts while the typed message syncs to the Mac. Sending appends quoted Markdown to the message. A screenshot reference includes its caption, position in the gallery and surrounding text without uploading the image again.
 
-A Markdown link to standalone HTML under the Mac’s Gleam reviews or Codex visualizations directory opens an isolated WebKit sheet. Tap the link while the Mac relay is online. The relay sends HTML up to 80 MiB and screenshots up to 8 MiB in encrypted chunks on demand. Older clients have smaller limits. For screenshots, use Markdown image syntax with absolute paths to PNG, JPEG or WebP files directly in the Gleam reviews directory. Multiple images in a reply form a swipeable gallery. Regular links open on tap. Images load separately from conversation history. Refresh the thread if the relay restarted. This temporary view has no network access, persistent storage or feedback bridge. Publish a review to the catalog for offline use or to send decisions.
+New text fades in as it arrives. Reduce Motion turns off the reveal. A yellow dot takes priority over unread blue when a mockup needs choices. Tap it to open the review, even from a folded project. While Gleam is running on the Mac, the list includes its pending standalone mockups and local project groups. Local groups organize existing chats. Start new chats in a Codex project or without a project.
+
+Gleam opens standalone HTML linked from the Mac’s Gleam reviews or Codex visualizations directory in isolated WebKit views. The [visualize skill](../mobile/skills/visualize/SKILL.md) can place a small chart directly in the answer, show an expandable card or offer a workspace that opens when you tap it. **Find in chat** searches titles and text in visuals on loaded pages. For these features, update both the paired Mac relay and the phone.
+
+For the first download, keep the Mac relay online. The relay sends HTML up to 80 MiB and screenshots up to 8 MiB in encrypted chunks on demand. Older clients have smaller limits. For screenshots, use Markdown image syntax with absolute paths to PNG, JPEG or WebP files directly in the Gleam reviews directory. Multiple images in a reply form a swipeable gallery. Regular links open on tap. Images load separately from conversation history. Refresh the thread if the relay restarted. Tap Preview for an inline report or mockup, or Expand to open the sheet. Label screenshots Before and After for the comparison slider. Link MP4, MOV or M4V clips up to 250 MiB in the reviews folder to play them after an encrypted download. The isolated page has no network access. Gleam saves Apollo choices and comments on the phone for that exact file revision. Add feedback to chat appends a summary to the conversation draft for you to edit and send. The relay syncs Apollo exports up to 256 KiB to the sibling decisions file, and reads desktop edits on open. Offline edits retry on reopening online. If the desktop copy changed concurrently, use the feedback draft to reconcile it. Sending a message is always explicit.
 
 For Markdown links to loopback web apps, the Mac checks existing Tailscale Serve root proxies on tap. Only an exact protocol and port match opens the corresponding HTTPS address on the phone. The relay never starts a server or exposes a new port.
 
@@ -143,16 +177,16 @@ For Markdown links to loopback web apps, the Mac checks existing Tailscale Serve
 
 Open the chat button in a pinned app or an app from the library. An app gets its own conversation on the first send. The relay chooses the local apps checkout, stores the binding by app ID and sends the mapping in the encrypted directory. The host supplies the displayed revision. Mini apps have no access to the chat, key or relay. Gleam fetches the latest revision on open and behind the app chat even if automatic downloads are off. An update arriving while you use the app shows a refresh button beside chat so it cannot interrupt an edit. Reviews stay on the revision you opened.
 
-Enable **Inbox and chat notifications** in Apps → Settings for local completion alerts. The phone matches its own message receipts against started messages in the encrypted directory and waits for an idle chat without outstanding questions. The current relay is required for alerts outside the visible conversation. Background delivery depends on iOS scheduling a refresh. Watches expire after 24 hours.
+Enable **Notifications** in Settings → General for local completion alerts. The phone matches its own message receipts against started messages in the encrypted directory and waits for an idle chat without outstanding questions. The current relay is required for alerts outside the visible conversation. Background delivery depends on iOS scheduling a refresh. Watches expire after 24 hours.
 
 Keep the app chat open to edit local data. The drawer lets you see the live app underneath. Drag the handle down to expand it or up to collapse or close it. The agent can read supported native collections and local records exposed by the [fate integration](../mobile/README.md#edit-an-open-app-from-chat). A write needs the version returned by the phone. Reopen chat and check the app before retrying an unconfirmed edit.
 
 ## Runtime
 
-For a full-width banner, set `"header": "cover"` in `gleam.json` and use `viewport-fit=cover`. Mark the clipped banner with `data-gleam-cover`, the full-size image or SVG with `data-gleam-art` and the heading group with `data-gleam-title`. Keep interactive controls outside the heading group. Let the document scroll. Gleam handles parallax, Reduce Motion and the compact native title. Leave room for the floating controls and bottom tabs.
+Use the [Gleam app header defaults](../mobile/skills/gleam/SKILL.md#app-headers) for new web apps. With no header setting, Gleam recognizes `data-gleam-cover` or a leading `header` with a large illustration and an `h1`. An illustration above the heading shrinks as you scroll. A full-bleed background moves behind the heading. Plain screens keep the native title. Set `"header": "standard"` to opt out of detection. Native apps, reviews and sheets keep their own presentation.
 
 - SwiftUI owns the catalog, tabs, downloads, drafts and pending submissions. Local files are scoped to the paired server. While active, Gleam checks for updates on launch, on network changes and every 45 seconds. Pull down to refresh manually.
-- After Inbox appears, Gleam prepares up to five downloaded apps, taking pinned tabs first and then the newest apps. It keeps live web views and native sessions until they are replaced or evicted under memory pressure. Preloading leaves read state alone and excludes reviews and reports. For a tap during a cold start, the host can display the last initial frame of the same web app revision at the same width and appearance until WebKit paints. This noninteractive image stays in the protected local cache.
+- After Chats appears, Gleam prepares up to five downloaded apps, taking pinned tabs first and then the newest apps. It keeps live web views and native sessions until they are replaced or evicted under memory pressure. Preloading leaves read state alone and excludes reviews and reports. For a tap during a cold start, the host can display the last initial frame of the same web app revision at the same width and appearance until WebKit paints. This noninteractive image stays in the protected local cache.
 - WebKit loads downloaded files from an app-specific loopback origin and uses an isolated website data store. The host proxies read-only app requests and connects Apollo mockup decisions to the local draft store. Sending creates a separate immutable submission for the exact revision.
 - JavaScriptCore runs downloaded React bundles and sends their committed trees to SwiftUI. The host supplies the supported controls and persistent state. Only install code you trust.
 - [GleamHealth](GleamHealth/README.md) is a separate read-only package. The host requests no health access.
@@ -192,7 +226,7 @@ Choose a test from [Walkthrough.swift](GleamUITests/Walkthrough.swift) by replac
 
 | Area                                              | Tests                                                                             |
 | ------------------------------------------------- | --------------------------------------------------------------------------------- |
-| Launch and cold start                             | `testGridLaunch`, `testPinnedStartup`                                             |
+| Launch and cold start                             | `testChatHome`, `testGridLaunch`, `testPinnedStartup`                             |
 | Icon gestures, tab preview and long-press options | `testTabAndAppOrder`, `testArchive`                                               |
 | Cover motion and toolbar alignment                | `testCoverScroll`, `testAppHeaderAlignment`                                       |
 | Chat, composer and dictation settings             | `testAppChat`, `testWithoutProject`, `testComposerAlignment`, `testVoiceSettings` |

@@ -3,14 +3,14 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { Worker } from 'node:worker_threads';
-import type { CodexAPI, Thread } from '../codex/types.ts';
+import type { AgentAPI, Thread } from '../agent/protocol.ts';
 import { searchable, type Message, type SearchPage, type SearchRequest } from './searchIndex.ts';
 import type { Task } from './searchWorker.ts';
 
 type ReadHistory = <M extends 'list' | 'history'>(
   method: M,
-  params: CodexAPI[M]['params'],
-) => Promise<CodexAPI[M]['result']>;
+  params: AgentAPI[M]['params'],
+) => Promise<AgentAPI[M]['result']>;
 
 export class ThreadSearch {
   private worker?: Worker;
@@ -28,16 +28,18 @@ export class ThreadSearch {
   private dirty = new Set<string>();
   private stopped = false;
   private generation = 0;
+  private readonly roots: Array<string>;
   private readonly call: ReadHistory;
   constructor(call: ReadHistory, data: string, home: string, dir: string) {
     this.call = call;
+    this.roots = [join(data, 'reviews'), home];
     let worker: Worker;
     try {
       const folder = join(data, 'Search');
       mkdirSync(folder, { mode: 0o700, recursive: true });
       const scope = createHash('sha256').update(home).digest('hex').slice(0, 24);
       worker = new Worker(join(dir, 'search.mjs'), {
-        workerData: join(folder, scope + '-v1.sqlite'),
+        workerData: { file: join(folder, scope + '-v1.sqlite'), roots: this.roots },
       });
     } catch {
       process.emitWarning('Could not open the local chat index. Using Codex search.');
@@ -190,7 +192,7 @@ export class ThreadSearch {
         return;
       }
       const page = await this.call('history', { cursor, summary: true, threadId: thread.id });
-      items.push(...searchable(page.items).reverse());
+      items.push(...searchable(page.items, this.roots).reverse());
       cursor = page.cursor;
       if (cursor && seen.has(cursor)) {
         throw new Error('Repeated history cursor');

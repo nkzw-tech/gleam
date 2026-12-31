@@ -7,6 +7,7 @@ const base = {
   platform: 'node',
   target: 'node24',
 };
+await mkdir('dist/skills', { recursive: true });
 await Promise.all([
   build({
     ...base,
@@ -38,10 +39,8 @@ await Promise.all([
     format: 'cjs',
     outfile: 'dist/preload.cjs',
   }),
-  cp('mobile/skills/gleam', 'dist/skills/gleam', { recursive: true }),
-  mkdir('dist/skills', { recursive: true }).then(() =>
-    cp('node_modules/@nkzw/design/skills', 'dist/skills', { dereference: true, recursive: true }),
-  ),
+  cp('mobile/skills', 'dist/skills', { recursive: true }),
+  cp('node_modules/@nkzw/design/skills', 'dist/skills', { dereference: true, recursive: true }),
 ]);
 await mkdir('dist/claude-plugin/.claude-plugin', { recursive: true });
 await writeFile('dist/claude-plugin/.claude-plugin/plugin.json', JSON.stringify({ name: 'gleam' }));

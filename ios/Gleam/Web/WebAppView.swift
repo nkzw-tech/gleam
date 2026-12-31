@@ -35,7 +35,7 @@ struct WebAppView: UIViewRepresentable {
         makeWebView(coordinator: context.coordinator)
     }
 
-    func makeWebView(coordinator: Coordinator, cover: Bool = false) -> WKWebView {
+    func makeWebView(coordinator: Coordinator, header: String? = "standard") -> WKWebView {
         let configuration = WKWebViewConfiguration()
         let key = "browserStore." + Pairing.namespace + "." + appID
         let id = UserDefaults.standard.string(forKey:key).flatMap(UUID.init(uuidString:)) ?? UUID()
@@ -47,9 +47,9 @@ struct WebAppView: UIViewRepresentable {
             controller.addScriptMessageHandler(coordinator, contentWorld: .page, name: "gleamApp")
             controller.addUserScript(WKUserScript(source: Self.capabilities, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         }
-        if cover {
+        if kind == "web" && header != "standard" {
             controller.addScriptMessageHandler(coordinator, contentWorld: .defaultClient, name: "gleamCover")
-            controller.addUserScript(WKUserScript(source: Self.coverScroll, injectionTime: .atDocumentEnd,
+            controller.addUserScript(WKUserScript(source: Self.coverScroll(explicit: header == "cover"), injectionTime: .atDocumentEnd,
                                                   forMainFrameOnly: true, in: .defaultClient))
         }
         if let installation, let data = try? JSONEncoder().encode(installation) {
@@ -95,7 +95,7 @@ struct WebAppView: UIViewRepresentable {
         coordinator.server = nil
     }
 
-    private static let decisions = """
+    static let decisions = """
     (() => {
       const start = () => {
         if (!document.head) return false;
@@ -129,7 +129,7 @@ struct WebAppView: UIViewRepresentable {
         weak var web: WKWebView?
         var feedback: Data?
         var onFeedback: ((Data) -> Void)?
-        var onCompactTitle: ((Bool) -> Void)?
+        var onCover: ((Bool, Bool) -> Void)?
         var onFailure: (() -> Void)?
         var onPaint: ((Bool) -> Void)?
         private var accent: String?
@@ -167,8 +167,9 @@ struct WebAppView: UIViewRepresentable {
                 return
             }
             if message.name == "gleamCover" {
-                if message.frameInfo.isMainFrame, let compact = message.body as? Bool {
-                    onCompactTitle?(compact)
+                if message.frameInfo.isMainFrame, let state = message.body as? [String: Bool],
+                   let visible = state["visible"], let compact = state["compact"] {
+                    onCover?(visible, compact)
                 }
                 replyHandler(nil, nil)
                 return

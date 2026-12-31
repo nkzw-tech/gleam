@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, realpath, mkdir, writeFile, symlink, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'vite-plus/test';
+import { test, vi } from 'vite-plus/test';
 import { Artifacts, appOrigin } from '../electron/artifacts.ts';
 import { reviews } from '../src/artifacts.ts';
 
@@ -81,4 +81,42 @@ test('review titles remove Markdown formatting but preserve literal symbols', ()
   assert.deepEqual(reviews('**[Review](' + path + ')**', ['/reviews']), [
     { label: 'Review', path },
   ]);
+});
+
+test('mounted reviews share a listener and only idle origins expire', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'gleam-listeners-')));
+  const file = join(root, 'example.html');
+  const service = new Artifacts([root]);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    await writeFile(file, '<p>Report</p>');
+    const [a, b] = await Promise.all([service.load(file, true), service.load(file, true)]);
+    assert.equal(a.url, b.url);
+    service.release(a.url);
+    vi.advanceTimersByTime(60_000);
+    assert(service.has(b.url));
+    service.release(b.url);
+    const again = await service.load(file, true);
+    assert.equal(again.url, b.url);
+    vi.advanceTimersByTime(60_000);
+    assert(service.has(again.url));
+    service.release(again.url);
+    vi.advanceTimersByTime(5000);
+    assert(!service.has(again.url));
+    const card = await service.load(file, true);
+    const tab = await service.load(file);
+    assert.equal(tab.url, card.url);
+    service.releaseAll();
+    vi.advanceTimersByTime(29 * 60_000);
+    assert(service.has(tab.url));
+    assert.equal(await (await fetch(tab.url)).text(), '<p>Report</p>');
+    vi.advanceTimersByTime(2 * 60_000);
+    assert(service.has(tab.url));
+    vi.advanceTimersByTime(28 * 60_000);
+    assert(!service.has(tab.url));
+  } finally {
+    vi.useRealTimers();
+    service.close();
+    await rm(root, { force: true, recursive: true });
+  }
 });

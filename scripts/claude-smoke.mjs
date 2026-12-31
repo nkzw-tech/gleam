@@ -67,6 +67,12 @@ async function reopen(cold = false) {
 try {
   await mkdir(project);
   await mkdir(reviews, { recursive: true });
+  await mkdir(join(data, 'Claude'), { mode: 0o700 });
+  await writeFile(
+    join(data, 'Claude', 'settings.json'),
+    JSON.stringify({ permissionMode: 'bypassPermissions' }),
+    { mode: 0o600 },
+  );
   await writeFile(join(project, 'fixture.txt'), 'deadbeef');
   await writeFile(join(reviews, 'example.html'), '<!doctype html><main>Code review</main>');
   await launch();
@@ -92,11 +98,17 @@ try {
   await question().getByPlaceholder('Or type your own answer').fill('Blue 12345678');
   await question().getByRole('button', { name: 'Send answer' }).click();
   await page.getByText('Confirmed deadbeef', { exact: true }).first().waitFor();
+  assert(
+    existsSync(join(project, 'first.txt')),
+    'Claude should run Bash without a permission card',
+  );
   assert.equal(gateway.stats.answer, 'Blue 12345678');
 
-  await send('Repeat the earlier code only, without tools.');
+  await send('Show the native review.');
   await page.getByText('Repeated deadbeef').first().waitFor();
   await page.frameLocator('.artifactFrame iframe').last().getByText('Code review').waitFor();
+  const blocker = () => page.locator('.unreadDot[data-blocked]');
+  await blocker().first().waitFor();
   // Claude-only machines must be able to resume without a Codex server.
   env.GLEAM_CODEX_BIN = '/usr/bin/false';
   await reopen(true);
@@ -109,13 +121,20 @@ try {
   );
   await page.getByText('Repeated deadbeef').first().waitFor();
   assert.equal(await page.getByText('Confirmed deadbeef', { exact: true }).count(), 1);
+  await page.frameLocator('.artifactFrame iframe').last().getByText('Code review').waitFor();
+  await blocker().first().waitFor();
   await send('Confirm the code again after restart.');
   await page.getByText('Resumed deadbeef').first().waitFor();
+  await blocker().first().waitFor({ state: 'detached' });
+  assert(
+    existsSync(join(project, 'resumed.txt')),
+    'A resumed session should keep the permission mode',
+  );
   assert(gateway.stats.child > 0);
   assert.equal(await page.locator('.globalError').count(), 0);
   assert.deepEqual(errors, []);
   console.log(
-    'Claude passed in hidden Electron with questions, reconnect, file read, subagent and follow-up.',
+    'Claude passed in hidden Electron with questions, Bash on first send and resume, file read and subagent.',
   );
 } catch (error) {
   if (page && !page.isClosed()) {

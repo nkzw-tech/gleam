@@ -1,6 +1,6 @@
 import { TableOfContents } from '@nkzw/design';
 import { useEffect, useLayoutEffect, useState, type RefObject } from 'react';
-import type { Item } from '../codex/types.ts';
+import type { Item } from '../agent/protocol.ts';
 import { reviews } from './artifacts.ts';
 import { rpc, updateThread, type Chat } from './state.ts';
 

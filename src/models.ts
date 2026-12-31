@@ -1,4 +1,4 @@
-import type { Model } from '../codex/types.ts';
+import type { Model } from '../agent/protocol.ts';
 import type { Selection, Settings } from './state.ts';
 
 export const isClaude = (id: string) => id.startsWith('claude:');

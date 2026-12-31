@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
   readlinkSync,
+  readFileSync,
   symlinkSync,
   lstatSync,
   renameSync,
@@ -14,6 +15,10 @@ import { join } from 'node:path';
 import { confirm, isCancel, multiselect } from '@voidzero-dev/vite-plus-prompts';
 
 export const home = process.env.GLEAM_CLI_HOME || join(homedir(), '.gleam-mobile', 'cli');
+export const relayLabel = 'tech.nakazawa.gleam.relay';
+export const relayAgent = join(homedir(), 'Library/LaunchAgents', relayLabel + '.plist');
+export const ownsRelay = () =>
+  existsSync(relayAgent) && readFileSync(relayAgent, 'utf8').includes('<key>GLEAM_CLI_HOME</key>');
 const cask = 'nkzw-tech/tap/gleam';
 
 /** @param {string} part */
@@ -42,7 +47,11 @@ export async function choices(args) {
         label: 'Hosting and relay',
         value: '--host',
       },
-      { hint: 'Gleam, design, mockup and report', label: 'Codex skills', value: '--skills' },
+      {
+        hint: 'Gleam, visualize, design, mockup and report',
+        label: 'Codex skills',
+        value: '--skills',
+      },
     ],
     required: true,
   });
@@ -133,10 +142,10 @@ export function skills(sourceRoot = join(import.meta.dirname, '../skills')) {
   const root = import.meta.dirname;
   const dir = join(process.env.CODEX_HOME || join(homedir(), '.codex'), 'skills');
   mkdirSync(dir, { recursive: true });
-  for (const name of ['gleam', 'mockup', 'report', 'design']) {
+  for (const name of ['gleam', 'visualize', 'mockup', 'report', 'design']) {
     const source =
-      name === 'gleam'
-        ? join(root, 'skills/gleam')
+      name === 'gleam' || name === 'visualize'
+        ? join(root, 'skills', name)
         : join(root, '../node_modules/@nkzw/design/skills', name);
     const from = existsSync(join(sourceRoot, name)) ? join(sourceRoot, name) : source;
     if (!existsSync(join(from, 'SKILL.md'))) {

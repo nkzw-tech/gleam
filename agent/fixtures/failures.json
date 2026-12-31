@@ -1,0 +1,18 @@
+{
+  "thread": "00000000-0000-4000-8000-000000000001",
+  "child": "00000000-0000-4000-8000-000000000002",
+  "leaf": "00000000-0000-4000-8000-000000000003",
+  "approval": { "id": 71, "command": "pnpm test", "attempts": 2, "expectedReplies": 1 },
+  "delivery": {
+    "receipt": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "text": "Review this",
+    "expected": "started"
+  },
+  "interrupted": { "turnId": "cancelled-turn", "itemId": "response", "delta": "late text" },
+  "unsupported": {
+    "id": "old-peer",
+    "protocolVersion": 999,
+    "waitingFor": "input",
+    "capabilities": { "sharedQueue": true, "steer": true }
+  }
+}

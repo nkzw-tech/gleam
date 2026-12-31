@@ -1,5 +1,35 @@
-// The only data crossing Gleam's Codex IPC boundary. Omit private app-server
-// payloads (credentials, raw reasoning, tool arguments and terminal output).
+// Shared by both providers and the encrypted phone bridge. Keep this file
+// platform independent. Raw provider payloads never cross the UI boundary.
+export const protocolVersion = 1;
+export type AgentCapabilities = {
+  commandOutput: boolean;
+  imageHistory: boolean;
+  sharedQueue: boolean;
+  steer: boolean;
+  toolDetails: boolean;
+};
+
+export const agentCapabilities = {
+  claude: {
+    commandOutput: true,
+    imageHistory: false,
+    sharedQueue: false,
+    steer: false,
+    toolDetails: false,
+  },
+  codex: {
+    commandOutput: true,
+    imageHistory: true,
+    sharedQueue: true,
+    steer: true,
+    toolDetails: true,
+  },
+} as const satisfies Record<'claude' | 'codex', AgentCapabilities>;
+
+export function capabilitiesFor(threadId: string): AgentCapabilities {
+  return threadId.startsWith('claude:') ? agentCapabilities.claude : agentCapabilities.codex;
+}
+
 export type Model = {
   defaultEffort: string;
   efforts: Array<string>;
@@ -11,18 +41,27 @@ export type Model = {
 
 export type Agent = { id: string; message?: string; name: string; status: string };
 export type PreviewHint = { folder?: string; port: string; script: string };
+export type Inspector = { inputs?: string; output?: string };
+export type Problem = 'limit' | 'auth' | 'rate' | 'busy' | 'context' | 'budget';
+export type ContextUse = { input: number; output: number; total: number; window?: number };
 export type Item = {
   agents?: Array<Agent>;
   browser?: boolean;
   clientId?: string;
   command?: string; // Single-line display preview only.
+  detail?: string;
   exitCode?: number;
+  failure?: string;
   id: string;
+  inspector?: 'command' | 'tool';
   paths?: Array<string>;
   phase?: string;
+  pictures?: Array<{ index: number; label: string }>;
   previewHint?: PreviewHint;
+  problem?: Problem;
   questions?: Array<{ options: Array<string>; title: string }>;
   resolvedReview?: string;
+  standalone?: boolean;
   status?: string;
   text: string;
   turnId: string;
@@ -33,6 +72,29 @@ export type ReadState = {
   firstUnread: { type: 'threadStart' } | { turnId: string; type: 'turn' } | null;
   revision: string;
 };
+// A missing receipt is distinct from a read message. Older providers leave
+// the decision to each device's local read history.
+export function readReceipt(state?: ReadState) {
+  return { readRevision: state?.revision, unread: state ? !!state.firstUnread : undefined };
+}
+
+export type Insight = {
+  compacting?: string;
+  context?: ContextUse;
+  error?: string;
+  notice?: string;
+  problem?: Problem;
+  retry?: string;
+  turnId?: string;
+};
+export type IndexedReview = {
+  itemId: string;
+  label: string;
+  path: string;
+  remaining: number | null;
+  revision: string;
+};
+export type Waiting = 'approval' | 'input';
 export type Thread = {
   active: boolean;
   agentName?: string;
@@ -43,6 +105,7 @@ export type Thread = {
   desktopProjectId?: string; // Sidebar only. Never use this to change the workspace.
   effort?: string;
   id: string;
+  insight?: Insight;
   items: Array<Item>; // chronological, empty on list
   model?: string;
   parentId?: string;
@@ -51,6 +114,7 @@ export type Thread = {
   title: string;
   turnId?: string; // active turn, if known
   updatedAt: number; // milliseconds
+  waiting?: Waiting;
 };
 
 export type Question = {
@@ -71,15 +135,33 @@ export type Request = {
   rootThreadId?: string;
   text: string;
   threadId: string;
+  turnId?: string;
 };
 export type UsageWindow = { minutes: number | null; remaining: number; reset: number | null };
 export type Usage = { primary?: UsageWindow; secondary?: UsageWindow };
-export type CodexEvent =
+export type ThreadReset = {
+  change: 'archive' | 'delete' | 'revert';
+  threadId: string;
+  type: 'threadChange';
+};
+export type AgentEvent =
+  | { type: 'projects' }
+  | { projectId?: string; threadId: string; type: 'move' }
+  | ThreadReset
+  | { change: 'restore'; threadId: string; type: 'threadChange' }
+  | { effort?: string; model: string; threadId: string; type: 'threadSettings' }
+  | { insight: Insight; threadId: string; type: 'insight' }
+  | { details?: string; type: 'configuration'; warning: string }
+  | {
+      reviews: Array<IndexedReview>;
+      threadId: string;
+      type: 'reviewIndex';
+    }
   | { type: 'compatibility'; warning: string }
   | { threadId: string; type: 'queue' }
   | { blockerID?: string; reason?: string; threadId: string; type: 'blocker' }
-  | { type: 'usage'; usage: Usage }
-  | { active: boolean; threadId: string; type: 'status' }
+  | { provider?: 'claude' | 'codex'; type: 'usage'; usage: Usage }
+  | { active: boolean; threadId: string; type: 'status'; waiting?: Waiting }
   | { readState: ReadState; threadId: string; type: 'readState' }
   | { item: Item; threadId: string; type: 'item' }
   | { id: string; text: string; threadId: string; turnId: string; type: 'delta' }
@@ -92,6 +174,12 @@ export type CodexEvent =
   | { id: string; threadId: string; type: 'resolved' }
   | { error: string; provider?: 'claude'; type: 'disconnected' }
   | { type: 'connected' };
+
+// Archive, deletion and rollback invalidate the old conversation's transient
+// state. A restore only changes membership and must not cancel a live request.
+export function resetsThread(event?: AgentEvent): event is ThreadReset {
+  return event?.type === 'threadChange' && event.change !== 'restore';
+}
 
 type ID = { threadId: string };
 type Folders = { cwd?: string; folders?: Array<string> };
@@ -111,14 +199,18 @@ export type Skill = {
 };
 export type Send = ID &
   Folders & {
+    app?: { id: string; revision?: string };
     clientUserMessageId?: string;
     context?: string;
+    device?: 'iphone';
     effort?: string;
     fast?: boolean;
     images?: Array<string>;
     model?: string;
+    pinned?: Array<string>;
     reviews?: Array<{ name: string; token: string }>;
     skills?: Array<{ name: string; path: string }>;
+    submission?: { id: string; receipt: string; revision: string };
     text: string;
     turnId?: string;
   };
@@ -129,7 +221,7 @@ export type QueuedMessage = {
   text: string;
 };
 type RPC<P, R> = { params: P; result: R };
-export type CodexAPI = {
+export type AgentAPI = {
   account: RPC<Record<string, never>, { requiresAuth: boolean; signedIn: boolean }>;
   archive: RPC<ID, void>;
   assign: RPC<ID & { projectId: string | null }, void>;
@@ -144,6 +236,7 @@ export type CodexAPI = {
     ID & { cursor?: string; promptsOnly?: boolean; summary?: boolean },
     { cursor?: string; items: Array<Item> }
   >;
+  inspect: RPC<ID & { itemId: string; turnId: string }, Inspector | undefined>;
   interrupt: RPC<ID & { turnId?: string }, void>;
   list: RPC<
     {
@@ -159,6 +252,7 @@ export type CodexAPI = {
   >;
   mark: RPC<ID & { expectedRevision: string; unread: boolean }, ReadState>;
   models: RPC<Record<string, never>, Array<Model>>;
+  picture: RPC<ID & { index: number; itemId: string; turnId: string }, string | undefined>;
   prefetch: RPC<ID, void>;
   projects: RPC<Record<string, never>, Array<{ folders: Array<string>; id: string; name: string }>>;
   queue: RPC<ID, Array<QueuedMessage> | null>;
@@ -182,7 +276,7 @@ export type CodexAPI = {
   steer: RPC<Send, { turnId: string }>;
   usage: RPC<Record<string, never>, void>;
 };
-export type CallCodex = <M extends keyof CodexAPI>(
+export type CallAgent = <M extends keyof AgentAPI>(
   method: M,
-  params: CodexAPI[M]['params'],
-) => Promise<CodexAPI[M]['result']>;
+  params: AgentAPI[M]['params'],
+) => Promise<AgentAPI[M]['result']>;

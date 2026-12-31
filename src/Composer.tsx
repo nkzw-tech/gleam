@@ -7,16 +7,19 @@ import { StopIcon } from '@phosphor-icons/react/Stop';
 import { XIcon } from '@phosphor-icons/react/X';
 import { Markdown } from '@pierre/words/react';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { capabilitiesFor } from '../agent/protocol.ts';
+import { visibleQueue } from '../agent/workspace.ts';
 import type { Feedback } from '../electron/bridge.ts';
 import { captureDraft, showCapture } from '../notes/capture.ts';
 import { prepareGlide } from '../notes/glide.ts';
 import { flushNotes } from '../notes/state.ts';
+import { ProblemDetails } from './Activity.tsx';
 import { useFolderCompletion } from './FolderCompletion.tsx';
 import { useMentions } from './Mentions.tsx';
-import { chatSelection, isClaude, providerFor } from './models.ts';
+import { chatSelection, providerFor } from './models.ts';
 import { ThreadModel } from './Preferences.tsx';
 import { handleQuoteKey, PromptEditor } from './PromptEditor.tsx';
-import { noteReference, type Reference, type References } from './references.ts';
+import type { Reference, References } from './references.ts';
 import { matches } from './shortcuts.ts';
 import {
   attempt,
@@ -29,6 +32,7 @@ import {
   projectFor,
   rpc,
   save,
+  savePromptDraft,
   send,
   recoverFailed,
   removeQueued,
@@ -47,7 +51,6 @@ import './queue.css';
 // Replies and notes are picked in place. The Markdown editor stays the only text field.
 const referenceSource = new TypeaheadDataSource<Reference>(null, 0);
 type PausedDraft = {
-  context?: Omit<Reference, 'id'>;
   mentions?: Message['mentions'];
   references?: References;
   text: string;
@@ -83,7 +86,7 @@ export function Composer({
 }) {
   const { models, offline: disconnected, preferences: p } = useWorkspace();
   const { active, id, pending, queue, references, review } = chat;
-  const claude = isClaude(id);
+  const { steer } = capabilitiesFor(id);
   const offline = disconnected[providerFor(id)];
   function setReferences(next?: References) {
     updateThread(id, { references: next?.length ? next : undefined });
@@ -91,8 +94,9 @@ export function Composer({
   const [dragging, setDragging] = useState(false);
   const tags = references?.filter((r) => !r.image);
   const recovered = chat.loaded && !chat.loading && !offline ? chat.recover : [];
+  const sharedQueue = visibleQueue(chat.sharedQueue ?? [], chat.items);
   const queuedMessages: Array<Message & { editable?: boolean; queuedId?: string }> = [
-    ...(chat.sharedQueue ?? []).map((m) => ({ ...m, key: m.queuedId })),
+    ...sharedQueue.map((m) => ({ ...m, key: m.queuedId })),
     ...chat.sending.filter((m) => m.queued).map((m) => ({ ...m, editable: false })),
     ...queue.filter((m) => !chat.sending.some((s) => s.key === m.key)),
   ];
@@ -109,11 +113,7 @@ export function Composer({
   function restore() {
     mentions.replace(paused[0]?.mentions);
     update(paused[0]?.text ?? '');
-    const previous = paused[0];
-    setReferences(
-      previous?.references ??
-        (previous?.context ? [{ ...previous.context, id: crypto.randomUUID() }] : undefined),
-    );
+    setReferences(paused[0]?.references);
     if (paused.length) {
       stash(paused.slice(1));
     }
@@ -179,13 +179,7 @@ export function Composer({
     }
     mentions.replace(m.mentions);
     update(m.text);
-    // Older queued messages carried one attachment or a flattened context.
-    setReferences(
-      m.references ?? [
-        ...(m.attachment ? [noteReference(m.attachment)] : []),
-        ...(m.context ? [{ id: m.key, label: 'Context', text: m.context }] : []),
-      ],
-    );
+    setReferences(m.references);
     focus();
   }
   async function moveDraft(prompt: HTMLElement) {
@@ -261,11 +255,11 @@ export function Composer({
         }
         const next = await create(project, chat);
         save('mentions:' + next, msg.mentions);
-        save('draft:' + next, text);
+        savePromptDraft(next, text);
         updateThread(next, { override: chat.override, references });
         if (await send(next, msg)) {
           if (stored('draft:' + next, '') === text) {
-            save('draft:' + next, '');
+            savePromptDraft(next, '');
           }
           if (feedback) {
             save('feedback:' + feedback.path, feedback.version);
@@ -282,7 +276,7 @@ export function Composer({
         }
         return;
       }
-      const queued = active && (claude || (p.delivery === 'queue') !== alternate);
+      const queued = active && (!steer || (p.delivery === 'queue') !== alternate);
       const delivery = send(id, msg, active && !queued, queued);
       // Clear the editor in the same interaction as the optimistic bubble.
       // Never let a delayed acknowledgement clear the user's next draft.
@@ -330,7 +324,7 @@ export function Composer({
     : offer
       ? reviewLabel
       : active
-        ? claude || p.delivery === 'queue'
+        ? !steer || p.delivery === 'queue'
           ? 'Queue message'
           : 'Steer now'
         : 'Send';
@@ -341,7 +335,26 @@ export function Composer({
         <div className="sendIssue">
           {chat.sendError && (
             <div className="row" role="alert">
-              <span>{chat.sendError}</span>
+              <ProblemDetails
+                problem={
+                  chat.insight?.error && chat.insight.problem ? chat.insight.problem : undefined
+                }
+                text={chat.sendError}
+              />
+              {chat.insight?.problem === 'busy' && !draft && !pending && !active && (
+                <Button
+                  onClick={() => {
+                    const last = chat.items.findLast((i) => i.type === 'user');
+                    if (last) {
+                      update(last.text);
+                    }
+                    focus();
+                  }}
+                  size="small"
+                >
+                  Restore prompt
+                </Button>
+              )}
               <i />
               {chat.locked && !!(draft.trim() || offer) && (
                 <Button
@@ -392,7 +405,7 @@ export function Composer({
                         label="Edit queued message"
                         onClick={() => attempt(changeQueued(m, 'edit'))}
                       />
-                      {active && !claude && (
+                      {active && steer && (
                         <Icon
                           icon={<ArrowUpIcon />}
                           label="Steer now"
@@ -411,7 +424,9 @@ export function Composer({
             ))}
             {!active &&
               !pending &&
-              (!!chat.sharedQueue?.length || (!!queue.length && chat.paused)) && (
+              !chat.loading &&
+              !chat.recover.length &&
+              (!!sharedQueue.length || (!!queue.length && chat.paused)) && (
                 <Button action={() => resumeQueue(id)} variant="quiet">
                   Resume queue
                 </Button>
@@ -570,7 +585,7 @@ export function Composer({
                 )
               }
               title={
-                active && !stopping && !claude
+                active && !stopping && steer
                   ? label + ' · ⌘Enter to ' + (p.delivery === 'queue' ? 'steer' : 'queue')
                   : label
               }

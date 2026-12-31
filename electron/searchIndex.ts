@@ -1,12 +1,30 @@
 import { DatabaseSync } from 'node:sqlite';
-import type { Item, Thread } from '../codex/types.ts';
+import type { Item, Thread } from '../agent/protocol.ts';
+import { visualAt } from '../agent/visual.ts';
+import { resolveReview } from '../codex/reviewFiles.ts';
+import { reviewLinks } from '../codex/reviewLinks.ts';
 
 export type Match = { itemId?: string; snippet?: string; thread: Thread };
 export type SearchPage = { hits: Array<Match>; indexing: boolean; more: boolean };
 export type SearchRequest = { archived: boolean; limit: number; query: string };
-export type Message = Pick<Item, 'id' | 'text'>;
+export type Message = Pick<Item, 'id' | 'text'> & { visuals?: Array<string> };
 
-export function searchable(items: Array<Item>) {
+export async function indexVisuals(items: Array<Message>, roots: Array<string>) {
+  for (const item of items) {
+    for (const file of item.visuals ?? []) {
+      try {
+        const { searchText } = await visualAt(await resolveReview(roots, file));
+        if (searchText) {
+          item.text += '\n' + searchText;
+        }
+      } catch {
+        // Deleted or unavailable visuals must never prevent indexing the reply.
+      }
+    }
+  }
+}
+
+export function searchable(items: Array<Item>, roots: Array<string> = []) {
   return items
     .values()
     .filter(
@@ -15,7 +33,15 @@ export function searchable(items: Array<Item>) {
         (item.type === 'user' ||
           (item.type === 'assistant' && (!item.phase || item.phase === 'final_answer'))),
     )
-    .map(({ id, text }) => ({ id, text }))
+    .map(({ id, text, type }) => {
+      const visuals =
+        type === 'assistant' && text.includes('](')
+          ? reviewLinks(text, roots)
+              .slice(0, 24)
+              .map((link) => link.path)
+          : [];
+      return visuals.length ? { id, text, visuals } : { id, text };
+    })
     .toArray();
 }
 
@@ -46,6 +72,12 @@ export class SearchIndex {
         INSERT INTO words(words,rowid,body) VALUES('delete',old.id,old.body);
       END;
     `);
+    // Rebuild local message text once to include existing visuals.
+    if (!this.db.prepare('PRAGMA user_version').get()?.user_version) {
+      this.db.exec(
+        'BEGIN; DELETE FROM messages; DELETE FROM indexed; PRAGMA user_version=1; COMMIT',
+      );
+    }
   }
 
   set(thread: Thread, archived: boolean) {

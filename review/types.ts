@@ -3,6 +3,7 @@ import type { ChangedFile, ReviewSource } from '@nkzw/codiff-core';
 export type ReviewTarget = {
   base?: string;
   path?: string;
+  root?: string;
   scope: 'working' | 'thread' | 'commit' | 'range' | 'pull-request';
   /** Absolute object IDs. For ranges, base and sha are both inclusive. */
   sha?: string;
@@ -26,12 +27,14 @@ export type Repo = {
   branch: string;
   dirty: boolean;
   files: Array<ReviewFile>;
+  label: string;
   latest: Commit | null;
   revision: string;
   root: string;
   /** The scope of the inline file preview. */
   scope: 'working' | 'thread' | 'commit';
   threadCommits: number;
+  threadFiles: Array<ReviewFile>;
   threadId: string;
   upstream: string | null;
 };
@@ -49,6 +52,7 @@ export type ReviewMethods = {
   finish: [Request, null];
   history: [Request & { filter: string; head: string; skip: number }, Array<Commit>];
   pull: [{ url: string }, ReviewContent];
+  repositories: [Request & { folders: Array<string> }, Array<Repo>];
   status: [Request, Repo | null];
 };
 export type ReviewMethod = keyof ReviewMethods;

@@ -1,7 +1,7 @@
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import type { Thread } from './types.ts';
+import type { Thread } from '../agent/protocol.ts';
 
 type Assignment = { projectId: string; projectKind: string };
 

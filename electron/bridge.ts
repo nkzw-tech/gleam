@@ -1,7 +1,11 @@
-import type { CallCodex, CodexEvent } from '../codex/types.ts';
+import type { CallAgent, AgentEvent } from '../agent/protocol.ts';
 import type { NoteMethods } from '../notes/types.ts';
 import type { ReviewMethods } from '../review/types.ts';
-export type Artifact = { path: string; type: 'report' | 'mockup'; url: string };
+export type Artifact = Omit<import('../agent/visual.ts').Visual, 'searchText'> & {
+  path: string;
+  type: 'report' | 'mockup';
+  url: string;
+};
 export type Feedback = {
   comments: number;
   count: number;
@@ -9,6 +13,9 @@ export type Feedback = {
   total: number;
   version: number;
 };
+export type MobileDrop =
+  | { before?: string; id: string; type: 'project' }
+  | { id: string; project: string; type: 'thread' };
 export type MobileThread = {
   agents?: Array<string>;
   id: string;
@@ -28,13 +35,20 @@ export type MobileProject = {
 export type CloudAction = { type: 'list' | 'add' } | { host: string; type: 'forget' | 'open' };
 export type AgentMode = 'auto' | 'codex' | 'claude';
 export type AgentConfig = { claude: boolean; codex: boolean; mode: AgentMode; remote: boolean };
+export type ReviewThread = {
+  active?: boolean;
+  dismissed?: Array<{ path: string; revision: string }>;
+  id: string;
+  updated: number;
+};
 export type Gleam = {
   agents: (mode: AgentMode) => Promise<AgentConfig>;
-  artifact: (path: string) => Promise<Artifact>;
+  artifact: (path: string, mounted?: boolean) => Promise<Artifact>;
   attachmentPath: (file: File) => Promise<string>;
   cloudAgents: (action: CloudAction) => Promise<{ current?: string; hosts: Array<string> }>;
-  codex: CallCodex;
+  codex: CallAgent;
   dismissBlocker: (id: string, turn: string) => Promise<void>;
+  dismissReview: (id: string, path: string, revision: string, reopen: boolean) => Promise<void>;
   feedback: (url: string) => Promise<Feedback | null>;
   folder: (multi?: boolean) => Promise<Array<string>>;
   folders: (prefix: string) => Promise<Array<string>>;
@@ -45,7 +59,7 @@ export type Gleam = {
     home: string;
     visualizations: string;
   }>;
-  listen: (handle: (event: CodexEvent) => void) => () => void;
+  listen: (handle: (event: AgentEvent) => void) => () => void;
   mobileDevices: (
     action: string,
     value?: string,
@@ -65,6 +79,7 @@ export type Gleam = {
     ...args: NoteMethods[M][0]
   ) => Promise<NoteMethods[M][1]>;
   onClose: (handle: () => Promise<boolean>) => () => void;
+  onMobileDrop: (handle: (drop: MobileDrop) => Promise<boolean>) => () => void;
   open: (target: string, cwd?: string) => Promise<void>;
   openFolder: (path: string) => Promise<void>;
   platform: NodeJS.Platform;
@@ -74,6 +89,7 @@ export type Gleam = {
     thread: string,
     change?: import('../codex/drafts.ts').DraftChange,
   ) => Promise<import('../codex/drafts.ts').PromptDraft | null>;
+  releaseArtifact: (url: string) => Promise<void>;
   releaseVideo: (url: string) => Promise<void>;
   remainingChoices: (
     path: string,
@@ -90,4 +106,5 @@ export type Gleam = {
   service: (
     request: import('./services.ts').ServiceRequest,
   ) => Promise<import('./services.ts').ServiceInfo>;
+  syncReviews: (threads: Array<ReviewThread>) => Promise<void>;
 };

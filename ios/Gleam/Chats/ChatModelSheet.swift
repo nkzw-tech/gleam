@@ -4,6 +4,23 @@ func effortLabel(_ effort: String) -> String {
     effort == "xhigh" ? "Extra high" : effort.prefix(1).uppercased() + effort.dropFirst()
 }
 
+extension ChatModel {
+    var family: String {
+        name.replacingOccurrences(of: #"^(Claude |GPT-[\d.]+[- ])"#, with: "", options: [.regularExpression, .caseInsensitive])
+    }
+
+    static func latest(_ group: [ChatModel]) -> [ChatModel] {
+        let ranked = group.sorted { $0.id.localizedStandardCompare($1.id) == .orderedDescending }
+        var seen = Set<String>()
+        let families = ranked.filter { seen.insert($0.family.lowercased()).inserted }
+        let order = ["astra", "sol", "fable", "opus", "sonnet", "haiku"]
+        return families.sorted {
+            (order.firstIndex(of: $0.family.lowercased()) ?? order.count) <
+            (order.firstIndex(of: $1.family.lowercased()) ?? order.count)
+        }
+    }
+}
+
 struct ChatModelSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var selected: ChatChoice?
@@ -16,73 +33,98 @@ struct ChatModelSheet: View {
         _selected = State(initialValue: choice)
     }
 
-    private var agent: String {
-        (selected?.model ?? models.first?.id ?? "").hasPrefix("claude:") ? "claude" : "codex"
-    }
+    private var model: ChatModel? { models.first { $0.id == selected?.model } }
+    private var agent: String { model?.agent ?? models.first?.agent ?? "codex" }
     private var multipleAgents: Bool { Set(models.map(\.agent)).count > 1 }
-    private var sheetHeight: CGFloat {
-        let count = max(models.filter { $0.agent == "codex" }.count, models.filter { $0.agent == "claude" }.count)
-        return 224 + (multipleAgents ? 48 : 0) + CGFloat(min(5, count)) * 52
+
+    private func select(_ next: ChatModel) {
+        selected = next.choice(selected?.effort, fast: selected?.fast == true)
     }
-    private var available: [ChatModel] { models.filter { $0.agent == agent } }
 
     var body: some View {
         NavigationStack {
-            VStack(alignment: .leading, spacing: 16) {
-                if multipleAgents {
-                    Picker("Agent", selection: Binding(get: { agent }, set: { next in
-                        let group = models.filter { $0.agent == next }
-                        selected = (group.first(where: \.isDefault) ?? group.first)?.choice()
-                    })) {
-                        Text("Codex").tag("codex")
-                        Text("Claude Code").tag("claude")
-                    }
-                    .pickerStyle(.segmented)
-                }
-                ScrollView {
-                    VStack(spacing: 4) {
-                        ForEach(available) { model in
-                            let checked = model.id == selected?.model
-                            Button {
-                                selected = model.choice(selected?.effort)
-                            } label: {
-                                HStack {
-                                    Text(model.name).foregroundStyle(.primary).fontWeight(.medium)
-                                    Spacer()
-                                    if checked { Image(systemName: "checkmark").bold().foregroundStyle(.tint) }
-                                }
-                                .padding(.horizontal, 16)
-                                .frame(minHeight: 48)
-                                .background(checked ? Color.accentColor.opacity(0.10) : .clear,
-                                            in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityAddTraits(checked ? .isSelected : [])
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    if multipleAgents {
+                        Picker("Agent", selection: Binding(get: { agent }, set: { next in
+                            let group = models.filter { $0.agent == next }
+                            selected = (group.first(where: \.isDefault) ?? group.first)?.choice()
+                        })) {
+                            Text("Codex").tag("codex")
+                            Text("Claude Code").tag("claude")
                         }
+                        .pickerStyle(.segmented)
+                    }
+                    modelControl
+                    if let model, model.efforts.count > 1 { effortControl(model) }
+                    if agent == "codex" {
+                        Toggle(isOn: Binding(get: { selected?.fast == true }, set: { selected?.fast = $0 })) {
+                            Label("1.5× speed", systemImage: selected?.fast == true ? "bolt.fill" : "bolt")
+                        }
+                        .disabled(model?.fast != true)
                     }
                 }
-                .scrollBounceBehavior(.basedOnSize)
-                if let model = available.first(where: { $0.id == selected?.model }),
-                   model.efforts.count > 1 {
-                    effortControl(model)
-                }
+                .padding(.horizontal, 22).padding(.vertical, 12)
             }
-            .padding(.horizontal, 20).padding(.vertical, 12)
-            .navigationTitle(multipleAgents ? "Model" : (agent == "claude" ? "Claude Code" : "Codex"))
+            .scrollBounceBehavior(.basedOnSize)
+            .navigationTitle(multipleAgents ? "Chat model" : (agent == "claude" ? "Claude Code" : "Codex"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done", systemImage: "checkmark") {
                         if let selected { choose(selected) }
                         dismiss()
-                    }
-                    .disabled(!available.contains { $0.id == selected?.model })
+                    }.disabled(model == nil)
                 }
             }
         }
-        .presentationDetents([.height(sheetHeight), .large])
+        .presentationDetents([.height(multipleAgents ? 400 : (agent == "claude" ? 290 : 350)), .large])
         .presentationDragIndicator(.visible)
+    }
+
+    private var modelControl: some View {
+        let available = ChatModel.latest(models.filter { $0.agent == agent })
+        let limit = agent == "claude" ? 4 : 2
+        var visible = Array(available.prefix(limit))
+        if let model, !visible.contains(model) {
+            visible.removeAll { $0.family == model.family }
+            visible = Array(visible.prefix(limit - 1)) + [model]
+        }
+        let more = available.filter { !visible.contains($0) }
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Model").fontWeight(.medium)
+                Spacer()
+                if let model, model.agent == "codex" { Text(model.name).foregroundStyle(.secondary) }
+            }
+            HStack(spacing: 4) {
+                ForEach(visible) { item in
+                    let checked = item.id == selected?.model
+                    Button { select(item) } label: {
+                        Text(item.family).font(.subheadline.weight(.medium))
+                            .lineLimit(1).minimumScaleFactor(0.8)
+                            .frame(maxWidth: .infinity, minHeight: 38)
+                            .background(checked ? Color(uiColor: .systemBackground) : .clear,
+                                        in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                            .shadow(color: .black.opacity(checked ? 0.08 : 0), radius: 3, y: 1)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(checked ? .isSelected : [])
+                }
+                if !more.isEmpty {
+                    Menu {
+                        ForEach(more) { item in Button(item.name) { select(item) } }
+                    } label: {
+                        Image(systemName: "ellipsis").frame(width: 44, height: 38)
+                    }
+                    .accessibilityLabel("More models")
+                    .tint(.primary)
+                }
+            }
+            .padding(4)
+            .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+        }
     }
 
     private func effortControl(_ model: ChatModel) -> some View {
@@ -96,7 +138,7 @@ struct ChatModelSheet: View {
             }
             Slider(value: Binding(
                 get: { Double(index) },
-                set: { selected = model.choice(levels[min(levels.count - 1, max(0, Int($0.rounded())))]) }
+                set: { selected?.effort = levels[Int($0.rounded())] }
             ), in: 0...Double(levels.count - 1), step: 1)
             .accessibilityLabel("Reasoning effort")
             .accessibilityValue(effortLabel(levels[index]))
@@ -107,7 +149,5 @@ struct ChatModelSheet: View {
             }
             .font(.caption).foregroundStyle(.secondary)
         }
-        .padding(16)
-        .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 }

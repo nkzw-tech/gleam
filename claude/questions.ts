@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { CodexAPI, Question, Request } from '../codex/types.ts';
+import type { AgentAPI, Question, Request } from '../agent/protocol.ts';
 
 type Input = {
   command?: string;
@@ -94,7 +94,7 @@ export function prompt(control: Control, threadId: string, wireId: string) {
     threadId,
   };
   return {
-    answer(response: CodexAPI['respond']['params']) {
+    answer(response: AgentAPI['respond']['params']) {
       if (response.id !== request.id) {
         throw Error('This request has changed.');
       }

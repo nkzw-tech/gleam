@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'vite-plus/test';
-import type { Skill } from '../codex/types.ts';
+import type { Skill } from '../agent/protocol.ts';
 import { pickerSkills, skillKey } from './skillVisibility.ts';
 function skill(source: Skill['source'], name: string): Skill {
   return { description: '', name, path: '/test/' + name, source };

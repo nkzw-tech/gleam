@@ -3,8 +3,9 @@ import { stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
+import type { AgentAPI, AgentEvent, Thread, Send } from '../agent/protocol.ts';
+import type { Blockers } from '../codex/blockers.ts';
 import { previewTitle } from '../codex/protocol.ts';
-import type { CodexAPI, CodexEvent, Thread, Send } from '../codex/types.ts';
 import { ClaudeHistory } from './history.ts';
 import { ClaudeWorker } from './worker.ts';
 
@@ -20,7 +21,7 @@ type Entry = Pick<
 };
 type Live = { base: Thread; last: number; worker: ClaudeWorker };
 type Operations = Pick<
-  CodexAPI,
+  AgentAPI,
   | 'archive'
   | 'assign'
   | 'branch'
@@ -28,6 +29,7 @@ type Operations = Pick<
   | 'create'
   | 'delete'
   | 'history'
+  | 'inspect'
   | 'interrupt'
   | 'list'
   | 'mark'
@@ -41,14 +43,19 @@ type Operations = Pick<
   | 'steer'
 > & {
   phoneRead: {
-    params: { threadId: string };
-    result: Thread & { requests: CodexAPI['requests']['result'] };
+    params: { cursor?: string; paged?: boolean; threadId: string };
+    result: Thread & { nextCursor?: string | null; requests: AgentAPI['requests']['result'] };
   };
   phoneSend: {
-    params: Pick<Send, 'context' | 'model' | 'effort' | 'text' | 'threadId'> & { receipt: string };
+    params: Pick<
+      Send,
+      'app' | 'reviews' | 'submission' | 'model' | 'effort' | 'text' | 'threadId'
+    > & {
+      receipt: string;
+    };
     result: { turnId: string };
   };
-  respond: { params: CodexAPI['respond']['params'] & { threadId?: string }; result: void };
+  respond: { params: AgentAPI['respond']['params'] & { threadId?: string }; result: void };
 };
 type Command = { [K in keyof Operations]: [K, Operations[K]['params']] }[keyof Operations];
 const readState = (unread: boolean): NonNullable<Thread['readState']> => ({
@@ -62,8 +69,11 @@ export class ClaudeService {
   private readonly history: ClaudeHistory;
   private readonly options: {
     binary: string;
-    emit: (event: CodexEvent) => void;
+    blockers?: Blockers;
+    emit: (event: AgentEvent) => void;
     instructions: string;
+    permissionMode?: 'manual' | 'bypassPermissions';
+    reviewRoot?: string;
     skillRoot: string;
   };
   private readonly entries = new Map<string, Entry>();
@@ -126,10 +136,11 @@ export class ClaudeService {
     const worker = this.live.get(id)?.worker;
     const state = worker?.status();
     const request = state?.active ? worker?.snapshot().requests[0] : undefined;
+    const blocked = state?.active ? undefined : this.options.blockers?.visible(id);
     return {
       active: !!state?.active,
-      blocker: request?.text || request?.questions[0]?.text,
-      blockerID: request?.id,
+      blocker: request?.text || request?.questions[0]?.text || blocked?.blocker,
+      blockerID: request?.id ?? (blocked?.blocker ? blocked.blockerID : undefined),
       cwd,
       effort,
       id,
@@ -142,7 +153,7 @@ export class ClaudeService {
       updatedAt,
     };
   }
-  private async list(p: CodexAPI['list']['params']) {
+  private async list(p: AgentAPI['list']['params']) {
     const archived = !!p.archived;
     if (p.parentId) {
       const agents =
@@ -247,7 +258,12 @@ export class ClaudeService {
       throw Error('Close the other Claude Code session before continuing here.');
     }
   }
-  private event(entry: Entry, event: CodexEvent) {
+  private event(entry: Entry, event: AgentEvent) {
+    if (event.type === 'started' && event.threadId === entry.id) {
+      this.options.blockers?.report(entry.id, event.turnId);
+    } else if (event.type === 'blocker' && event.threadId === entry.id && event.blockerID) {
+      this.options.blockers?.report(entry.id, event.blockerID, event.reason);
+    }
     if (event.type === 'completed' && event.threadId === entry.id) {
       const live = this.live.get(entry.id);
       if (live) {
@@ -373,6 +389,18 @@ export class ClaudeService {
       }
       case 'list':
         return this.list(p);
+      case 'inspect': {
+        const parent = p.threadId.split(':').slice(0, 2).join(':');
+        const entry = await this.get(parent);
+        if (entry.archived) {
+          return;
+        }
+        const live = this.live.get(parent)?.worker.inspect(p);
+        if (live || parent !== p.threadId || entry.draft) {
+          return live;
+        }
+        return this.history.inspect(p);
+      }
       case 'prefetch':
         return;
       case 'read':
@@ -385,18 +413,37 @@ export class ClaudeService {
       case 'phoneRead': {
         const id = p.threadId;
         const thread = await this.read(id);
+        // Older relays still expect the full session. Page before adding delivery
+        // receipts and serializing the reply for clients that support it.
+        const end =
+          p.paged && p.cursor
+            ? thread.items.findIndex((row) => row.id === p.cursor)
+            : thread.items.length;
+        if (end < 0) {
+          throw Error('Invalid cursor');
+        }
+        const start = p.paged ? Math.max(0, end - 40) : 0;
+        const items = p.paged ? thread.items.slice(start, end) : thread.items;
         const receipts = new Map(
           this.db
-            .prepare('SELECT turn,receipt FROM receipts WHERE chat=? AND accepted=1')
-            .all(id)
+            .prepare(
+              'SELECT turn,receipt FROM receipts WHERE chat=? AND accepted=1 AND turn IN (SELECT value FROM json_each(?))',
+            )
+            .all(
+              id,
+              JSON.stringify(
+                items.filter((item) => item.type === 'user').map((item) => item.turnId),
+              ),
+            )
             .map((row) => [row.turn, row.receipt]),
         );
         return {
           ...thread,
-          items: thread.items.map((item) =>
+          ...(p.paged && { nextCursor: start ? items[0].id : null }),
+          items: items.map((item) =>
             item.type === 'user' ? { ...item, receipt: receipts.get(item.turnId) } : item,
           ),
-          requests: this.live.get(id)?.worker.snapshot().requests ?? [],
+          requests: p.cursor ? [] : (this.live.get(id)?.worker.snapshot().requests ?? []),
         };
       }
       case 'requests':
@@ -459,9 +506,12 @@ export class ClaudeService {
           return await this.send(
             entry,
             {
-              context: p.context,
+              app: p.app,
+              device: 'iphone',
               effort: p.model ? p.effort : entry.effort,
               model: p.model ?? entry.model,
+              reviews: p.reviews,
+              submission: p.submission,
               text: p.text,
               threadId: id,
             },
@@ -481,6 +531,7 @@ export class ClaudeService {
         case 'assign':
           entry.projectId = p.projectId ?? undefined;
           this.save(entry);
+          this.options.emit({ projectId: entry.projectId, threadId: id, type: 'move' });
           return;
         case 'branch': {
           await this.writable(entry);
@@ -517,6 +568,7 @@ export class ClaudeService {
             entry.archived = method === 'archive';
             this.save(entry);
           }
+          this.options.emit({ change: method, threadId: id, type: 'threadChange' });
           return;
         }
         default:

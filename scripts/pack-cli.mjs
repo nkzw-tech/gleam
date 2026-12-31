@@ -13,6 +13,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { packAgent } from './pack-agent.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const stage = mkdtempSync(join(tmpdir(), 'gleam-package-'));
@@ -39,7 +40,14 @@ try {
     'ios/GleamUITests',
     'ios/Gleam.xcodeproj',
     'codex/requests.ts',
+    'codex/reviewLinks.ts',
+    'codex/reviewFiles.ts',
+    'codex/reviewIndex.ts',
     'codex/reliability.ts',
+    'codex/delivery.ts',
+    'codex/activity.ts',
+    'codex/inspection.ts',
+    'codex/usage.ts',
     'codex/protocol.ts',
     'codex/browser.ts',
     'codex/blocker.ts',
@@ -74,6 +82,7 @@ try {
     'server.mjs',
     'watch.mjs',
     'websocket.mjs',
+    'widgets.mjs',
     'routes',
     'durable-objects',
     'contracts.ts',
@@ -86,6 +95,7 @@ try {
   ]) {
     copy('mobile/' + file);
   }
+  await packAgent(stage);
   // pnpm resolves a standalone lock from the workspace, without desktop dependencies.
   const deploy = mkdtempSync(join(tmpdir(), 'gleam-deploy-'));
   try {
@@ -138,12 +148,14 @@ try {
     rmSync(deploy, { force: true, recursive: true });
   }
   // The CLI extracts these modules outside the npm package's module scope.
-  writeFileSync(join(stage, 'codex/package.json'), JSON.stringify({ type: 'module' }));
+  for (const dir of ['agent', 'codex']) {
+    writeFileSync(join(stage, dir, 'package.json'), JSON.stringify({ type: 'module' }));
+  }
   copy('mobile/parts.mjs', 'parts.mjs');
   copy('mobile/bootstrap.mjs', 'gleam.mjs');
   chmodSync(join(stage, 'gleam.mjs'), 0o755);
   copy('mobile/README.md', 'README.md');
-  copy('mobile/skills/gleam', 'skills/gleam');
+  copy('mobile/skills', 'skills');
   for (const skill of ['mockup', 'report', 'design']) {
     copy('node_modules/@nkzw/design/skills/' + skill, 'skills/' + skill);
   }

@@ -57,11 +57,13 @@ const repo: Repo = {
   branch: 'main',
   dirty: true,
   files: changes,
+  label: 'Snowboard Trip',
   latest: null,
   revision: 'offline',
   root: 'Snowboard Trip',
   scope: 'working',
   threadCommits: 0,
+  threadFiles: [],
   threadId: 'forecast',
   upstream: null,
 };
@@ -145,7 +147,7 @@ export function ForecastChanges({ select }: { select: (path: string) => void }) 
             onOpen={(target) => {
               select(target.path ?? changes[0].path);
             }}
-            repo={repo}
+            repos={[repo]}
           />
           <p>
             Choose <strong>Expand</strong> to review the changes in Codiff, or select a file to open

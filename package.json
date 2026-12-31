@@ -1,6 +1,6 @@
 {
   "name": "gleam",
-  "version": "1.0.0-beta.2",
+  "version": "1.0.0-beta.3",
   "private": true,
   "description": "Think, Explore, Review",
   "type": "module",
@@ -33,6 +33,7 @@
     "@phosphor-icons/react": "2.1.10",
     "@pierre/words": "0.3.0",
     "@tiptap/pm": "3.35.3",
+    "parse5": "8.1.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "react-fate": "3.10.0",

@@ -5,7 +5,7 @@ import { RequestError } from './catalog.mjs';
 export async function phone(
   db,
   req,
-  { asset, chat, iconFor, json, proxy, send },
+  { asset, chat, iconFor, json, proxy, send, stream },
   device = 'legacy',
 ) {
   if (device === 'invite' && req.method === 'POST' && req.url === '/v1/pair') {
@@ -40,6 +40,9 @@ export async function phone(
       throw new RequestError('Invalid chat request.');
     }
     try {
+      if (payload.stream === true && stream) {
+        return await stream(payload.sealed);
+      }
       return send(200, { sealed: await chat(payload.sealed) });
     } catch {
       throw new RequestError('Mac unavailable.', 503);

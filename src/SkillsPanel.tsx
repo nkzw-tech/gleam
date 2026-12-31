@@ -1,8 +1,8 @@
 import { SearchField, Switch } from '@nkzw/design';
 import { useEffect, useState } from 'react';
-import type { Skill } from '../codex/types.ts';
+import type { Skill } from '../agent/protocol.ts';
 import { skillKey, visibility } from './skillVisibility.ts';
-import { rpc, settings, useWindow, useWorkspace } from './state.ts';
+import { rpc, settings, useDirectory, useWindow, useWorkspace } from './state.ts';
 
 const groups = {
   admin: 'Organization',
@@ -20,8 +20,8 @@ export function SkillsPanel() {
   const {
     home,
     preferences: { skillVisibility },
-    threads,
   } = useWorkspace();
+  const threads = useDirectory();
   const cwd = threads[active]?.cwd || home;
   const [query, search] = useState('');
   const [list, setList] = useState<Array<Skill>>();

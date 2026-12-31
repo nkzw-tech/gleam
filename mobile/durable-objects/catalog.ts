@@ -2,12 +2,13 @@ import { Buffer } from 'node:buffer';
 import { DurableObject } from 'cloudflare:workers';
 import { defineDurableObject } from 'void/durable';
 import { Catalog, RequestError, maxFeedbackBytes } from '../catalog.mjs';
+import { privateHeaders } from '../catalog.mjs';
 import { database, failure, json, send } from '../cloud.mjs';
 import { phone } from '../phone.mjs';
 
 class CatalogObject extends DurableObject {
   private db = new Catalog(database(this.ctx.storage));
-  private waiting = new Map<string, (value: string | null) => void>();
+  private waiting = new Map<string, (value: string | null, more?: boolean) => void>();
 
   private notify(db: Catalog) {
     const socket = this.ctx.getWebSockets(db.agent)[0];
@@ -40,6 +41,7 @@ class CatalogObject extends DurableObject {
       if (typeof data.chat === 'string') {
         this.waiting.get(agent + ':' + data.chat)?.(
           typeof data.sealed === 'string' ? data.sealed : null,
+          data.more === true,
         );
       } else if (typeof data.directory === 'string') {
         db.directory(data.directory);
@@ -59,7 +61,7 @@ class CatalogObject extends DurableObject {
     }
   }
 
-  private chat(db: Catalog, sealed: string) {
+  private chat(db: Catalog, sealed: string, emit?: (value: string) => void) {
     const socket = this.ctx.getWebSockets(db.agent)[0];
     if (!socket) {
       throw new Error('Offline');
@@ -67,7 +69,11 @@ class CatalogObject extends DurableObject {
     const chat = crypto.randomUUID();
     return new Promise<string>((resolve, reject) => {
       const timeout = setTimeout(() => finish(null), 12_000);
-      const finish = (value: string | null) => {
+      const finish = (value: string | null, more = false) => {
+        if (emit && value && more) {
+          emit(value);
+          return;
+        }
         clearTimeout(timeout);
         this.waiting.delete(db.agent + ':' + chat);
         if (value) {
@@ -77,7 +83,7 @@ class CatalogObject extends DurableObject {
         }
       };
       this.waiting.set(db.agent + ':' + chat, finish);
-      socket.send(JSON.stringify({ chat, sealed }) + '\n');
+      socket.send(JSON.stringify({ chat, sealed, stream: !!emit }) + '\n');
     });
   }
 
@@ -164,6 +170,37 @@ class CatalogObject extends DurableObject {
             type === 'image/png'
               ? send(200, { asset: 'icon', digest: body })
               : send(status, body, type),
+          stream: (sealed: string) => {
+            const encoder = new TextEncoder();
+            let closed = false;
+            const body = new ReadableStream<Uint8Array>({
+              cancel() {
+                closed = true;
+              },
+              start: (controller) => {
+                const emit = (frame: string) => {
+                  if (!closed) {
+                    controller.enqueue(encoder.encode(JSON.stringify({ sealed: frame }) + '\n'));
+                  }
+                };
+                void this.chat(db, sealed, emit)
+                  .then((last) => {
+                    emit(last);
+                    if (!closed) {
+                      controller.close();
+                    }
+                  })
+                  .catch((error) => {
+                    if (!closed) {
+                      controller.error(error);
+                    }
+                  });
+              },
+            });
+            return new Response(body, {
+              headers: { ...privateHeaders, 'content-type': 'application/x-ndjson' },
+            });
+          },
         },
         request.headers.get('x-gleam-device') ?? 'legacy',
       );

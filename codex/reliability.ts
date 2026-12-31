@@ -1,4 +1,5 @@
-import type { Request } from './types.ts';
+import { setTimeout as delay } from 'node:timers/promises';
+import type { Request } from '../agent/protocol.ts';
 
 // The daemon may predate the CLI on PATH. This is the version we exercise in
 // integration tests, not a claim that every earlier release lacks every method.
@@ -50,19 +51,35 @@ export class Ancestry {
   async discover(
     id: string,
     read: (id: string) => Promise<{ id: string; parentThreadId?: string | null }>,
+    reroute?: () => void,
+    pending: () => boolean = () => true,
   ) {
     const seen = new Set<string>();
-    for (let n = 0; n < 32; n++) {
+    for (let n = 0; n < 32 && pending(); n++) {
       const current = this.root(id);
       if (seen.has(current)) {
         return;
       }
       seen.add(current);
-      const thread = await read(current);
-      if (thread.id !== current || !thread.parentThreadId) {
+      let thread;
+      try {
+        thread = await read(current);
+      } catch {
+        if (!pending()) {
+          return;
+        }
+        await delay(500, undefined, { ref: false });
+        if (!pending()) {
+          return;
+        }
+        thread = await read(current);
+      }
+      if (!pending() || thread.id !== current || !thread.parentThreadId) {
         return;
       }
       this.remember(current, thread.parentThreadId);
+      // Each edge is useful even if the next ancestor cannot be read.
+      reroute?.();
     }
   }
 }

@@ -1,16 +1,33 @@
-import type { Item } from '../codex/types.ts';
-import type { Message } from './state.ts';
+import { observeDelivery } from '../codex/delivery.ts';
+export { isUncertainDelivery } from '../codex/delivery.ts';
+import type { Item } from '../agent/protocol.ts';
+import type { Message, Submission } from './workspaceModel.ts';
+export type { Submission } from './workspaceModel.ts';
+
+// A local follow-up may be in both stores if the app quit after dispatch.
+// Outbox ownership wins until Codex confirms the receipt or the user intervenes.
+export function recoverDelivery(queue: Array<Message>, outbox: Array<Submission>, draft: string) {
+  const uncertain = new Set(
+    outbox
+      .values()
+      .filter((m) => m.clientId)
+      .map((m) => m.key),
+  );
+  return {
+    queue: queue.filter((m) => !uncertain.has(m.key)),
+    recover: outbox.filter(
+      (m) => !m.turnId && (m.clientId || (!queue.some((q) => q.key === m.key) && m.text !== draft)),
+    ),
+  };
+}
 
 // A prompt can legitimately repeat. Only receipts after this send's starting
 // point count, and each user item can acknowledge at most one submission.
-export type Submission = Message & {
-  after?: string | null;
-  clientId?: string;
-  queued?: boolean;
-  turnId?: string;
-};
-
-export function outstanding(messages: Array<Submission>, items: Array<Item>) {
+export function outstanding(
+  messages: Array<Submission>,
+  items: Array<Item>,
+  queue?: ReadonlyArray<{ clientId: string }>,
+) {
   if (!messages.length) {
     return messages;
   }
@@ -20,8 +37,9 @@ export function outstanding(messages: Array<Submission>, items: Array<Item>) {
   const remaining: Array<Submission> = [];
   for (const message of messages) {
     const { after, text, turnId } = message;
-    if (message.clientId) {
-      if (!items.some((item) => item.type === 'user' && item.clientId === message.clientId)) {
+    const { clientId } = message;
+    if (clientId) {
+      if (observeDelivery('sending', clientId, items, queue) === 'sending') {
         remaining.push(message);
       }
       continue;

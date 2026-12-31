@@ -4,7 +4,7 @@ extension Color {
     static let unreadChat = gleamColor(light: 0x0173f5, dark: 0x79affe)
     static let openChoices = gleamColor(light: 0xe5aa00, dark: 0xffda56)
 
-    fileprivate static func gleamColor(light: Int, dark: Int) -> Color {
+    static func gleamColor(light: Int, dark: Int) -> Color {
         Color(uiColor: UIColor { traits in
             let hex = traits.userInterfaceStyle == .dark ? dark : light
             return UIColor(red: CGFloat(hex >> 16) / 255, green: CGFloat(hex >> 8 & 255) / 255,
@@ -56,6 +56,43 @@ struct GleamBackground: View {
     }
 }
 
+// Resolved sRGB stops from the desktop .markBox in src/app.css. The last
+// color is the sheet tinted with 10% of the accent, behind full-color art.
+struct IconPalette {
+    let top, middle, bottom, sheet: Color
+
+    init(_ accent: GleamAccent) {
+        typealias Stops = (Int, Int, Int, Int)
+        let (light, dark): (Stops, Stops) = switch accent {
+        case .blue:   ((0x69a5fc, 0x0073f5, 0x2b56bf, 0xe6f1fe), (0x79a6e7, 0x3678d7, 0x385baa, 0x1f2631))
+        case .purple: ((0xb08ef4, 0x8e4ee9, 0x6841b8, 0xf4edfd), (0xac95df, 0x8860cb, 0x654da2, 0x282430))
+        case .pink:   ((0xe87aaf, 0xd2238a, 0x962a89, 0xfae9f3), (0xd887ac, 0xbd4a85, 0x8a3d7f, 0x2d2129))
+        case .red:    ((0xf37a79, 0xdf1c38, 0xa61e62, 0xfce8eb), (0xdf8886, 0xc74a4e, 0x963962, 0x2e2124))
+        case .orange: ((0xd99063, 0xc15800, 0x9c3942, 0xf9eee3), (0xd99063, 0xc15700, 0x9c3841, 0x2d2319))
+        case .green:  ((0x6cb27c, 0x008c3c, 0x007164, 0xe3f3eb), (0x68b97b, 0x009639, 0x007869, 0x162922))
+        case .teal:   ((0x3db6a9, 0x009182, 0x006d85, 0xddf4f2), (0x42baad, 0x009687, 0x007189, 0x112929))
+        }
+        top = .gleamColor(light: light.0, dark: dark.0)
+        middle = .gleamColor(light: light.1, dark: dark.1)
+        bottom = .gleamColor(light: light.2, dark: dark.2)
+        sheet = .gleamColor(light: light.3, dark: dark.3)
+    }
+
+    var gradient: LinearGradient {
+        LinearGradient(stops: [
+            .init(color: top, location: 0),
+            .init(color: middle, location: 0.56),
+            .init(color: bottom, location: 1)
+        ], startPoint: .init(x: 0.28, y: -0.10), endPoint: .init(x: 0.72, y: 1.10))
+    }
+}
+
+extension RoundedRectangle {
+    static func appIcon(_ size: CGFloat) -> Self {
+        Self(cornerRadius: size * 0.31, style: .continuous)
+    }
+}
+
 private struct GleamFeather: Shape {
     func path(in rect: CGRect) -> Path {
         let scale = min(rect.width, rect.height) / 64
@@ -81,15 +118,15 @@ struct GleamMark: View {
         GleamFeather()
             .fill(LinearGradient(colors: [
                 Color(red: 0.43, green: 0.38, blue: 0.92),
-                Color(red: 0.76, green: 0.35, blue: 0.62),
-                Color(red: 0.45, green: 0.25, blue: 0.64),
+                Color(red: 0.22, green: 0.43, blue: 1),
+                Color(red: 0.29, green: 0.16, blue: 0.85),
                 Color(red: 0.20, green: 0.22, blue: 0.51),
             ], startPoint: .topLeading, endPoint: .bottomTrailing))
             .padding(size * 0.08)
             .frame(width: size, height: size)
             .background(LinearGradient(colors: [.white, Color(red: 0.92, green: 0.9, blue: 0.99)],
                                        startPoint: .top, endPoint: .bottomTrailing),
-                        in: RoundedRectangle(cornerRadius: size * 0.24))
+                        in: RoundedRectangle.appIcon(size))
             .shadow(color: .indigo.opacity(0.10), radius: 1, y: 1)
             .accessibilityHidden(true)
     }
@@ -97,24 +134,13 @@ struct GleamMark: View {
 
 struct GleamTitle<Trailing: View>: View {
     let title: String
-    var brand = false
-    var count = 0
     @ViewBuilder var trailing: () -> Trailing
     var body: some View {
         HStack(spacing: 9) {
-            if brand { GleamMark() }
             Text(title)
                 .font(.largeTitle.bold())
                 .tracking(-1)
                 .accessibilityAddTraits(.isHeader)
-            if count > 0 {
-                Text(count, format: .number)
-                    .font(.subheadline.bold()).monospacedDigit()
-                    .foregroundStyle(.tint)
-                    .padding(.horizontal, 8).padding(.vertical, 3)
-                    .background(.tint.opacity(0.12), in: Capsule())
-                    .accessibilityLabel("\(count) unread")
-            }
             Spacer(minLength: 4)
             trailing()
         }
@@ -197,6 +223,17 @@ struct HomeWallpaper: View {
 enum GleamAccent: String, CaseIterable {
     case blue, purple, pink, red, orange, green, teal
 
+    var menuLabel: some View {
+        Label {
+            Text(rawValue.capitalized)
+        } icon: {
+            // Menus tint template symbols with the current accent, including the other colors.
+            if let dot = UIImage(systemName: "circle.fill") {
+                Image(uiImage: dot.withTintColor(UIColor(color), renderingMode: .alwaysOriginal))
+            }
+        }
+    }
+
     var color: Color {
         let pair: (Int, Int) = switch self {
         case .blue: (0x005ecd, 0x93beff)
@@ -247,11 +284,7 @@ struct AccentMenu: View {
             )) {
                 Text("Automatic").tag("")
                 ForEach(GleamAccent.allCases, id: \.self) { accent in
-                    Label {
-                        Text(accent.rawValue.capitalized)
-                    } icon: {
-                        Image(systemName: "circle.fill").symbolRenderingMode(.palette).foregroundStyle(accent.color)
-                    }.tag(accent.rawValue)
+                    accent.menuLabel.tag(accent.rawValue)
                 }
             }.pickerStyle(.inline)
         } label: {

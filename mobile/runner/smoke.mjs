@@ -205,7 +205,7 @@ try {
   if (model) {
     /** @type {typeof import('../claude-channel.mjs')} */
     const { connectClaude } = await import('./' + runtime + '/mobile/claude-channel.mjs');
-    /** @type {import('../../codex/types.ts').CodexEvent[]} */
+    /** @type {import('../../agent/protocol.ts').AgentEvent[]} */
     const events = [];
     const connect = () =>
       connectClaude(
@@ -218,7 +218,7 @@ try {
     try {
       assert.ok(
         (await client.call('models', {})).some(
-          /** @param {import('../../codex/types.ts').Model} m */ (m) => m.id === 'claude:sonnet',
+          /** @param {import('../../agent/protocol.ts').Model} m */ (m) => m.id === 'claude:sonnet',
         ),
       );
       const chat = await client.call('create', {
@@ -237,7 +237,7 @@ try {
           if (
             !result.active &&
             result.items.filter(
-              /** @param {import('../../codex/types.ts').Item} row */ (row) =>
+              /** @param {import('../../agent/protocol.ts').Item} row */ (row) =>
                 row.type === 'assistant' && row.text === 'Fixture',
             ).length === count
           ) {
@@ -287,7 +287,7 @@ try {
       for (let i = 0; ; i++) {
         const { threads } = await client.call('list', {});
         const other = threads.find(
-          /** @param {import('../../codex/types.ts').Thread} t */ (t) => t.id !== chat.id,
+          /** @param {import('../../agent/protocol.ts').Thread} t */ (t) => t.id !== chat.id,
         );
         if (other) {
           await read(other.id, 1);

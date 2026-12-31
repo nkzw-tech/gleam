@@ -55,6 +55,9 @@ window.addEventListener('message', (event) => {
     />,
   );
 });
+// The host can mount the frame while switching panels. Accept diffs only
+// once the listener is installed, independent of the iframe load event.
+parent.postMessage({ type: 'gleam:review-ready' }, shellOrigin);
 window.addEventListener('keydown', (event) => {
   if (
     event.key === 'Escape' &&

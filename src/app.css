@@ -262,22 +262,89 @@ body:has(.nkzw-backdrop) .studio :is(.navTools, .top, .reviewHead, .padHead),
   width: 30px;
   height: 30px;
 }
-.studio .usageButton span {
-  width: 17px;
-  height: 17px;
-  mask: radial-gradient(circle closest-side, transparent 64%, black 71%);
+.studio :is(.usageButton, .usageDetails) [data-agent='codex'] {
+  --usage-color: var(--nkzw-accent-fill);
+}
+.studio:is([data-nkzw-accent='orange'], [data-nkzw-accent='red'])
+  :is(.usageButton, .usageDetails)
+  [data-agent='codex'] {
+  --usage-color: light-dark(#1672ed, #85b7ff);
+}
+.studio :is(.usageButton, .usageDetails) [data-agent='claude'] {
+  --usage-color: light-dark(#d36640, #ff9d74);
 }
 .studio .usageDetails {
   display: grid;
-  width: min(222px, var(--available-width));
-  gap: 16px;
+  width: min(284px, var(--available-width));
+  gap: 12px;
   padding: 16px;
+  font-size: 13px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+}
+.studio .usageHeader,
+.studio .usageSummary {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.studio .usageHeader > div {
+  display: grid;
+  flex: 1;
+  gap: 8px;
+}
+.studio .usageSummary {
+  gap: 6px;
+}
+.studio .usageSummary .agentMark {
+  width: 16px;
+  height: 16px;
+  background: var(--usage-color);
+}
+.studio .usageSummary strong:last-child {
+  margin-left: auto;
+}
+.studio .usagePeriods {
+  display: grid;
+  gap: 6px;
+}
+.studio .usageWindow {
+  display: grid;
+  grid-template-columns: auto 1fr 32px;
+  column-gap: 6px;
+  row-gap: 4px;
+  font-size: 12px;
+}
+.studio .usageWindow strong {
+  grid-column: 3;
+  text-align: right;
 }
 .studio .usageDetails small {
-  display: block;
-  margin-top: 4px;
   color: var(--mut);
-  font-size: 12px;
+  font-size: 11.5px;
+}
+.studio .usageWindow small {
+  text-align: right;
+}
+.studio .usageWindow .nkzw-progress {
+  grid-column: 1 / -1;
+  --nkzw-accent-fill: var(--usage-color);
+  --nkzw-progress-rail: var(--bd);
+}
+.studio .usageWindow .nkzw-progress span {
+  position: absolute;
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+.studio .usageWindow progress {
+  height: 6px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .studio .usageButton circle {
+    transition: stroke-dasharray var(--nkzw-duration-normal) var(--nkzw-ease);
+  }
 }
 .studio .groupEntry > .navButton {
   padding: 4px 31px 4px 9px;
@@ -317,7 +384,7 @@ body:has(.nkzw-backdrop) .studio :is(.navTools, .top, .reviewHead, .padHead),
 .studio .groupEntry:not(:hover) .threadLimit:not(:focus-visible) > :is(.threadCount, svg) {
   visibility: hidden;
 }
-.studio .threadLimit:has(.replyBadge) .threadCount {
+.studio .threadLimit:has(.threadBadge) .threadCount {
   display: none;
 }
 .studio .threadLimit .threadStatus {
@@ -370,20 +437,23 @@ body:has(.nkzw-backdrop) .studio :is(.navTools, .top, .reviewHead, .padHead),
   flex: none;
   margin-left: auto;
 }
-.studio .navEntry > .navButton:has(.replyBadge) {
+.studio .navButton .threadStatus + .threadStatus {
+  margin-left: 0;
+}
+.studio .navEntry > .navButton:has(.threadStatus:last-child .threadBadge):not(:has(+ .choiceDot)) {
   padding-right: 6px;
 }
-.studio .replyBadge {
+.studio .threadBadge {
   color: var(--nkzw-accent);
   background: color-mix(in srgb, var(--nkzw-accent-fill) 12%, transparent);
   font-size: 11px;
   padding: 2px 7px;
 }
-.studio .replyBadge .nkzw-text-shimmer {
+.studio .threadBadge .nkzw-text-shimmer {
   --nkzw-shimmer-ink: var(--nkzw-accent);
   --nkzw-shimmer-light: white;
 }
-.studio .navButton .threadStatus:not(:has(.replyBadge)) {
+.studio .navButton .threadStatus:not(:has(.threadBadge)) {
   position: absolute;
   right: 1px;
   top: 50%;
@@ -989,7 +1059,7 @@ body:has(.nkzw-backdrop) .studio :is(.navTools, .top, .reviewHead, .padHead),
 .studio .activity > summary > svg {
   flex: none;
 }
-.studio .activity > div {
+.studio details.activity > div {
   padding: 4px 0 0 20px;
 }
 .studio .activityLine {
@@ -1186,6 +1256,16 @@ body:has(.nkzw-backdrop) .studio :is(.navTools, .top, .reviewHead, .padHead),
 }
 .studio .artifact .nkzw-button {
   font-size: 12px;
+}
+.studio .inlineVisual {
+  width: 100%;
+  min-width: 0;
+}
+.studio .inlineVisual .artifactFrame {
+  border-radius: 0;
+}
+.studio .inlineVisual .artifactFrame iframe {
+  background: transparent;
 }
 .studio .artifactSpace {
   /* Keep the mockup navigation and choice bar within the frame. */
@@ -1386,6 +1466,9 @@ body:has(.nkzw-backdrop) .studio :is(.navTools, .top, .reviewHead, .padHead),
   font-size: var(--nkzw-size);
   max-height: min(140px, 28cqh);
   overflow: auto;
+}
+.studio .sendIssue:has(.usageWindow) {
+  max-height: min(260px, 42cqh);
 }
 .studio .sendIssue button {
   flex: none;
@@ -1662,4 +1745,65 @@ body:has(.nkzw-backdrop) .studio :is(.navTools, .top, .reviewHead, .padHead),
   color: var(--mut);
   width: 28px;
   height: 28px;
+}
+
+.studio .actionTarget {
+  color: inherit;
+  max-width: 100%;
+  text-align: left;
+  cursor: pointer;
+  padding: 0;
+  font: inherit;
+}
+.studio .actionTarget:is(:hover, :focus-visible) {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.studio .actionInspector,
+.studio .inlineIssue {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  margin-block: 4px;
+  background: var(--nkzw-subtle);
+  border-radius: var(--nkzw-radius);
+  color: var(--nkzw-text);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  min-width: 0;
+}
+.studio .inlineIssue {
+  flex: 1;
+  --usage-color: var(--nkzw-accent-fill);
+}
+.studio .actionInspector pre {
+  white-space: pre-wrap;
+  font: 12px/1.55 var(--nkzw-mono);
+  max-height: 320px;
+  overflow: auto;
+  margin: 0;
+}
+.studio .savedPhoto {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  margin-block: 8px;
+}
+.studio .savedPhoto > button {
+  max-width: 100%;
+}
+.studio .savedPhoto > button > img {
+  display: block;
+  max-width: min(100%, 340px);
+  max-height: 216px;
+  border-radius: var(--nkzw-panel-radius);
+}
+.studio .savedPhoto .chatImages {
+  width: 100%;
+  min-width: 0;
+}
+.studio .contextCounts dd {
+  font-variant-numeric: tabular-nums;
 }

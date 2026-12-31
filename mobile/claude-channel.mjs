@@ -7,7 +7,7 @@ import WebSocket, { createWebSocketStream } from 'ws';
 export const claudeSocket = (data) => join(data, 'Claude', 'v1.sock');
 
 // One connection per client. Never replay a write across reconnects.
-/** @param {string} data @param {(event:import('../codex/types.ts').CodexEvent)=>void} emit @param {()=>void} disconnected @param {{url:string,token:string}} [remote] */
+/** @param {string} data @param {(event:import('../agent/protocol.ts').AgentEvent)=>void} emit @param {()=>void} disconnected @param {{url:string,token:string}} [remote] */
 export function connectClaude(data, emit, disconnected, remote) {
   const ws = remote
     ? new WebSocket(new URL('/claude', remote.url), {

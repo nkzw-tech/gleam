@@ -20,7 +20,7 @@ test('Claude sessions preserve tool calls, turn boundaries and archive state acr
     await mkdir(project, { recursive: true });
     const ids = Array.from({ length: 10 }, () => randomUUID());
     const messages = [
-      [text('Check it'), text('<gleam_context>reference</gleam_context>')],
+      [text('Check it')],
       [{ id: 'tool', input: { command: 'pwd' }, name: 'Bash', type: 'tool_use' }],
       [{ content: 'output', tool_use_id: 'tool', type: 'tool_result' }],
       [text('Checked')],
@@ -51,6 +51,7 @@ test('Claude sessions preserve tool calls, turn boundaries and archive state acr
     });
     await writeFile(join(project, sessionId + '.jsonl'), messages.join('\n') + '\n');
     const original = await history.read(id);
+    assert.equal((await history.read(id)).items, original.items);
     assert.equal(original.model, 'claude:sonnet');
     assert.deepEqual(
       original.items.map(({ type }) => type),
@@ -58,6 +59,9 @@ test('Claude sessions preserve tool calls, turn boundaries and archive state acr
     );
     assert.equal(original.items[0].text, 'Check it');
     assert.equal(original.items[1].status, 'completed');
+    const target = { itemId: 'tool', threadId: id, turnId: ids[0] };
+    assert.deepEqual(await history.inspect(target), { output: 'output' });
+    assert.equal(await history.inspect({ ...target, turnId: ids[8] }), undefined);
     assert.deepEqual(
       original.items.map(({ turnId }) => turnId),
       [ids[0], ids[0], ids[0], ids[8], ids[8]],
@@ -85,6 +89,8 @@ test('Claude sessions preserve tool calls, turn boundaries and archive state acr
     await history.delete(fork.id);
     assert.deepEqual(await history.list(false, [fork.id]), []);
     assert.deepEqual((await history.read(id)).items, original.items);
+    await writeFile(join(project, sessionId + '.jsonl'), messages.slice(0, 4).join('\n') + '\n');
+    assert.equal((await history.read(id)).items.length, 3);
   } finally {
     vi.unstubAllEnvs();
     await rm(home, { force: true, recursive: true });

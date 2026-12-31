@@ -151,8 +151,12 @@ struct ContentHost: View {
         }
         .background {
             if !immersive || compact {
-                Rectangle().fill(.ultraThinMaterial)
-                    .mask(LinearGradient(colors: [.black, .black, .clear], startPoint: .top, endPoint: .bottom))
+                Rectangle().fill(compact ? Material.regular : .ultraThin)
+                    .mask(LinearGradient(stops: [
+                        .init(color: .black, location: 0),
+                        .init(color: .black, location: compact ? 0.8 : 0.5),
+                        .init(color: .clear, location: 1)
+                    ], startPoint: .top, endPoint: .bottom))
                     .padding(.bottom, -18).ignoresSafeArea(edges: .top).allowsHitTesting(false)
             }
         }
@@ -335,6 +339,11 @@ struct FeedbackSheet: View {
                 Section {
                     if !item.direct { Text(item.title).font(.headline) }
                     if editable {
+                        if let draft, !draft.references.isEmpty, let thread = item.threadID {
+                            ReferenceStrip(references: draft.references, thread: thread) { id in
+                                store.updateReferences(item, removing: id)
+                            }.disabled(draft.queued != nil)
+                        }
                         TextField(ChatDetail.messagePlaceholder, text: Binding(
                             get: { draft?.message ?? "" },
                             set: {
@@ -346,8 +355,8 @@ struct FeedbackSheet: View {
                         .focused($focus)
                         .accessibilityIdentifier("agent-message")
                         .disabled(draft?.queued != nil)
-                        if item.direct && (draft?.message.utf8.count ?? 0) > 32768 {
-                            Text("Keep the message under 32 KB.").foregroundStyle(.secondary)
+                        if draft?.overLimit == true {
+                            Text("Keep the message and references under 32 KB.").foregroundStyle(.secondary)
                         }
                     } else {
                         Text("Choose a design or leave a comment in the review.")

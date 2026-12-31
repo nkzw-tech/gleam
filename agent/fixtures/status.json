@@ -1,0 +1,25 @@
+{
+  "capabilities": {
+    "claude": {
+      "commandOutput": true,
+      "imageHistory": false,
+      "sharedQueue": false,
+      "steer": false,
+      "toolDetails": false
+    },
+    "codex": {
+      "commandOutput": true,
+      "imageHistory": true,
+      "sharedQueue": true,
+      "steer": true,
+      "toolDetails": true
+    }
+  },
+  "protocolVersion": 1,
+  "statuses": {
+    "active": { "activeFlags": [], "type": "active" },
+    "idle": { "type": "idle" },
+    "waitingApproval": { "activeFlags": ["waitingOnApproval"], "type": "active" },
+    "waitingInput": { "activeFlags": ["waitingOnUserInput"], "type": "active" }
+  }
+}

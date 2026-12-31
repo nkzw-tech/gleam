@@ -1,8 +1,8 @@
 import { constants, accessSync, statSync } from 'node:fs';
 import { delimiter, join, isAbsolute } from 'node:path';
+import type { CallAgent, AgentAPI } from '../agent/protocol.ts';
 import { runner } from '../codex/runner.ts';
 import { controlSocket } from '../codex/transport.ts';
-import type { CallCodex, CodexAPI } from '../codex/types.ts';
 import type { AgentMode, AgentConfig } from './bridge.ts';
 
 function executable(name: string) {
@@ -71,13 +71,13 @@ const empty = {
   requests: [],
   skills: [],
   usage: undefined,
-} satisfies Partial<{ [K in keyof CodexAPI]: CodexAPI[K]['result'] }>;
-export const disabledCodex: CallCodex = async <M extends keyof CodexAPI>(
+} satisfies Partial<{ [K in keyof AgentAPI]: AgentAPI[K]['result'] }>;
+export const disabledCodex: CallAgent = async <M extends keyof AgentAPI>(
   method: M,
-  params: CodexAPI[M]['params'],
+  params: AgentAPI[M]['params'],
 ) => {
   if (!Object.hasOwn(empty, method) || 'threadId' in params || 'parentId' in params) {
     throw Error('Choose an available agent in Settings.');
   }
-  return empty[method as keyof typeof empty] as CodexAPI[M]['result'];
+  return empty[method as keyof typeof empty] as AgentAPI[M]['result'];
 };

@@ -336,6 +336,21 @@ void test(
     assert.equal(frame.sealed, sealed);
     socket.send(JSON.stringify({ chat: frame.chat, sealed }));
     assert.deepEqual(await (await chat).json(), { sealed });
+
+    // The first update must be readable before the relay finishes the listen.
+    const listening = receive();
+    const live = request('chat', { sealed, stream: true });
+    const ticket = await listening;
+    assert.equal(ticket.stream, true);
+    const last = randomBytes(48).toString('base64');
+    socket.send(JSON.stringify({ chat: ticket.chat, more: true, sealed }));
+    const response = await live;
+    assert.equal(response.headers.get('content-type'), 'application/x-ndjson');
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    assert.equal((await reader.read()).value, JSON.stringify({ sealed }) + '\n');
+    socket.send(JSON.stringify({ chat: ticket.chat, sealed: last }));
+    assert.equal((await reader.read()).value, JSON.stringify({ sealed: last }) + '\n');
+    assert.ok((await reader.read()).done);
     const pending = receive();
     const sent = await (await request('messages', { sealed })).json();
     assert.equal((await pending)[0].receipt, sent.receipt);

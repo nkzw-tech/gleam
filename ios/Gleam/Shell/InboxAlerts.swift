@@ -29,7 +29,9 @@ final class CompletionBanners: NSObject, UNUserNotificationCenterDelegate {
 
     static func schedule() {
         BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: identifier)
-        guard enabled || UserDefaults.standard.bool(forKey: "gleam.widgetFeeds") else { return }
+        guard enabled || UserDefaults.standard.bool(forKey: "gleam.widgetFeeds") ||
+              UserDefaults.standard.bool(forKey: "gleam.chatWidgets") ||
+              UserDefaults.standard.bool(forKey: "gleam.activityPlaced") else { return }
         let request = BGAppRefreshTaskRequest(identifier: identifier)
         request.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
         try? BGTaskScheduler.shared.submit(request)
@@ -45,7 +47,7 @@ final class CompletionBanners: NSObject, UNUserNotificationCenterDelegate {
         guard UIApplication.shared.applicationState == .background else { return }
         let content = UNMutableNotificationContent()
         content.title = items.count == 1 ? first.title : "\(items.count) new items"
-        content.body = items.count == 1 ? first.subtitle : "Open your Gleam inbox."
+        content.body = items.count == 1 ? first.subtitle : "Open Published items in Gleam."
         content.sound = .default
         content.badge = NSNumber(value: count)
         try? await UNUserNotificationCenter.current().add(
@@ -59,7 +61,7 @@ struct NotificationSetting: View {
     @AppStorage(InboxAlerts.preference) private var enabled = false
     @State private var denied = false
     var body: some View {
-        Toggle("Inbox and chat notifications", isOn: Binding(get: { enabled }, set: { value in
+        Toggle(isOn: Binding(get: { enabled }, set: { value in
             Task {
                 let center = UNUserNotificationCenter.current()
                 if value {
@@ -74,7 +76,10 @@ struct NotificationSetting: View {
                 }
                 InboxAlerts.schedule()
             }
-        }))
+        })) {
+            SettingsLabel("Notifications", "bell.fill", .red)
+        }
+        .accessibilityHint("Notifications for publications and chats")
         if denied, let url = URL(string: UIApplication.openSettingsURLString) {
             Link("Allow notifications in Settings", destination: url)
         }

@@ -6,6 +6,7 @@ struct Entry: TimelineEntry {
     let date: Date
     let app: WidgetApp?
     let tile: Tile?
+    var scope: String?
 }
 
 struct Provider: AppIntentTimelineProvider {
@@ -20,16 +21,23 @@ struct Provider: AppIntentTimelineProvider {
     }
 
     func entry(_ configuration: ChooseWidget) -> Entry {
-        let parts = configuration.choice?.id.components(separatedBy: "/") ?? []
+        let scope = configuration.choice?.id
+        let parts = scope?.components(separatedBy: "/") ?? []
         let app = WidgetCatalog.read().first { $0.id == parts.first }
-        let tile = parts.count == 2 ? app?.tiles[parts[1]] : Tile(type: .launcher)
-        return Entry(date: Date(), app: app, tile: tile)
+        let date = Date()
+        var tile = parts.count == 2 ? app?.snapshot(parts[1], at: date) : Tile(type: .launcher)
+        if let scope, tile?.controls != nil { tile = tile?.applying(WidgetActions.pending(scope)) }
+        return Entry(date: date, app: app, tile: tile, scope: scope)
     }
 
     func timeline(for configuration: ChooseWidget, in context: Context) async -> Timeline<Entry> {
         let current = entry(configuration)
         var entries = [current]
-        if current.tile?.type == .countdown {
+        if let updates = current.app?.schedule {
+            for update in updates where update.at > current.date {
+                entries.append(Entry(date: update.at, app: current.app, tile: update.tile, scope: current.scope))
+            }
+        } else if current.tile?.type == .countdown {
             let calendar = Calendar.current
             for days in 1...7 {
                 if let date = calendar.date(byAdding: .day, value: days, to: calendar.startOfDay(for: current.date)) {
@@ -47,7 +55,7 @@ struct WidgetSurface: View {
 
     var body: some View {
         if let app = entry.app, let tile = entry.tile {
-            let card = TileView(app: app, tile: tile, family: family, now: entry.date)
+            let card = TileView(app: app, tile: tile, family: family, now: entry.date, scope: entry.scope)
             var target: URL {
                 var parts = URLComponents(url: app.url, resolvingAgainstBaseURL: false)
                 parts?.fragment = tile.route.map { String($0.dropFirst()) }
@@ -55,7 +63,7 @@ struct WidgetSurface: View {
             }
             card.privacySensitive().widgetURL(target).containerBackground(for: .widget) { card.backdrop }
         } else {
-            Label("Choose an app in Edit Widget", systemImage: "square.grid.2x2")
+            Label("Choose a widget in Edit Widget", systemImage: "square.grid.2x2")
                 .font(.caption).containerBackground(.background, for: .widget)
         }
     }
@@ -68,7 +76,7 @@ struct GleamWidgets: Widget {
             WidgetSurface(entry: entry)
         }
         .configurationDisplayName("Gleam apps")
-        .description("Open an app or see its latest information.")
+        .description("Show a widget from a chat or an app.")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .accessoryCircular, .accessoryRectangular, .accessoryInline])
     }
 }

@@ -209,3 +209,42 @@
     font-size: 11px;
   }
 }
+.gleamChangesGroup {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+.gleamChangesGroup + .gleamChangesGroup {
+  margin-top: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--nkzw-border);
+}
+.gleamRepoTitle {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 4px 8px 0;
+  min-width: 0;
+}
+.gleamRepoTitle strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.gleamRepoTitle span {
+  font-size: 12px;
+  color: var(--nkzw-muted);
+  flex: none;
+}
+.gleamRepoPicker {
+  min-width: 0;
+  max-width: 45%;
+  margin-right: 8px;
+}
+.gleamRepoPicker .nkzw-select {
+  max-width: 100%;
+}
+.repoDetails .gleamRepoPicker {
+  max-width: 100%;
+  margin: 8px 0;
+}

@@ -20,21 +20,29 @@ async function raster(
   img.src = src;
   await img.decode();
   const canvas = document.createElement('canvas');
-  canvas.width = canvas.height = 48;
+  // 18.5pt glyphs at 3x. Keep full-color images within the directory's artwork budget.
+  const template = !!project.icon && !project.icon.startsWith('data:image/');
+  const size = template ? 56 : 48;
+  canvas.width = canvas.height = size;
   const context = canvas.getContext('2d');
   if (!context) {
     return;
   }
-  context.drawImage(img, 0, 0, 48, 48);
+  const scale = size / Math.max(img.naturalWidth, img.naturalHeight);
+  const width = img.naturalWidth * scale;
+  const height = img.naturalHeight * scale;
+  context.imageSmoothingQuality = 'high';
+  context.drawImage(img, (size - width) / 2, (size - height) / 2, width, height);
   return {
     artwork: canvas.toDataURL('image/png').split(',')[1],
-    template: !!project.icon && !project.icon.startsWith('data:image/'),
+    template,
   };
 }
 
 export async function shareProjects(
   projects: ReadonlyArray<Project>,
   auto: boolean,
+  defaultTint: string,
   signal: AbortSignal,
 ) {
   if (!(await window.gleam.mobileProjects()) || signal.aborted) {
@@ -67,7 +75,7 @@ export async function shareProjects(
       local: !project.native,
       name,
       template: rendered?.template ?? true,
-      tint,
+      tint: tint ?? defaultTint,
     });
   }
   if (!signal.aborted) {

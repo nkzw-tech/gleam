@@ -152,6 +152,15 @@ export function createGleamServer({
           json: () => json(req),
           proxy: (item, path) => proxy(item, path, res, upstreamPort),
           send: (status, body, type) => send(res, status, body, type),
+          async stream(sealed) {
+            res.writeHead(200, { ...privateHeaders, 'content-type': 'application/x-ndjson' });
+            const last = await chat(sealed, scoped.agent, (frame) => {
+              if (!res.destroyed) {
+                res.write(JSON.stringify({ sealed: frame }) + '\n');
+              }
+            });
+            res.end(JSON.stringify({ sealed: last }) + '\n');
+          },
         },
         device,
       );

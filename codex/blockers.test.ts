@@ -3,45 +3,42 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'vite-plus/test';
-import { answerText, blockerReason } from './blocker.ts';
+import { answerText } from './blocker.ts';
 import { Blockers } from './blockers.ts';
 import { toItem } from './protocol.ts';
 
 const marker = '::blocked{reason="Please grant access."}';
 const text = 'I need access.\n\n' + marker;
-const item = { id: 'answer', phase: 'final_answer', text, type: 'agentMessage' };
+const item = {
+  contentItems: [
+    {
+      text: JSON.stringify({ kind: 'blocked', reason: 'Please grant access.' }),
+      type: 'inputText',
+    },
+  ],
+  id: 'answer',
+  success: true,
+  tool: 'gleam_blocked',
+  type: 'dynamicToolCall',
+};
 const threadId = 'chat';
 const done = { id: 'one', items: [], status: 'completed' };
 
-test('only a standalone terminal directive in a final reply counts', () => {
-  assert.equal(toItem(item, 'one', new Map())?.text, 'I need access.');
-  for (let end = 1; end <= marker.length; end++) {
-    assert.equal(
-      answerText('I need access.\n\n' + marker.slice(0, end), 'final_answer', true),
-      'I need access.',
-    );
-  }
+test('prose cannot block a turn or resolve a review', () => {
   for (const source of [
-    'I am blocked',
-    'Try ' + marker,
-    marker + '\nmore',
-    '    ' + marker,
-    '~~~\n' + marker + '\n~~~',
-    '::blocked{reason="  "}',
-    '::blocked{reason=invalid}',
-  ]) {
-    assert.equal(blockerReason(source), undefined);
-    assert.equal(answerText(source), source);
-  }
-  assert.equal(blockerReason(text, 'commentary'), undefined);
-  assert.equal(
-    toItem(
-      { content: [{ text, type: 'text' }], id: 'prompt', type: 'userMessage' },
-      'one',
-      new Map(),
-    )?.text,
     text,
-  );
+    'Applied.\n::resolved{review="5d19d72c-6572-4c11-9d06-e825a0123d0b"}',
+  ]) {
+    assert.equal(answerText(source, 'final_answer', true), source);
+    const message = { id: 'reply', text: source, type: 'agentMessage' };
+    const view = toItem(message, 'one', new Map());
+    assert.equal(view?.text, source);
+    assert.equal(view?.resolvedReview, undefined);
+    const cache = new Blockers(':memory:');
+    cache.receive('item/completed', { item: message, threadId, turnId: done.id });
+    cache.receive('turn/completed', { threadId, turn: { ...done, items: [message] } });
+    assert.equal(cache.snapshot().size, 0);
+  }
 });
 
 test('a streamed report only becomes a blocker on completion and survives a restart', () => {
@@ -69,6 +66,20 @@ test('a streamed report only becomes a blocker on completion and survives a rest
   } finally {
     rmSync(home, { force: true, recursive: true });
   }
+});
+
+test('final prose, partial reads and explicit dismissal preserve native blocker state', () => {
+  const cache = new Blockers();
+  const answer = { id: 'reply', text: 'Please verify.', type: 'agentMessage' };
+  const full = { ...done, items: [item, answer] };
+  cache.reconcile(threadId, full);
+  cache.reconcile(threadId, { ...done, items: [answer] });
+  assert.equal(cache.visible(threadId).blocker, 'Please grant access.');
+  assert(cache.dismiss(threadId, done.id));
+  cache.reconcile(threadId, full);
+  assert.equal(cache.visible(threadId).blocker, undefined);
+  cache.reconcile(threadId, { ...full, id: 'two' });
+  assert.equal(cache.visible(threadId).blocker, 'Please grant access.');
 });
 
 test('blocked goals, retries, failures and interruptions stay distinct', () => {
@@ -104,19 +115,39 @@ test('dismissal survives rereading the same turn and never hides a later failure
   assert.equal(cache.dismiss(threadId, failure.id), false);
 });
 
-test('only a final assistant line can resolve an individual mockup', () => {
-  const token = '5d19d72c-6572-4c11-9d06-e825a0123d0b';
-  const line = '::resolved{review="' + token + '"}';
-  const text = 'Implemented.\n' + line;
-  assert.equal(answerText(text), 'Implemented.');
-  assert.equal(toItem({ ...item, text }, 'one', new Map())?.resolvedReview, token);
-  for (const source of [
-    line,
-    'Example ' + line,
-    '~~~\n' + line + '\n~~~',
-    'Implemented.\n::resolved{review="all"}',
-  ]) {
-    assert.equal(answerText(source), source);
+test('only a complete scheduled notification becomes a Markdown answer', () => {
+  const body =
+    'Run `brew upgrade vp`.\n\n[Security advisory](https://github.com/advisories/GHSA-wjh6-3hx9-jchm)';
+  const notification = `<heartbeat>
+  <automation_id>daily-security-audit</automation_id>
+  <decision>NOTIFY</decision>
+  <message>${body}</message>
+</heartbeat>`;
+  assert.equal(
+    toItem({ id: 'notification', text: notification, type: 'agentMessage' }, 'turn', new Map())
+      ?.text,
+    body,
+  );
+  assert.equal(answerText(notification, undefined, true), body);
+  for (let i = 1; i < notification.length; i++) {
+    assert.equal(answerText(notification.slice(0, i), undefined, true), '');
   }
-  assert.equal(answerText(text, 'commentary'), text);
+  assert.equal(answerText(notification, 'commentary'), notification);
+  assert.equal(
+    toItem(
+      { content: [{ text: notification, type: 'text' }], id: 'user', type: 'userMessage' },
+      'turn',
+      new Map(),
+    )?.text,
+    notification,
+  );
+  for (const example of [
+    'Here is the alert:\n' + notification,
+    '> ' + notification,
+    '~~~\n' + notification + '\n~~~',
+    notification + '\nMore',
+    notification.slice(0, -1),
+  ]) {
+    assert.equal(answerText(example), example);
+  }
 });

@@ -22,7 +22,7 @@ import { XLogoIcon } from '@phosphor-icons/react/XLogo';
 import { YoutubeLogoIcon } from '@phosphor-icons/react/YoutubeLogo';
 import { Fragment, useCallback, useState } from 'react';
 import { createPortal } from 'react-dom';
-import type { PreviewHint } from '../codex/types.ts';
+import type { PreviewHint } from '../agent/protocol.ts';
 import { pullRequest } from '../review/github.ts';
 import { fileTarget, imagePath, localLinks, videoPath } from './localLinks.ts';
 import { LocalService } from './LocalService.tsx';

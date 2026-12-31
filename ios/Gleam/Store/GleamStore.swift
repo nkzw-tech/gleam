@@ -11,6 +11,9 @@ final class GleamStore {
     private let agent = Pairing.agent
     let api: GleamServer
     let disk: GleamDownloads
+    #if os(iOS)
+    @ObservationIgnored lazy var chatWidgets = ChatWidgets(disk)
+    #endif
     private(set) var library: GleamLibrary
     private(set) var feedback: [String: GleamFeedback]
     private(set) var readOnly = false
@@ -28,6 +31,8 @@ final class GleamStore {
     private(set) var deliveryErrors = [String: String]()
     var storageError: String?
 
+    private var typing = [String: String]()
+    @ObservationIgnored private var checkpoints = [String: (deadline: ContinuousClock.Instant, task: Task<Void, Never>)]()
     @ObservationIgnored private var draftTasks = [String: Task<Void, Never>]()
     @ObservationIgnored private var transfers = [String: Task<Bool, Never>]()
     @ObservationIgnored private let network = NWPathMonitor()
@@ -305,6 +310,21 @@ final class GleamStore {
         try await Task.sleep(for: .seconds(8))
     }
 
+    private enum ThreadSnapshot {
+        case directory(ChatDirectory)
+        case legacy([Conversation])
+    }
+
+    // Live directory updates also arrive during scroll deceleration.
+    @concurrent private static func decodeThreads(_ data: Data, key: Data) async throws -> ThreadSnapshot {
+        let decoder = JSONDecoder()
+        guard let sealed = try decoder.decode(Envelope.self, from: data).sealed else { throw GleamError.invalid }
+        let bytes = try AES.GCM.open(AES.GCM.SealedBox(combined: sealed),
+                                     using: SymmetricKey(data: key), authenticating: Data("gleam-threads-v1".utf8))
+        if let directory = try? decoder.decode(ChatDirectory.self, from: bytes) { return .directory(directory) }
+        return .legacy(try decoder.decode([Conversation].self, from: bytes))
+    }
+
     func loadThreads() async {
         guard !loadingThreads else { return }
         guard let key = Pairing.messagingKey else {
@@ -315,11 +335,11 @@ final class GleamStore {
         defer { loadingThreads = false }
         do {
             let data = try await api.request(nil, "threads")
-            guard let sealed = try JSONDecoder().decode(Envelope.self, from: data).sealed else { throw GleamError.invalid }
-            let bytes = try AES.GCM.open(AES.GCM.SealedBox(combined: sealed),
-                                         using: SymmetricKey(data: key), authenticating: Data("gleam-threads-v1".utf8))
-            if let directory = try? JSONDecoder().decode(ChatDirectory.self, from: bytes) {
-                directoryRevision = directory.revision
+            let snapshot = try await Self.decodeThreads(data, key: key)
+            try Task.checkCancellation()
+            switch snapshot {
+            case .directory(let directory):
+                library.capabilities = directory.protocolVersion == ChatCapabilities.version ? directory.capabilities : nil
                 library.models = directory.models
                 library.newChatAgent = directory.newChatAgent
                 library.createdChats = directory.created
@@ -329,7 +349,12 @@ final class GleamStore {
                 for chat in directory.threads where chat.unread == nil && library.localRead?[chat.id] == nil {
                     library.localRead?[chat.id] = previousThreads == nil ? chat.updated : -1
                 }
-                library.conversations = directory.threads
+                // The list can still be the one we read before a branch, move or rename.
+                // Keep the acknowledged local change until the relay publishes a new snapshot.
+                if directory.revision == nil || directory.revision != directoryRevision {
+                    library.conversations = directory.threads
+                    directoryRevision = directory.revision
+                }
                 let previous = library.projects ?? []
                 library.projects = directory.projects.map { project in
                     guard project.template == nil, let cached = previous.first(where: { $0.id == project.id }) else { return project }
@@ -341,13 +366,16 @@ final class GleamStore {
                 }
                 library.origins = directory.origins
                 resolveNewChats(directory)
+                reconcileDelivery(directory)
                 #if os(iOS)
                 finish(library.completedChats(directory))
                 #endif
-            } else {
+            case .legacy(let conversations):
+                library.capabilities = nil
                 library.models = nil
                 library.newChatAgent = nil
-                library.conversations = try JSONDecoder().decode([Conversation].self, from: bytes)
+                library.conversations = conversations
+                directoryRevision = nil
             }
             threadError = nil
             persist()
@@ -382,7 +410,19 @@ final class GleamStore {
         let reply = try await api.chat(ChatQuery(thread: chat.id, action: action, title: title, turnId: turnID))
         guard reply.accepted == true else { throw GleamError.invalid }
         if let id = reply.branchID {
-            return Conversation(id: id, title: chat.title, project: chat.project, updated: chat.updated, projectID: chat.projectID)
+            // A directory refresh can win the race with the fork reply. Reuse its metadata.
+            var chats = library.conversations ?? []
+            var branch = chats.first { $0.id == id } ?? Conversation(
+                id: id, title: chat.title, project: chat.project,
+                updated: Int64(Date().timeIntervalSince1970), projectID: chat.projectID, unread: false,
+                model: chat.model, effort: chat.effort, fast: chat.fast
+            )
+            if let title = reply.branchTitle { branch.title = title }
+            chats.removeAll { $0.id == id }
+            chats.insert(branch, at: 0)
+            library.conversations = chats
+            persist()
+            return branch
         }
         if action == "archive" { library.conversations?.removeAll { $0.id == chat.id } }
         if let title, let i = library.conversations?.firstIndex(where: { $0.id == chat.id }) {
@@ -410,6 +450,30 @@ final class GleamStore {
         }
     }
 
+    func moveChat(_ id: String, to project: ChatProject?) async throws {
+        guard !readOnly, let chat = library.conversations?.first(where: { $0.id == id }),
+              chat.projectID != project?.id else { return }
+        let query = ChatQuery(thread: id, action: "move", projectID: project?.id ?? "gleam:chats")
+        guard try await api.chat(query).accepted == true else { throw GleamError.invalid }
+        if let index = library.conversations?.firstIndex(where: { $0.id == id }) {
+            library.conversations?[index].projectID = project?.id
+            library.conversations?[index].project = project?.name ?? ""
+            persist()
+        }
+    }
+
+    func reorderProject(_ id: String, before: String?) async throws {
+        guard !readOnly, let projects = library.projects, let index = projects.firstIndex(where: { $0.id == id }),
+              id != before, projects.dropFirst(index + 1).first?.id != before else { return }
+        let query = ChatQuery(thread: "directory", action: "reorder", projectID: id, before: before)
+        guard try await api.chat(query).accepted == true else { throw GleamError.invalid }
+        guard var current = library.projects, let from = current.firstIndex(where: { $0.id == id }) else { return }
+        let project = current.remove(at: from)
+        current.insert(project, at: current.firstIndex(where: { $0.id == before }) ?? current.count)
+        library.projects = current
+        persist()
+    }
+
     func toggleProject(_ id: String, showMore: Bool = false) {
         var ids = (showMore ? library.expandedProjects : library.foldedProjects) ?? []
         if !ids.insert(id).inserted { ids.remove(id) }
@@ -426,7 +490,7 @@ final class GleamStore {
     func togglePin(_ item: GleamItem) {
         if library.pinned.contains(item.id) {
             library.pinned.removeAll { $0 == item.id }
-        } else if library.pinned.count < 2 && item.isApp {
+        } else if library.pinned.count < GleamLibrary.pinLimit && item.isApp {
             library.pinned.append(item.id)
         }
         persist()
@@ -488,7 +552,7 @@ final class GleamStore {
                 let oldIDs = Set(library.items.map(\.id))
                 library.pinned.removeAll { !appIDs.contains($0) }
                 for app in list where app.pinned == true && app.isApp && !oldIDs.contains(app.id) {
-                    if library.pinned.count < 2 { library.pinned.append(app.id) }
+                    if library.pinned.count < GleamLibrary.pinLimit { library.pinned.append(app.id) }
                 }
                 library.items = list
                 for item in list where disk.hasFiles(item) { library.installed[item.id] = item }
@@ -629,7 +693,7 @@ final class GleamStore {
         feedback.values.filter {
             $0.item.direct && !$0.sent && $0.discarded != true && $0.queued == nil &&
             ($0.recipient?.id ?? $0.item.threadID) == thread &&
-            (!$0.message.isEmpty || $0.promptDirty == true || $0.promptBase != nil || $0.promptConflict != nil)
+            (!$0.message.isEmpty || !$0.references.isEmpty || $0.promptDirty == true || $0.promptBase != nil || $0.promptConflict != nil)
         }.max { $0.modified < $1.modified }
     }
 
@@ -653,6 +717,7 @@ final class GleamStore {
     // Keep one immutable write across timeouts. Later keystrokes remain dirty until
     // this exact revision is acknowledged, including after a process restart.
     @discardableResult func syncPrompt(_ item: GleamItem) async -> Bool {
+        guard flushPrompt(item) else { return false }
         guard let thread = item.threadID, item.direct, !thread.hasPrefix("new:"),
               !readOnly, !offline, Pairing.messagingKey != nil,
               syncingPrompts.insert(thread).inserted else { return false }
@@ -679,6 +744,7 @@ final class GleamStore {
     }
 
     func reconcilePrompt(_ item: GleamItem, previous: GleamFeedback?, next: SyncedPrompt) {
+        guard flushPrompt(item) else { return }
         var row = feedback[item.key] ?? GleamFeedback(item: item, body: Data())
         guard !row.sent, row.queued == nil, row.discarded != true,
               row.promptBase == previous?.promptBase, row.promptWrite?.revision == previous?.promptWrite?.revision else { return }
@@ -697,7 +763,10 @@ final class GleamStore {
             }
             return
         }
-        if next.retired != true && row.promptBase == nil && next.text.isEmpty && row.promptDirty == true && row.promptWrite?.revision != next.revision {
+        // A desktop send may have cleared the previous revision while the phone
+        // was editing offline. Keep unsynced text unless that exact write was sent.
+        if let write = row.promptWrite, row.promptDirty == true, next.text.isEmpty,
+           next.revision != write.revision, next.retired != true || write.text != row.message {
             row.promptBase = next.revision
             row.promptWrite = nil
             _ = persist(row)
@@ -710,7 +779,7 @@ final class GleamStore {
             if !stale && (row.promptDirty == true || row.promptBase == nil) && !row.message.isEmpty && row.message != next.text {
                 row.promptConflict = row.message
             }
-            guard let bytes = try? JSONEncoder().encode(GleamFeedback.Report(note: next.text)) else { return }
+            guard let bytes = try? row.promptBody(text: next.text) else { return }
             row.body = bytes
             row.promptDirty = false
         }
@@ -720,14 +789,50 @@ final class GleamStore {
     }
 
     func restorePrompt(_ item: GleamItem) {
+        guard flushPrompt(item) else { return }
         guard var row = feedback[item.key], let copy = row.promptConflict else { return }
         let text = [row.message, copy].filter { !$0.isEmpty }.joined(separator: "\n\n")
-        guard let body = try? JSONEncoder().encode(GleamFeedback.Report(note: text)) else { return }
+        guard let body = try? row.promptBody(text: text) else { return }
         row.promptConflict = nil
         row.body = body
         row.modified = Date()
         row.promptDirty = true
         if persist(row) { Task { await syncPrompt(item) } }
+    }
+
+    // Only the composer observes keystrokes. Checkpoint after a short pause,
+    // or once per second during continuous typing, whichever comes first.
+    func promptText(_ item: GleamItem) -> String {
+        typing[item.key] ?? feedback[item.key]?.message ?? ""
+    }
+
+    func typePrompt(_ item: GleamItem, text: String) {
+        guard item.direct else { return }
+        let key = item.key
+        typing[key] = text
+        draftTasks.removeValue(forKey: key)?.cancel()
+        let deadline = checkpoints[key]?.deadline ?? .now + .seconds(1)
+        checkpoints[key]?.task.cancel()
+        let next = min(deadline, .now + .milliseconds(220))
+        checkpoints[key] = (deadline, Task {
+            do { try await Task.sleep(until: next, clock: .continuous) } catch { return }
+            guard !Task.isCancelled else { return }
+            flushPrompt(item)
+        })
+    }
+
+    @discardableResult func flushPrompt(_ item: GleamItem) -> Bool {
+        let key = item.key
+        guard let text = typing[key] else { return true }
+        checkpoints.removeValue(forKey: key)?.task.cancel()
+        let row = feedback[key]
+        guard row?.queued == nil, row?.sent != true, row?.discarded != true else { return false }
+        if row?.message != text {
+            editMessage(item, text: text)
+            guard feedback[key]?.message == text else { return false }
+        }
+        typing[key] = nil
+        return true
     }
 
     func editMessage(_ item: GleamItem, text: String) {
@@ -739,9 +844,32 @@ final class GleamStore {
             if let data = try? JSONSerialization.data(withJSONObject: review) {
                 edit(item, data: data, preserveMessage: false)
             }
-        } else if let bytes = try? JSONEncoder().encode(GleamFeedback.Report(note: text)) {
-            edit(item, data: bytes)
+        } else {
+            let row = feedback[item.key] ?? GleamFeedback(item: item, body: Data())
+            if let bytes = try? row.promptBody(text: text) { edit(item, data: bytes) }
         }
+    }
+
+    func updateReferences(_ item: GleamItem, adding reference: ChatReference? = nil, removing id: String? = nil) {
+        guard flushPrompt(item) else { return }
+        guard item.direct else { return }
+        var row = feedback[item.key] ?? GleamFeedback(item: item, body: Data())
+        guard row.queued == nil, !row.sent, row.discarded != true else { return }
+        var refs = row.references
+        if let reference {
+            if let index = refs.firstIndex(where: { $0.id == reference.id }) { refs[index] = reference }
+            else { refs.append(reference) }
+        } else if let id {
+            refs.removeAll { $0.id == id }
+        }
+        let content = GleamFeedback.Report(note: row.message, references: refs.isEmpty ? nil : refs)
+        guard let bytes = try? JSONEncoder().encode(content), let body = normalize(bytes, for: item) else {
+            storageError = "Unable to save these references."
+            return
+        }
+        row.body = body
+        row.modified = Date()
+        persist(row)
     }
 
     func edit(_ item: GleamItem, data: Data, preserveMessage: Bool = true) {
@@ -783,6 +911,7 @@ final class GleamStore {
     }
 
     func send(_ item: GleamItem, from app: GleamItem? = nil, choice: ChatChoice? = nil) -> Bool {
+        guard flushPrompt(item) else { return false }
         guard !readOnly else {operationError="Allow control in Connections on your Mac to send messages.";return false}
         guard var draft = feedback[item.key], draft.canSend else { return false }
         let submission = UUID()
@@ -793,12 +922,13 @@ final class GleamStore {
             }
             do {
                 var payload: [String: String] = item.direct
-                    ? ["thread": thread, "text": draft.message]
+                    ? ["thread": thread, "text": draft.outgoingMessage]
                     : ["thread": thread, "id": item.id, "revision": item.revision, "submission": submission.uuidString]
                 // Freeze the selection with the text so retries never use a later choice.
                 if item.direct, thread == item.threadID, let choice {
                     payload["model"] = choice.model
                     payload["effort"] = choice.effort
+                    if !choice.model.hasPrefix("claude:") { payload["fast"] = String(choice.fast) }
                 }
                 if item.direct, thread == item.threadID, !draft.promptTokens.isEmpty {
                     payload["draftTokens"] = draft.promptTokens.joined(separator: ",")
@@ -828,6 +958,53 @@ final class GleamStore {
         return true
     }
 
+    // A directory can reach the phone before the corresponding POST returns.
+    @ObservationIgnored private var confirmed = [String: GleamFeedback.Delivery]()
+
+    func reconcileDelivery(_ directory: ChatDirectory) {
+        var receipts = [String: GleamFeedback.Delivery]()
+        for id in directory.rejected ?? [] { receipts[id] = .rejected }
+        for id in directory.started ?? [] { receipts[id] = .started }
+        guard receipts != confirmed else { return }
+        confirmed = receipts
+        guard !confirmed.isEmpty else { return }
+        for row in feedback.values {
+            for entry in row.entries {
+                if let state = confirmed[entry.id] {
+                    updateDelivery(row.id, receipt: entry.id, state: state)
+                }
+            }
+        }
+    }
+
+    // Only a definitive rejection can be edited. Never clobber a newer draft.
+    func restoreRejected(_ entry: GleamFeedback, into target: GleamItem) -> Bool {
+        guard flushPrompt(target) else { return false }
+        guard let row = feedback[entry.id], row.receipt == entry.receipt, row.delivery == .rejected,
+              row.sent, row.item.direct, target.direct, target.key != row.id,
+              (row.recipient?.id ?? row.item.threadID) == target.threadID else { return false }
+        if let draft = feedback[target.key] {
+            guard draft.message.isEmpty, draft.references.isEmpty, draft.promptConflict == nil,
+                  draft.queued == nil, !draft.sent else { return false }
+        }
+        edit(target, data: row.body)
+        guard feedback[target.key]?.body == row.body else { return false }
+        remove(row)
+        return true
+    }
+
+    func steer(_ key: String, receipt: String, thread: String, turnId: String?) async {
+        guard !readOnly, library.capabilities(for: thread)?.steer != false,
+              feedback[key]?.receipt == receipt, feedback[key]?.delivery == .queued else { return }
+        do {
+            let query = ChatQuery(thread: thread, action: "steer", receipt: receipt, turnId: turnId)
+            guard try await api.chat(query).accepted == true else { throw GleamError.invalid }
+            updateDelivery(key, receipt: receipt, state: .started)
+        } catch {
+            if await checkDelivery(key, receipt: receipt) { operationError = message(error) }
+        }
+    }
+
     private struct Confirmation: Decodable { let receipt: String }
     private struct Progress: Decodable { let state: GleamFeedback.Delivery }
 
@@ -835,21 +1012,31 @@ final class GleamStore {
     // submission arrived while we were waiting for Gleam.
     func checkDelivery(_ key: String, receipt: String) async -> Bool {
         guard let draft = feedback[key], let entry = draft.entries.first(where: { $0.id == receipt }),
-              entry.state != .started else { return false }
+              !entry.state.terminal else { return false }
         let path = draft.item.direct ? "messages/" : "delivery/"
         guard !offline,
               let data = try? await api.request(draft.item.direct ? nil : draft.item, path + receipt, timeout: 5),
-              let progress = try? JSONDecoder().decode(Progress.self, from: data),
-              var latest = feedback[key],
-              let index = latest.entries.firstIndex(where: { $0.id == receipt }) else { return true }
+              let progress = try? JSONDecoder().decode(Progress.self, from: data) else { return true }
+        // The public host only knows about acceptance. Trust a rejection only
+        // from the authenticated Mac directory, including while a chat is open.
+        if progress.state != .rejected { updateDelivery(key, receipt: receipt, state: progress.state) }
+        if progress.state == .rejected || (progress.state == .received && entry.date.timeIntervalSinceNow < -3) {
+            await loadThreads()
+        }
+        return feedback[key]?.entries.first(where: { $0.id == receipt })?.state.terminal == false
+    }
+
+    private func updateDelivery(_ key: String, receipt: String, state: GleamFeedback.Delivery) {
+        guard var latest = feedback[key],
+              let index = latest.entries.firstIndex(where: { $0.id == receipt }) else { return }
         var entries = latest.entries
-        if entries[index].state != progress.state && entries[index].state != .started {
-            entries[index].state = progress.state
+        let state = entries[index].state.advancing(to: state)
+        if entries[index].state != state {
+            entries[index].state = state
             latest.history = entries
-            if latest.receipt == receipt { latest.delivery = progress.state }
+            if latest.receipt == receipt { latest.delivery = state }
             persist(latest)
         }
-        return progress.state != .started
     }
 
     private func retryFeedback() {
@@ -878,14 +1065,15 @@ final class GleamStore {
                     if next.queued != nil {
                         let result = try JSONDecoder().decode(Confirmation.self, from: response)
                         guard result.receipt.count == 64, result.receipt.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { throw GleamError.invalid }
-                        latest.history = latest.entries + [.init(id: result.receipt, body: body, date: Date(), state: .received,
+                        let delivery = confirmed[result.receipt] ?? .received
+                        latest.history = latest.entries + [.init(id: result.receipt, body: body, date: Date(), state: delivery,
                                                                   recipient: next.queuedRecipient ?? originalChat(next.item))]
                         if next.item.direct && (next.queuedRecipient?.id ?? next.item.threadID)?.hasPrefix("new:") == true {
                             library.lastChat = result.receipt
                             persist()
                         }
                         #if os(iOS)
-                        if next.item.direct, InboxAlerts.enabled,
+                        if next.item.direct, delivery != .rejected, InboxAlerts.enabled,
                            let thread = next.queuedRecipient?.id ?? next.item.threadID {
                             if library.watches == nil { library.watches = [:] }
                             library.watches?[result.receipt] = .init(thread: thread)
@@ -896,7 +1084,7 @@ final class GleamStore {
                         latest.queuedRecipient = nil
                         latest.envelope = nil
                         latest.receipt = result.receipt
-                        latest.delivery = .received
+                        latest.delivery = delivery
                         latest.delivered = body
                         latest.queued = nil
                         latest.submission = nil

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'vite-plus/test';
+import type { Request } from '../agent/protocol.ts';
 import { toItem } from '../codex/protocol.ts';
 import { Ancestry, compatibility } from '../codex/reliability.ts';
-import type { Request } from '../codex/types.ts';
 
 test('negotiated versions distinguish older servers from nonstandard builds', () => {
   assert.match(compatibility('gleam/0.179.0 (macOS)') ?? '', /Update Codex/);
@@ -50,4 +50,35 @@ test('preserve the client receipt without duplicating an explicit skill mention'
   );
   assert.equal(item?.text, 'Use $mockup.');
   assert.equal(item?.clientId, 'client');
+});
+
+test('each confirmed ancestor can receive an approval before discovery finishes', async () => {
+  const ancestry = new Ancestry();
+  const request: Request = {
+    id: 'approval',
+    kind: 'approval',
+    questions: [],
+    text: 'Approve?',
+    threadId: 'worker',
+  };
+  let pending = true;
+  const roots: Array<string> = [];
+  await ancestry.discover(
+    'worker',
+    async (id) => {
+      if (id === 'main') {
+        assert.equal(request.rootThreadId, 'main');
+        pending = false;
+        throw Error('History unavailable');
+      }
+      return { id, parentThreadId: id === 'worker' ? 'child' : 'main' };
+    },
+    () => {
+      ancestry.route(request);
+      roots.push(request.rootThreadId!);
+    },
+    () => pending,
+  );
+  assert.deepEqual(roots, ['child', 'main']);
+  assert.equal(request.threadId, 'worker');
 });

@@ -51,15 +51,34 @@ function choose(messages, stats, root) {
     if (!token) {
       return text('Read failed');
     }
-    if (used.length === 2) {
+    const resumed = all.includes('Confirm the code again after restart.');
+    const file = resumed ? 'resumed.txt' : 'first.txt';
+    const command = 'printf test > ' + file;
+    if (!used.some((b) => b.name === 'Bash' && b.input.command === command)) {
+      return tool('Bash', { command });
+    }
+    if (!used.some((b) => b.name === 'Agent')) {
       return tool('Agent', {
         description: 'Confirm the code',
         prompt: 'Return the child value ' + token,
         subagent_type: 'general-purpose',
       });
     }
-    if (all.includes('Confirm the code again after restart.')) {
+    if (resumed) {
       return text('Resumed ' + token);
+    }
+    if (all.includes('Show the native review.')) {
+      if (!used.some((b) => b.name === 'mcp__gleam__present')) {
+        return tool('mcp__gleam__present', {
+          kind: 'report',
+          path: root + '/example.html',
+          title: 'Review',
+        });
+      }
+      if (!used.some((b) => b.name === 'mcp__gleam__blocked')) {
+        return tool('mcp__gleam__blocked', { reason: 'Choose a signing key' });
+      }
+      return text('Repeated ' + token);
     }
     if (all.includes('Repeat the earlier code only')) {
       return text('Repeated ' + token + '\n\n[Review](<' + root + '/example.html>)');

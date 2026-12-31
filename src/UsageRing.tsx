@@ -1,11 +1,11 @@
 import { Popover } from '@base-ui/react/popover';
 import { Progress } from '@nkzw/design';
 import { useEffect, useRef, useState } from 'react';
-import type { Usage, UsageWindow } from '../codex/types.ts';
+import type { Usage, UsageWindow } from '../agent/protocol.ts';
 import { resetTime } from './resetTime.ts';
 import { rpc } from './state.ts';
 
-function period(minutes: number | null, fallback: string) {
+export function period(minutes: number | null, fallback: string) {
   if (!minutes) {
     return fallback;
   }
@@ -44,21 +44,67 @@ function ResetTime({ reset }: { reset: number }) {
   );
 }
 
-function WindowDetails({ label, limit }: { label: string; limit: UsageWindow }) {
+export function WindowDetails({ label, limit }: { label: string; limit: UsageWindow }) {
   return (
-    <div>
+    <div className="usageWindow">
+      <span>{label}</span>
+      {limit.reset != null && <ResetTime key={limit.reset} reset={limit.reset} />}
+      <strong>{limit.remaining}%</strong>
       <Progress
         label={label + ' · ' + limit.remaining + '% left'}
         showValue={false}
         value={limit.remaining}
       />
-      {limit.reset != null && <ResetTime key={limit.reset} reset={limit.reset} />}
     </div>
   );
 }
 
-export function UsageRing({ usage }: { usage: Usage }) {
+function agentUsage(name: 'Codex' | 'Claude', usage: Usage) {
   const { primary, secondary } = usage;
+  const left =
+    primary || secondary ? Math.min(primary?.remaining ?? 100, secondary?.remaining ?? 100) : null;
+  return { label: left === null ? 'Unavailable' : left + '% left', left, name, primary, secondary };
+}
+
+type AgentUsage = ReturnType<typeof agentUsage>;
+
+function Rings({ agents, size }: { agents: Array<AgentUsage>; size: number }) {
+  return (
+    <svg aria-hidden height={size} viewBox="0 0 32 32" width={size}>
+      {agents
+        .filter((agent) => agent.left !== null)
+        .map(({ left, name }, index) => {
+          const r = index === 0 ? 13 : 7.5;
+          return (
+            <g data-agent={name.toLowerCase()} fill="none" key={name} strokeWidth={3.5}>
+              <circle cx={16} cy={16} r={r} stroke="var(--bd)" />
+              {left !== 0 && (
+                <circle
+                  cx={16}
+                  cy={16}
+                  pathLength={100}
+                  r={r}
+                  stroke="var(--usage-color)"
+                  strokeDasharray={left + ' 100'}
+                  strokeLinecap="round"
+                  transform="rotate(-90 16 16)"
+                />
+              )}
+            </g>
+          );
+        })}
+    </svg>
+  );
+}
+
+export function UsageRing({ claude, codex }: { claude?: Usage; codex?: Usage }) {
+  const agents = [];
+  if (codex) {
+    agents.push(agentUsage('Codex', codex));
+  }
+  if (claude) {
+    agents.push(agentUsage('Claude', claude));
+  }
   const [mode, setMode] = useState<'hover' | 'focus' | 'pinned' | null>(null);
   const container = useRef<HTMLElement | null>(null);
   const lastRefresh = useRef(0);
@@ -72,18 +118,23 @@ export function UsageRing({ usage }: { usage: Usage }) {
   useEffect(() => {
     const now = Date.now();
     const reset = Math.min(
-      ...[primary?.reset, secondary?.reset].filter((time): time is number => !!time && time > now),
+      ...[
+        codex?.primary?.reset,
+        codex?.secondary?.reset,
+        claude?.primary?.reset,
+        claude?.secondary?.reset,
+      ].filter((time): time is number => !!time && time > now),
     );
     if (Number.isFinite(reset)) {
       const timer = setTimeout(refresh, Math.min(reset - now + 1000, 2_147_483_647));
       return () => clearTimeout(timer);
     }
-  }, [primary?.reset, secondary?.reset]);
-  if (!primary && !secondary) {
+  }, [claude, codex]);
+  if (!agents.some((agent) => agent.left !== null)) {
     return null;
   }
-  const remaining = Math.min(primary?.remaining ?? 100, secondary?.remaining ?? 100);
-  const summary = 'Codex usage · ' + remaining + '% left';
+  const title = agents.map((agent) => agent.name).join(' and ') + ' usage';
+  const summary = agents.map((agent) => agent.name + ' usage · ' + agent.label).join(', ');
   return (
     <Popover.Root
       onOpenChange={(open, details) => {
@@ -122,26 +173,49 @@ export function UsageRing({ usage }: { usage: Usage }) {
         }}
         type="button"
       >
-        <span
-          aria-hidden
-          className="nkzw-round"
-          style={{ background: `conic-gradient(var(--nkzw-accent) ${remaining}%, var(--bd) 0)` }}
-        />
+        <Rings agents={agents} size={agents.length === 2 ? 22 : 19} />
       </Popover.Trigger>
       <Popover.Portal className="nkzw-portal" container={container}>
-        <Popover.Positioner align="end" className="nkzw-positioner" side="top" sideOffset={7}>
+        <Popover.Positioner
+          align="end"
+          className="nkzw-positioner"
+          collisionAvoidance={{ align: 'shift' }}
+          collisionPadding={12}
+          side="top"
+          sideOffset={7}
+        >
           <Popover.Popup
-            aria-label="Codex usage"
-            className="nkzw-popup nkzw-tooltip usageDetails"
+            aria-label={title}
+            className="nkzw-popup nkzw-popover usageDetails"
             finalFocus={false}
             initialFocus={false}
           >
-            {primary && (
-              <WindowDetails label={period(primary.minutes, 'Primary')} limit={primary} />
+            {agents.length === 2 && (
+              <div className="usageHeader">
+                <Rings agents={agents} size={54} />
+                <div>
+                  {agents.map(({ label, name }) => (
+                    <div className="usageSummary" data-agent={name.toLowerCase()} key={name}>
+                      <span aria-hidden className="agentMark" data-agent={name.toLowerCase()} />
+                      <strong>{name}</strong>
+                      <strong>{label}</strong>
+                    </div>
+                  ))}
+                </div>
+              </div>
             )}
-            {secondary && (
-              <WindowDetails label={period(secondary.minutes, 'Secondary')} limit={secondary} />
-            )}
+            {agents.map(({ name, primary, secondary }) => (
+              <div className="usagePeriods" data-agent={name.toLowerCase()} key={name}>
+                <strong>{name}</strong>
+                {primary && (
+                  <WindowDetails label={period(primary.minutes, 'Primary')} limit={primary} />
+                )}
+                {secondary && (
+                  <WindowDetails label={period(secondary.minutes, 'Secondary')} limit={secondary} />
+                )}
+                {!primary && !secondary && <small>{name} hasn’t shared its limits.</small>}
+              </div>
+            ))}
           </Popover.Popup>
         </Popover.Positioner>
       </Popover.Portal>

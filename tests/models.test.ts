@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'vite-plus/test';
+import type { Model } from '../agent/protocol.ts';
 import { claudeModels } from '../claude/models.ts';
-import type { Model } from '../codex/types.ts';
 import {
   migrateModels,
   chatSelection,

@@ -12,7 +12,7 @@ import {
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { confirm, select, isCancel, text } from '@voidzero-dev/vite-plus-prompts';
-import { home } from './parts.mjs';
+import { home, ownsRelay, relayAgent as agent, relayLabel as label } from './parts.mjs';
 import { pair } from './platform.mjs';
 
 const root = import.meta.dirname;
@@ -23,10 +23,6 @@ function saved() {
   const prior = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {};
   return { ...prior, devices: prior.devices ?? (prior.device ? [prior.device] : []) };
 }
-const label = 'tech.nakazawa.gleam.relay';
-const agent = join(homedir(), 'Library/LaunchAgents', label + '.plist');
-const ownAgent = () =>
-  existsSync(agent) && readFileSync(agent, 'utf8').includes('<key>GLEAM_CLI_HOME</key>');
 const apple = () => {
   if (process.platform !== 'darwin') {
     throw Error('Use a Mac with Xcode for this command.');
@@ -252,16 +248,16 @@ export function service(action, remote, workspace) {
     );
     return;
   }
-  if (existsSync(agent) && !ownAgent()) {
+  if (existsSync(agent) && !ownsRelay()) {
     throw Error(
       'An existing relay is managed separately. Leave it in place or remove it with its original installer.',
     );
   }
-  if (ownAgent() && spawnSync('launchctl', ['print', domain + '/' + label]).status === 0) {
+  if (ownsRelay() && spawnSync('launchctl', ['print', domain + '/' + label]).status === 0) {
     run('launchctl', ['bootout', domain, agent]);
   }
   if (action === 'remove') {
-    if (ownAgent()) {
+    if (ownsRelay()) {
       rmSync(agent);
     }
     return;
@@ -294,7 +290,7 @@ export function service(action, remote, workspace) {
   run('launchctl', ['bootstrap', domain, agent]);
 }
 export function updateRelay() {
-  if (ownAgent()) {
+  if (ownsRelay()) {
     const { EnvironmentVariables } = JSON.parse(
       capture('plutil', ['-convert', 'json', '-o', '-', agent]),
     );

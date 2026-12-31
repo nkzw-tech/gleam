@@ -1,5 +1,5 @@
 {
-  "originHash" : "ccadd0f3751acf50fbee6a7f80438b50b85f4d6f4b5d79cc0637a1a5499e8ad6",
+  "originHash" : "b70a246192f899ca51d42eac2398a4d716ef29232327a477176a7c076d9f0348",
   "pins" : [
     {
       "identity" : "fluidaudio",
@@ -7,6 +7,15 @@
       "location" : "https://github.com/FluidInference/FluidAudio.git",
       "state" : {
         "revision" : "07346bf506b60968f88054d58d21e2e0fd66417a"
+      }
+    },
+    {
+      "identity" : "rill",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/joydle/rill.git",
+      "state" : {
+        "revision" : "b8090ad69be5994eb9bcc93972a6f57996c514e5",
+        "version" : "1.1.0"
       }
     },
     {

@@ -2,6 +2,7 @@ import {
   AdaptiveSelect,
   Button,
   Dialog,
+  Disclosure,
   Popover,
   SearchField,
   SegmentedControl,
@@ -21,7 +22,7 @@ import { SparkleIcon } from '@phosphor-icons/react/Sparkle';
 import { TrashIcon } from '@phosphor-icons/react/Trash';
 import { XIcon } from '@phosphor-icons/react/X';
 import { useEffect, useRef, useState } from 'react';
-import type { Thread } from '../codex/types.ts';
+import type { Thread } from '../agent/protocol.ts';
 import { Wordmark } from './Brand.tsx';
 import { CloudflareSetup, Connections } from './Connections.tsx';
 import { chatSelection, isClaude, newChatChoices, selection, showModelPicker } from './models.ts';
@@ -629,7 +630,7 @@ function MobileSettings() {
 }
 
 export function Preferences({ close }: { close: () => void }) {
-  const { agents, claudeHistory, loading, models, preferences: p } = useWorkspace();
+  const { agents, claudeHistory, configuration, loading, models, preferences: p } = useWorkspace();
   const choices = newChatChoices(models, p);
   const onlyClaude = models.length > 0 && models.every((m) => isClaude(m.id));
   const [section, show] = useState('appearance');
@@ -760,6 +761,14 @@ export function Preferences({ close }: { close: () => void }) {
                 {models.some((m) => !isClaude(m.id)) && (
                   <section aria-label="Codex settings" className="agentDefaults">
                     <h3>Codex settings</h3>
+                    {configuration &&
+                      (configuration.details ? (
+                        <Disclosure title={configuration.warning}>
+                          <p>{configuration.details}</p>
+                        </Disclosure>
+                      ) : (
+                        <p role="status">{configuration.warning}</p>
+                      ))}
                     <ModelControls
                       claude={false}
                       update={(codexModel) => settings({ codexModel })}

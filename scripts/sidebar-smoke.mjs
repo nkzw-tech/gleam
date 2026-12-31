@@ -7,6 +7,12 @@ import { launchTestApp } from './test-app.mjs';
 const root = resolve(import.meta.dirname, '..');
 const dir = await mkdtemp(join(tmpdir(), 'gleam-sidebar-'));
 const panelWidth = (handle) => handle.evaluate((el) => el.parentElement.offsetWidth);
+const badgeStyle = (label) =>
+  label.evaluate((el) => {
+    const badge = el.closest('.threadBadge');
+    const style = getComputedStyle(badge);
+    return [style.color, style.backgroundColor, style.padding, style.font, badge.offsetHeight];
+  });
 let app;
 try {
   app = await launchTestApp({
@@ -32,9 +38,9 @@ try {
     if (process.env.SNAP) {
       await page.waitForTimeout(220);
       await page.screenshot({
-        clip: { height: 510, width: 650, x: 0, y: 0 },
+        clip: { height: 510, width: name === 'thread-badges' ? 256 : 650, x: 0, y: 0 },
         path: join(process.env.SNAP, name + '.png'),
-        scale: 'css',
+        scale: name === 'thread-badges' ? 'device' : 'css',
       });
     }
   };
@@ -57,6 +63,21 @@ try {
   }
   // The logo and project name move the entire group. Only the subtitle moves the chat.
   await row.waitFor();
+  // Skip the local UI mutations to simulate updates from a second client.
+  const external = (method, params = {}) =>
+    page.evaluate(
+      ([name, fields]) => window.gleam.codex(name, { threadId: 'old-draft', ...fields }),
+      [method, params],
+    );
+  const restored = page.locator('.navEntry').filter({ hasText: 'Old draft' });
+  await external('restore');
+  await restored.first().waitFor();
+  await external('assign', { projectId: null });
+  await page.locator('[data-project-id="gleam:chats"]').filter({ hasText: 'Old draft' }).waitFor();
+  await external('assign', { projectId: 'example' });
+  await page.locator('[data-project-id="example"]').filter({ hasText: 'Old draft' }).waitFor();
+  await external('archive');
+  await restored.first().waitFor({ state: 'detached' });
   await page.evaluate(
     (folder) =>
       localStorage.setItem(
@@ -73,12 +94,36 @@ try {
       .locator('.projectBlock')
       .evaluateAll((blocks) => blocks.map((block) => block.dataset.projectId));
   await other.waitFor();
+  const mobileDrop = (drop) =>
+    app.evaluate(
+      ({ BrowserWindow, MessageChannelMain }, action) =>
+        new Promise((resolve) => {
+          const { port1, port2 } = new MessageChannelMain();
+          const timer = setTimeout(() => resolve(false), 3000);
+          port1.once('message', ({ data }) => {
+            clearTimeout(timer);
+            port1.close();
+            resolve(data);
+          });
+          port1.start();
+          BrowserWindow.getAllWindows()[0].webContents.postMessage('mobile-drop', action, [port2]);
+        }),
+      drop,
+    );
+  assert.equal(await mobileDrop({ before: 'example', id: 'other', type: 'project' }), true);
+  await page.locator('.projectBlock:first-child[data-project-id="other"]').waitFor();
+  assert.equal(await mobileDrop({ before: 'other', id: 'example', type: 'project' }), true);
+  assert.equal(await mobileDrop({ id: 'welcome', project: 'other', type: 'thread' }), true);
+  await other.locator('.projectName small').waitFor();
+  assert.equal(await mobileDrop({ id: 'welcome', project: 'example', type: 'thread' }), true);
+  await example.locator('.projectName small').waitFor();
   await row.locator('.markBox').dragTo(other, { targetPosition: { x: 40, y: 28 } });
   assert.deepEqual(await order(), ['other', 'example']);
   await page.reload();
   await other.waitFor();
   assert.deepEqual(await order(), ['other', 'example']);
   await row.locator('.projectName strong').dragTo(other, { targetPosition: { x: 40, y: 3 } });
+  await page.locator('.projectBlock:first-child[data-project-id="example"]').waitFor();
   assert.deepEqual(await order(), ['example', 'other']);
   await row.locator('small').dragTo(other);
   await other.locator('.projectName small').waitFor();
@@ -333,10 +378,28 @@ try {
   await page.locator('.questionPanel').waitFor();
   await row.click();
   await page.mouse.move(500, 350);
-  await toggle.locator('.replyBadge').waitFor();
+  await toggle.locator('.threadBadge').waitFor();
   assert.equal(await caret.isVisible(), false);
   await toggle.click();
-  await older.locator('.replyBadge').waitFor();
+  const reply = older.locator('.threadBadge').getByText('Reply');
+  await reply.waitFor();
+  const notesChat = page.locator('.navButton[title="Notes"]');
+  await notesChat.click();
+  await editor.click();
+  await page.keyboard.insertText('Finish these notes');
+  const draft = notesChat.locator('.threadBadge').getByText('Draft');
+  await draft.waitFor();
+  await row.click();
+  await page.mouse.move(500, 350);
+  await draft.waitFor();
+  assert.deepEqual(await badgeStyle(draft), await badgeStyle(reply));
+  await shot('thread-badges');
+  await notesChat.click();
+  await editor.click();
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.press('Backspace');
+  await draft.waitFor({ state: 'detached' });
+  await row.click();
   await toggle.click();
   await page.getByLabel('Settings', { exact: true }).click();
   await page.locator('.nkzw-settings nav').getByText('Projects').click();
@@ -449,14 +512,14 @@ try {
   assert.notEqual(branchLayout.id, 'welcome');
   assert.deepEqual(branchLayout.layout, layout);
   assert.deepEqual(await rename.evaluate((el) => [el.value, el.selectionStart, el.selectionEnd]), [
-    'Welcome',
+    'Welcome 1',
     0,
-    'Welcome'.length,
+    'Welcome 1'.length,
   ]);
   await page.keyboard.press('ArrowRight');
   await page.keyboard.insertText(' follow-up');
   await page.keyboard.press('Enter');
-  await page.locator('.chatTitle[title="Welcome follow-up"]').waitFor();
+  await page.locator('.chatTitle[title="Welcome 1 follow-up"]').waitFor();
   await page.locator('.promptText [contenteditable=true]:focus').waitFor();
   await row.waitFor();
   await page.keyboard.press('ControlOrMeta+Backslash');

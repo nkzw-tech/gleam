@@ -1,10 +1,9 @@
-import { execFile } from 'node:child_process';
-import { tmpdir } from 'node:os';
-import type { Model } from '../codex/types.ts';
+import type { Model, Usage } from '../agent/protocol.ts';
+import { probe } from './probe.ts';
 
 const families = ['fable', 'opus', 'sonnet', 'haiku'];
 const efforts = ['low', 'medium', 'high', 'xhigh', 'max'];
-type Choice = {
+export type Choice = {
   resolvedModel?: string;
   supportedEffortLevels?: Array<string>;
   supportsEffort?: boolean;
@@ -41,58 +40,20 @@ export function claudeModels(choices?: Array<Choice>): Array<Model> {
   });
 }
 
-// Initialize only. No user turn, project hooks, MCP servers or saved session.
-export function discoverModels(binary: string): Promise<Array<Model>> {
-  return new Promise((resolve) => {
-    const env = { ...process.env };
-    delete env.ELECTRON_RUN_AS_NODE;
-    delete env.CODEX_THREAD_ID;
-    const proc = execFile(
-      binary,
-      [
-        '--restricted',
-        '--no-session-persistence',
-        '--strict-mcp-config',
-        '--no-chrome',
-        '-p',
-        '--input-format',
-        'stream-json',
-        '--output-format',
-        'stream-json',
-        '--verbose',
-      ],
-      { cwd: tmpdir(), env, timeout: 3000, windowsHide: true },
-      (error, stdout) => {
-        if (!error) {
-          for (const line of stdout.split('\n')) {
-            try {
-              const frame = JSON.parse(line);
-              const choices = frame.response?.response?.models;
-              if (
-                frame.type === 'control_response' &&
-                frame.response.request_id === 'models' &&
-                Array.isArray(choices)
-              ) {
-                const models = claudeModels(choices);
-                if (models.length) {
-                  return resolve(models);
-                }
-              }
-            } catch {
-              continue;
-            }
-          }
-        }
-        resolve(claudeModels());
-      },
-    );
-    proc.stdin?.on('error', () => {});
-    proc.stdin?.end(
-      JSON.stringify({
-        request: { hooks: {}, subtype: 'initialize' },
-        request_id: 'models',
-        type: 'control_request',
-      }) + '\n',
-    );
-  });
+export async function discoverModels(
+  binary: string,
+  onUsage?: (usage: Usage) => void,
+): Promise<Array<Model>> {
+  const result = probe(binary, !!onUsage);
+  if (onUsage) {
+    void result.usage.then(onUsage);
+  }
+  const choices = await result.models;
+  if (Array.isArray(choices)) {
+    const models = claudeModels(choices);
+    if (models.length) {
+      return models;
+    }
+  }
+  return claudeModels();
 }

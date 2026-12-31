@@ -4,7 +4,7 @@ import { answerText } from '../codex/blocker.ts';
 
 // Tickets only live on the authenticated Mac. They name the exact row the
 // phone rendered, so a reconnect or missed edit always falls back to a page.
-/** @typedef {{id:string,turnId:string,text:string}} Row */
+/** @typedef {{id:string,turnId:string,text:string,images?:{id:string,label:string}[],previews?:{id:string,label:string,kind:string}[]}} Row */
 /** @typedef {{thread:string,key:Buffer,row?:Row,expires:number,wake?:()=>void,dirty?:boolean,active?:boolean}} Ticket */
 export class LiveUpdates {
   /** @type {Map<string,Ticket>} */
@@ -71,8 +71,8 @@ export class LiveUpdates {
     return { directory: this.directory };
   }
 
-  /** @param {string} id @param {string} thread @param {Buffer} key @param {Map<string,Row>} streams */
-  async next(id, thread, key, streams) {
+  /** @param {string} id @param {string} thread @param {Buffer} key @param {{get:(id:string)=>Row|undefined}} streams @param {((row:Row)=>void|Promise<void>)=} render */
+  async next(id, thread, key, streams, render) {
     const ticket = this.tickets.get(id);
     if (
       !ticket ||
@@ -106,7 +106,7 @@ export class LiveUpdates {
     }
     // Batch a burst of tokens, including those received between requests.
     if (ticket.dirty) {
-      await delay(65);
+      await delay(render ? 24 : 65);
     }
     if (!this.tickets.delete(id) || !ticket.dirty) {
       return {};
@@ -117,11 +117,38 @@ export class LiveUpdates {
       return {};
     }
     const text = answerText(current.text, undefined, true);
-    // Re-render links through the snapshot path so local paths stay opaque.
-    if (!text.startsWith(row.text) || text.includes('](')) {
+    // Only reproject links on streaming clients. A raw prefix mismatch
+    // without a link may indicate that the page is ahead of our local stream.
+    const links = text.includes('](');
+    if (links ? !render : !text.startsWith(row.text)) {
       return {};
     }
-    const live = this.subscribe(thread, key, { ...current, text });
-    return { append: text.slice(row.text.length), item: row.id, live, turnId: row.turnId };
+    const next = { ...current, text };
+    // Subscribe before the first await. A delta during a preview read marks
+    // the continuation dirty. A completion or question invalidates it.
+    const live = this.subscribe(thread, key, next);
+    if (!live) {
+      return {};
+    }
+    if (links && render) {
+      try {
+        await render(next);
+      } catch (error) {
+        this.tickets.delete(live);
+        throw error;
+      }
+      if (!this.tickets.has(live)) {
+        return {};
+      }
+    }
+    if (
+      render &&
+      (!next.text.startsWith(row.text) ||
+        JSON.stringify(next.images) !== JSON.stringify(row.images) ||
+        JSON.stringify(next.previews) !== JSON.stringify(row.previews))
+    ) {
+      return { item: row.id, live, replacement: next, turnId: row.turnId };
+    }
+    return { append: next.text.slice(row.text.length), item: row.id, live, turnId: row.turnId };
   }
 }

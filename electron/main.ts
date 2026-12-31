@@ -9,6 +9,7 @@ import {
   dialog,
   ipcMain,
   Menu,
+  MessageChannelMain,
   nativeImage,
   nativeTheme,
   net,
@@ -16,17 +17,19 @@ import {
   session,
   shell,
 } from 'electron';
+import { type AgentEvent, type AgentAPI, resetsThread } from '../agent/protocol.ts';
+import { ReviewResolutions } from '../agent/tools.ts';
 import { ClaudeClient } from '../claude/client.ts';
-import { blockerInstruction } from '../codex/blocker.ts';
 import { Blockers } from '../codex/blockers.ts';
 import { PromptDrafts, type DraftChange } from '../codex/drafts.ts';
 import { Codex } from '../codex/index.ts';
+import { ReviewIndex } from '../codex/reviewIndex.ts';
 import { runner } from '../codex/runner.ts';
-import type { CodexEvent, CodexAPI } from '../codex/types.ts';
 import { handleNotes } from '../notes/main.ts';
-import { review } from '../review/main.ts';
+import { review, trackRepositories } from '../review/main.ts';
 import { detectAgents, disabledCodex } from './agents.ts';
 import { appOrigin, artifactPolicy, Artifacts, inside } from './artifacts.ts';
+import type { ReviewThread } from './bridge.ts';
 import type { AgentMode } from './bridge.ts';
 import { clipboardImage } from './clipboardImage.ts';
 import { cloudAgents, openCloudWindow } from './cloud.ts';
@@ -67,28 +70,71 @@ const output = join(data, 'reviews');
 const visualizations = join(process.env.CODEX_HOME || join(home, '.codex'), 'visualizations');
 const artifacts = new Artifacts([output, visualizations]);
 const instructions = runner
-  ? blockerInstruction
-  : `${blockerInstruction} Gleam is a desktop client for Codex. Keep simple replies in Markdown. For design choices use the Apollo mockup skill. For decisions, comparisons or technical investigations that benefit from interaction use the report skill. No explicit invocation is needed. Use Apollo components for interactive replies. A small live example can be a single standalone HTML file. Keep all styles, fonts and scripts self-contained. Omit data-nkzw-accent to inherit Gleam’s accent unless the user requests another color. Open sources in the system browser. Write standalone HTML in ${output} using unique filenames. Include a Markdown link with an absolute file path in angle brackets, e.g. [Review](<${output}/review.html>). For screenshot comparisons, link the two local images as Before and After in one reply. For reports, use the main conclusion as the link label so the collapsed card stays useful. Gleam renders this inline and hosts the HTML itself. Do not start another server for standalone pages. Read the sibling .decisions.json for mockup feedback before applying it. Only apply decisions when the user asks to continue. Respect the mockup skill’s revision rules. Keep pinned Markdown notes read-only unless the user explicitly asks to write that note.`;
+  ? 'Use the Gleam skill and CLI on the private runner.'
+  : `Gleam is a desktop client. Keep simple replies in Markdown. For design choices use the Apollo mockup skill. For decisions, comparisons or technical investigations that benefit from interaction use the report skill. No explicit invocation is needed. Use Apollo components for interactive replies. Use visualize implicitly for a small chart, diagram or interactive example when it helps explain the answer. Keep all styles, fonts and scripts self-contained. Omit data-nkzw-accent to inherit Gleam’s accent unless the user requests another color. Open sources in the system browser. Write standalone HTML in ${output} using unique filenames. Present HTML with the Gleam present tool. For screenshot comparisons, link the two local images as Before and After in one reply. For reports, use the main conclusion as the title so the collapsed card stays useful. Gleam renders this inline and hosts the HTML itself. Do not start another server for standalone pages. Use feedback before applying choices. Only apply decisions when the user asks to continue. Respect the mockup skill’s revision rules. Keep pinned Markdown notes read-only unless the user explicitly asks to write that note.`;
 let win: BrowserWindow | undefined;
 let allowClose = false;
-const working = new Map<string, string>();
-const update = (event: CodexEvent) => {
+const working = new Map<string, Array<string>>();
+const update = (event: AgentEvent) => {
   if (win && !win.isDestroyed()) {
     win.webContents.send('codex-event', event);
   }
 };
 const git = (method: string, params: unknown) => review(method, params, data);
 let search: ThreadSearch | undefined;
-function handleEvent(event: CodexEvent) {
+function publishReviews(threadId: string) {
+  if (reviewIndex) {
+    const reviews = reviewIndex.list(threadId);
+    if (reviews.length) {
+      update({ reviews, threadId, type: 'reviewIndex' });
+    }
+  }
+}
+const reviewIndex = runner
+  ? undefined
+  : ReviewIndex.open(join(data, 'reviews.sqlite'), artifacts.roots, publishReviews);
+const resolving = new ReviewResolutions();
+function handleEvent(event: AgentEvent) {
+  // A phone turn can be delivered to this writer. Its revision-bound tokens
+  // belong to the shared index, while the renderer owns desktop-only UUIDs.
+  if (event.type === 'item' && event.item.resolvedReview?.length === 64) {
+    resolving.add(event.threadId, event.item.turnId, event.item.resolvedReview);
+  } else if (event.type === 'completed') {
+    for (const token of resolving.finish(event.threadId, event.turnId, event.status)) {
+      void reviewIndex?.resolveToken(event.threadId, token).catch(() => {});
+    }
+  } else if (resetsThread(event)) {
+    resolving.delete(event.threadId);
+  } else if (event.type === 'disconnected' && event.provider !== 'claude') {
+    resolving.clear();
+  }
+  if (event.type === 'started' || (event.type === 'status' && event.active)) {
+    reviewIndex?.invalidate(event.threadId);
+  }
+  if (event.type === 'item' && event.item.type === 'assistant') {
+    void reviewIndex?.record(event.threadId, event.item.id, event.item.text).catch(() => {});
+  }
   if (event.type === 'completed' || event.type === 'title') {
+    search?.refresh(event.threadId);
+  }
+  if (event.type === 'threadChange') {
+    search?.refresh(event.threadId, true);
+    if (event.change === 'delete') {
+      reviewIndex?.forget(event.threadId);
+    }
+    if (event.change === 'revert') {
+      reviewIndex?.invalidate(event.threadId);
+    }
+  }
+  if (event.type === 'move') {
     search?.refresh(event.threadId);
   }
   companion.update(event);
   if (event.type === 'completed' && working.has(event.threadId)) {
     const threadId = event.threadId,
-      cwd = working.get(threadId);
+      roots = working.get(threadId)!;
     working.delete(threadId);
-    void git('finish', { cwd, threadId })
+    void trackRepositories(roots, threadId, data, 'finish')
       .catch(() => {})
       .finally(() => update(event));
   } else {
@@ -101,6 +147,8 @@ const codex = new Codex(handleEvent, {
   binary: process.env.GLEAM_CODEX_BIN,
   blockers,
   instructions,
+  reviewRoot: runner ? undefined : output,
+  reviews: reviewIndex,
   skillRoots: runner ? ['/opt/gleam/skills'] : [join(dir, 'skills')],
 });
 // A large history response may close its WebSocket. Never share that
@@ -160,10 +208,7 @@ async function configure(mode: AgentMode) {
             data,
             dir,
             emit: handleEvent,
-            instructions: instructions.replace(
-              'desktop client for Codex',
-              'desktop client for Claude Code',
-            ),
+            instructions,
             remote: runner,
           })
         : undefined;
@@ -176,7 +221,25 @@ async function configure(mode: AgentMode) {
 const companion = desktopCompanion(
   (response) => call('respond', response),
   refreshBlocker,
+  publishReviews,
   () => ({ claude: !!claude, codex: enabledCodex }),
+  (drop) =>
+    new Promise<boolean>((resolve) => {
+      if (!win || win.isDestroyed() || runner) {
+        resolve(false);
+        return;
+      }
+      const { port1, port2 } = new MessageChannelMain();
+      const finish = (ok: boolean) => {
+        clearTimeout(timer);
+        port1.close();
+        resolve(ok);
+      };
+      const timer = setTimeout(() => finish(false), 8000);
+      port1.once('message', ({ data }) => finish(data === true));
+      port1.start();
+      win.webContents.postMessage('mobile-drop', drop, [port2]);
+    }),
 );
 protocol.registerSchemesAsPrivileged([
   {
@@ -302,7 +365,10 @@ function handle<Args extends Array<unknown>, Result>(
         'previewVideo',
         'openFolder',
         'artifact',
+        'releaseArtifact',
         'remainingChoices',
+        'syncReviews',
+        'dismissReview',
         'feedback',
         'image',
         'folders',
@@ -388,13 +454,17 @@ function register() {
   handle('mobileRelay', mobileRelay);
   handle('mobileProjects', companion.projects);
   handle('mobileThreads', companion.threads);
-  handle('artifact', (path: string) => artifacts.load(path));
-  handle('codex', async (method: keyof CodexAPI, params: CodexAPI[keyof CodexAPI]['params']) => {
+  handle('artifact', (path: string, mounted?: boolean) => artifacts.load(path, mounted));
+  handle('releaseArtifact', (url: string) => artifacts.release(url));
+  handle('codex', async (method: keyof AgentAPI, params: AgentAPI[keyof AgentAPI]['params']) => {
     await configured.promise;
     if (!runner && method === 'send' && 'threadId' in params && 'cwd' in params && params.cwd) {
       const { cwd, threadId } = params;
-      working.set(threadId, cwd);
-      await git('begin', { cwd, threadId }).catch(() => {});
+      const folders = 'folders' in params && Array.isArray(params.folders) ? params.folders : [];
+      working.set(
+        threadId,
+        await trackRepositories([cwd, ...folders], threadId, data, 'begin').catch(() => []),
+      );
     }
     try {
       const response = await call(method, params);
@@ -411,6 +481,7 @@ function register() {
         params.threadId
       ) {
         if (method === 'delete') {
+          reviewIndex?.forget(params.threadId);
           prompts?.clear(params.threadId);
         }
         search?.refresh(params.threadId, method !== 'assign');
@@ -418,8 +489,9 @@ function register() {
       return response;
     } catch (error) {
       if (!runner && method === 'send' && 'threadId' in params && 'cwd' in params) {
+        const roots = working.get(params.threadId) ?? [];
         working.delete(params.threadId);
-        await git('cancel', { cwd: params.cwd, threadId: params.threadId }).catch(() => {});
+        await trackRepositories(roots, params.threadId, data, 'cancel').catch(() => {});
       }
       throw error;
     }
@@ -429,7 +501,32 @@ function register() {
     blockers.dismiss(threadId, turn);
     refreshBlocker(threadId);
   });
-  handle('remainingChoices', (path: string) => artifacts.progress(path));
+  handle('syncReviews', (threads: Array<ReviewThread>) => {
+    if (!reviewIndex) {
+      return;
+    }
+    for (const { dismissed, id } of threads) {
+      for (const { path, revision } of dismissed ?? []) {
+        reviewIndex.dismiss(id, path, revision, false);
+      }
+      publishReviews(id);
+      void reviewIndex.refresh(id).catch(() => {});
+    }
+    if (enabledCodex) {
+      void reviewIndex.reconcile(
+        threads.filter((t) => !t.id.startsWith('claude:') && !t.active),
+        (id, cursor) => reader.reviewPage(id, cursor),
+      );
+    }
+  });
+  handle('dismissReview', (id: string, path: string, revision: string, reopen: boolean) =>
+    reviewIndex?.dismiss(id, path, revision, reopen),
+  );
+  handle('remainingChoices', async (path: string) => {
+    const progress = await artifacts.progress(path);
+    reviewIndex?.progress(path, progress);
+    return progress;
+  });
   handle('feedback', (url: string) => artifacts.feedback(url));
   handle(
     'folder',
@@ -526,9 +623,32 @@ function launch() {
   }
   w.webContents.on('frame-created', (_, { frame }) => {
     if (frame && frame.parent === w.webContents.mainFrame) {
-      frame.on('dom-ready', () => themeReview(frame));
+      frame.on('dom-ready', () => {
+        themeReview(frame);
+        if (frame.isDestroyed() || !frame.url || !artifacts.has(frame.url)) {
+          return;
+        }
+        void frame
+          .executeJavaScript(`(() => {
+          if (document.querySelector('meta[name="gleam-presentation"]')?.content !== 'inline') return;
+          let last = 0;
+          new ResizeObserver(() => {
+            const body = document.body;
+            const height = Math.ceil(body.getBoundingClientRect().bottom + parseFloat(getComputedStyle(body).marginBottom));
+            if (height > 0 && height !== last) {
+              last = height;
+              parent.postMessage({gleamHeight: height}, '*');
+            }
+          }).observe(document.body);
+        })()`)
+          .catch(() => {
+            /* The frame closed. */
+          });
+      });
     }
   });
+  w.webContents.on('did-navigate', () => artifacts.releaseAll());
+  w.webContents.on('render-process-gone', () => artifacts.releaseAll());
   w.webContents.on('did-navigate', clearVideos);
   w.once('closed', clearVideos);
   w.webContents.setWindowOpenHandler(({ url }) => {
@@ -579,6 +699,7 @@ if (!background && !app.requestSingleInstanceLock()) {
   }
   app.on('window-all-closed', () => app.quit());
   app.on('will-quit', () => {
+    reviewIndex?.close();
     companion.close();
     services.close();
     search?.close();

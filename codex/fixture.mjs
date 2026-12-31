@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto';
 // A deterministic app-server for Electron and IPC tests. No disk or network access.
 import { createInterface } from 'node:readline';
+import parity from '../agent/fixtures/status.json' with { type: 'json' };
 const cwd = process.env.GLEAM_TEST_PROJECT ?? process.cwd();
 const rpc = (message) => process.stdout.write(JSON.stringify(message) + '\n');
 const notify = (method, params) => rpc({ method, params });
@@ -151,21 +152,29 @@ function start(thread, turn, params) {
     turn.items.push(item);
     notify('item/completed', { ...p, item });
   }
-  if (text === 'activity') {
-    for (const command of [
-      'git status --short',
-      'rg -n "activity" src/Chat.tsx',
-      'pnpm exec vp check',
-    ]) {
+  if (text === 'activity' || text === 'single failure') {
+    const commands =
+      text === 'activity'
+        ? ['git status --short', 'rg -n "activity" src/Chat.tsx', 'pnpm exec vp check']
+        : ['pnpm exec vp check'];
+    for (const command of commands) {
+      const failed = command === 'pnpm exec vp check';
       const item = {
+        aggregatedOutput: failed
+          ? 'Error: Check failed'
+          : 'Saved command output\nAuthorization: Bearer secret-value',
         command: "/bin/zsh -lc '" + command + "'",
+        exitCode: failed ? 1 : 0,
         id: randomUUID(),
-        status: 'completed',
+        status: failed ? 'failed' : 'completed',
         type: 'commandExecution',
       };
       turn.items.push(item);
       notify('item/completed', { ...p, item });
     }
+  }
+  if (text === 'single failure') {
+    notify('warning', { ...p, message: 'Using cached results' });
   }
   if (/^crash/i.test(text)) {
     process.exit(12);
@@ -173,7 +182,13 @@ function start(thread, turn, params) {
   if (/^ask|^approve/i.test(text)) {
     const id = randomUUID();
     const ask = /^ask/i.test(text);
-    waiting.set(id, (result) =>
+    const status = (value) => {
+      thread.status = value;
+      notify('thread/status/changed', { status: thread.status, threadId: thread.id });
+    };
+    status(ask ? parity.statuses.waitingInput : parity.statuses.waitingApproval);
+    waiting.set(id, (result) => {
+      status(parity.statuses.active);
       complete(
         thread,
         turn,
@@ -182,8 +197,8 @@ function start(thread, turn, params) {
             ? 'Answer: ' + result.answers.choice.answers[0]
             : 'Question skipped'
           : 'Decision: ' + result.decision,
-      ),
-    );
+      );
+    });
     rpc({
       id,
       method: ask ? 'item/tool/requestUserInput' : 'item/commandExecution/requestApproval',
@@ -214,7 +229,44 @@ function start(thread, turn, params) {
       turn: { id: randomUUID(), items: [], status: 'completed' },
     });
   }
-  const token = params.additionalContext?.gleam_reviews?.value.match(/"token":"([a-f0-9-]+)"/)?.[1];
+  if (text === 'Implement the agreed design' || text === 'mockup') {
+    const call = (tool, args, done) => {
+      const id = randomUUID();
+      waiting.set(id, (result) => {
+        const item = { id, status: 'completed', tool, type: 'dynamicToolCall', ...result };
+        turn.items.push(item);
+        notify('item/completed', { ...p, item });
+        done(JSON.parse(result.contentItems[0].text));
+      });
+      rpc({ id, method: 'item/tool/call', params: { ...p, arguments: args, callId: id, tool } });
+    };
+    if (text === 'mockup') {
+      setTimeout(
+        () =>
+          call(
+            'gleam_present',
+            {
+              kind: 'mockup',
+              path: process.env.GLEAM_DATA + '/reviews/mockup.html',
+              title: 'Project sidebar mockup',
+            },
+            () => complete(thread, turn, 'Choose the layout.'),
+          ),
+        0,
+      );
+      return;
+    }
+    setTimeout(
+      () =>
+        call('gleam_feedback', {}, ({ reviews }) =>
+          call('gleam_resolve_review', { token: reviews[0].token }, () =>
+            complete(thread, turn, 'Applied the design.'),
+          ),
+        ),
+      0,
+    );
+    return;
+  }
   if (
     text === 'Use to improve @Sidebar.tsx $inspect' &&
     params.input.length === 2 &&
@@ -226,21 +278,13 @@ function start(thread, turn, params) {
     return;
   }
   const response =
-    text === 'Implement the agreed design' && token
-      ? 'Applied the design.\n::resolved{review="' + token + '"}'
-      : ['report', 'mockup'].includes(text) && process.env.GLEAM_DATA
-        ? '[' +
-          (text === 'mockup' ? 'Project sidebar mockup' : text) +
-          '](<' +
-          process.env.GLEAM_DATA +
-          '/reviews/' +
-          text +
-          '.html>)'
-        : text === 'Compare screenshots'
-          ? '[After](./new.svg) [Before](./old.svg)'
-          : text === 'Compare forecast'
-            ? 'Compare\n\n| Day | Snow | Wind |\n| --- | --- | --- |\n| Friday | 39 cm | 82 km/h |\n| Saturday | 26 cm | 6 km/h |'
-            : 'Received: ' + text;
+    ['report', 'inline', 'card', 'workspace'].includes(text) && process.env.GLEAM_DATA
+      ? '[' + text + '](<' + process.env.GLEAM_DATA + '/reviews/' + text + '.html>)'
+      : text === 'Compare screenshots'
+        ? '[After](./new.svg) [Before](./old.svg)'
+        : text === 'Compare forecast'
+          ? 'Compare\n\n| Day | Snow | Wind |\n| --- | --- | --- |\n| Friday | 39 cm | 82 km/h |\n| Saturday | 26 cm | 6 km/h |'
+          : 'Received: ' + text;
   setTimeout(() => complete(thread, turn, response), /^slow/i.test(text) ? 5000 : 250);
 }
 createInterface({ input: process.stdin }).on('line', (line) => {
@@ -268,6 +312,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
             {
               ...reply('Which checks?'),
               delivery: 'async',
+              id: 'which-checks',
               questions: [{ options: ['All'], title: 'Which checks?' }],
             },
           ],
@@ -370,7 +415,17 @@ createInterface({ input: process.stdin }).on('line', (line) => {
         })),
       });
     case 'project/list':
-      return ok({ data: [{ id: 'example', name: 'Example', roots: [{ path: cwd }] }] });
+      return ok({
+        data: [
+          {
+            id: 'example',
+            name: 'Example',
+            roots: [cwd, process.env.GLEAM_TEST_SECOND_ROOT].flatMap((path) =>
+              path ? [{ path }] : [],
+            ),
+          },
+        ],
+      });
     case 'thread/list': {
       const matches = Array.from(threads.values()).filter(
         (t) =>
@@ -395,6 +450,14 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     case 'thread/read':
     case 'thread/resume':
       return ok({ thread: { ...t, turns: [] } });
+    case 'thread/items/read': {
+      const turn = t.turns.find((row) => row.id === p.turnId);
+      return ok({
+        data: (turn?.items ?? [])
+          .filter((item) => p.itemIds.includes(item.id))
+          .map((item) => ({ item, turnId: turn.id })),
+      });
+    }
     case 'thread/turns/list': {
       const start = Number(p.cursor ?? 0);
       const end = start + (p.limit ?? 30);
@@ -420,15 +483,19 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       return ok({});
     case 'thread/archive':
       t.archived = true;
+      notify('thread/archived', { threadId: t.id });
       return ok({});
     case 'thread/unarchive':
       t.archived = false;
+      notify('thread/unarchived', { threadId: t.id });
       return ok({ thread: t });
     case 'thread/delete':
       threads.delete(t.id);
+      notify('thread/deleted', { threadId: t.id });
       return ok({});
     case 'thread/metadata/update':
       t.projectId = p.projectId || null;
+      notify('thread/project/updated', { projectId: t.projectId, threadId: t.id });
       return ok({ thread: t });
     case 'thread/queue/list':
       return ok({ data: queues.get(p.threadId) ?? [], nextCursor: null });

@@ -44,6 +44,9 @@ try {
   const first = await commit('b.ts', 'export const b = 1;\n', 'Add the second file');
   const last = await commit('c.ts', 'export const c = 2;\n', 'Complete the example');
   await Promise.all(['a', 'b', 'c'].map((name) => save(name + '.ts', edit(name))));
+  const second = join(temp, 'Docs');
+  git('init', '--quiet', '-b', 'main', second);
+  await writeFile(join(second, 'guide.md'), '# Guide');
   app = await launchTestApp({
     args: [root],
     env: {
@@ -51,6 +54,7 @@ try {
       GLEAM_CODEX_BIN: join(root, 'codex', 'fixture.mjs'),
       GLEAM_DATA: join(temp, 'data'),
       GLEAM_TEST_PROJECT: cwd,
+      GLEAM_TEST_SECOND_ROOT: second,
     },
   });
   page = await app.firstWindow();
@@ -83,6 +87,15 @@ try {
   await body.locator('.app-shell').waitFor();
   await page.getByRole('button', { exact: true, name: 'Back to chat' }).click();
   assert.equal(await card.count(), 0);
+  await save('a.ts', edit('z'));
+  await send('Check the replacement');
+  await card.locator('.gleamFile[title="guide.md"]').click();
+  await body.locator('.codiff-file-header').filter({ hasText: 'guide.md' }).first().waitFor();
+  await page.locator('.gleamRepoPicker:visible select').selectOption({ label: 'Example' });
+  await body.locator('.codiff-file-header').filter({ hasText: 'a.ts' }).first().waitFor();
+  await page.getByRole('button', { exact: true, name: 'Back to chat' }).click();
+  await card.getByRole('button', { name: 'Dismiss changes summary' }).click();
+  await card.waitFor({ state: 'detached' });
   await save('next.ts', 'export const next = true;\n');
   await send('Check the new file');
   await card.locator('.gleamFile[title="next.ts"]').waitFor();
@@ -124,6 +137,17 @@ try {
   );
 } catch (error) {
   if (page && !page.isClosed()) {
+    for (const frame of page.frames().slice(1)) {
+      console.error(
+        frame.url().slice(0, 80),
+        (
+          await frame
+            .locator('body')
+            .innerText({ timeout: 1000 })
+            .catch(() => '')
+        ).slice(0, 500),
+      );
+    }
     console.error((await page.locator('body').innerText()).slice(0, 700));
   }
   throw error;
