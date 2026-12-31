@@ -252,14 +252,7 @@ struct ChatDetail: View {
                            timeline.unreadRevision != nil || (chat.readRevision == nil && store.unread(chat)) {
                             try? await store.setRead(chat, unread: false, revision: timeline.unreadRevision)
                         }
-                        let known = Set(timeline.items.compactMap(\.receipt))
-                        if timeline.loaded && !timeline.offline && !timeline.active && timeline.requests.isEmpty && timeline.waitingFor == nil {
-                            store.finishVisible(chat, receipts: known)
-                        }
-                        sentHere = sentHere.filter { key in
-                            guard let draft = store.feedback[key] else { return false }
-                            return draft.receipt.map { !known.contains($0) } ?? true
-                        }
+                        reconcileVisibleMessages()
                     }
                     if !isNew && (pending.allSatisfy({ $0.delivery == .rejected }) || timeline.active) && !earlier && !timeline.busy {
                         if await timeline.listenForChanges() { continue }
@@ -286,6 +279,18 @@ struct ChatDetail: View {
                     Task { if await timeline.perform(query) { refresh += 1 } }
                 }
             }
+    }
+
+    private func reconcileVisibleMessages() {
+        let known = Set(timeline.items.compactMap(\.receipt))
+        if timeline.loaded, !timeline.offline, !timeline.active,
+           timeline.requests.isEmpty, timeline.waitingFor == nil {
+            store.finishVisible(chat, receipts: known)
+        }
+        sentHere = sentHere.filter { key in
+            guard let draft = store.feedback[key] else { return false }
+            return draft.receipt.map { !known.contains($0) } ?? true
+        }
     }
 
     private struct Edges: Equatable {
