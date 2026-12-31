@@ -406,16 +406,19 @@ try {
     () => document.querySelector('.message .prose')?.getBoundingClientRect().top < 220,
   );
   assert.equal(await earlier.evaluate((el) => el.getBoundingClientRect().top > 0), true);
-  await search.fill('set');
-  assert.deepEqual(
-    await threads.locator('.navButton').evaluateAll((rows) => rows.map((row) => row.title)),
-    ['Settings', 'Review project settings'],
-  );
-  await search.fill('proj set');
-  assert.equal(
-    await threads.locator('.navButton').getAttribute('title'),
-    'Review project settings',
-  );
+  // Filling the input can resolve before React commits the filtered list.
+  // Wait for the full ordered result set, including removal of stale matches.
+  async function expectSearch(query, titles) {
+    await search.fill(query);
+    await page.waitForFunction((expected) => {
+      const rows = document.querySelectorAll('.groups[aria-busy="false"] .threadEntry .navButton');
+      return (
+        rows.length === expected.length && expected.every((title, i) => rows[i].title === title)
+      );
+    }, titles);
+  }
+  await expectSearch('set', ['Settings', 'Review project settings']);
+  await expectSearch('proj set', ['Review project settings']);
   await search.fill('epo');
   await older.waitFor();
   await search.fill('Example');
