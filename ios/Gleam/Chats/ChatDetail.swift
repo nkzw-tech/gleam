@@ -105,6 +105,37 @@ struct ChatDetail: View {
     }
 
     var body: some View {
+        chatContent
+            // SwiftUI can coalesce the inactive and active phases during a short lock.
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+                refresh += 1
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
+                refresh += 1
+            }
+            .task(id: phase == .active ? draft.key : nil) {
+                await syncDraft()
+            }
+            .task(id: phase == .active ? refresh : nil) {
+                await followConversation()
+            }
+            .alert(
+                "Couldn’t update chat",
+                isPresented: Binding(get: { timeline.error != nil }, set: { if !$0 { timeline.error = nil } })
+            ) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(timeline.error ?? "")
+            }
+            .confirmationDialog("Stop this turn?", isPresented: $confirmingStop, titleVisibility: .visible) {
+                Button("Stop", role: .destructive) {
+                    let query = ChatQuery(thread: chat.id, action: "stop", turnId: stoppingTurn)
+                    Task { if await timeline.perform(query) { refresh += 1 } }
+                }
+            }
+    }
+
+    private var chatContent: some View {
         transcript
             .background(Color(uiColor: .systemBackground))
             .navigationBarTitleDisplayMode(.inline)
@@ -113,52 +144,7 @@ struct ChatDetail: View {
             .toolbar(app == nil ? .visible : .hidden, for: .navigationBar)
             .toolbar(.hidden, for: .tabBar)
             .toolbar {
-                ToolbarItem(placement: .principal) {
-                    if isNew || app != nil {
-                        title
-                    } else {
-                        Menu {
-                            if timeline.canReviewChanges {
-                                Button("Review changes", systemImage: "plus.forwardslash.minus") { reviewingChanges = true }
-                            }
-                            Button("Find in chat", systemImage: "text.magnifyingglass") { navigating = true }
-                            if let context = timeline.insight?.context {
-                                Menu(context.label, systemImage: "chart.pie") {
-                                    if let window = context.window { Text("Model window · \(window.formatted())") }
-                                    Text("Latest input · \(context.input.formatted())")
-                                    Text("Latest output · \(context.output.formatted())")
-                                    Text("Total across turns · \(context.total.formatted())")
-                                }
-                            }
-                            ChatOptions(chat: currentChat, actions: actions, open: replace, close: { dismiss() })
-                        } label: {
-                            title.contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityHint("Chat options")
-                    }
-                }
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    let links = currentChat.mockups ?? []
-                    if reviews.count + links.count > 1 {
-                        Menu("Reviews", systemImage: "doc.richtext") {
-                            ForEach(reviews) { item in Button(item.title) { review = item } }
-                            ForEach(links) { link in
-                                Button(link.label) { preview = ChatPreview(id: link.id, thread: chat.id) }
-                            }
-                        }
-                    } else if let first = reviews.first {
-                        Button("Open " + first.title, systemImage: "doc.richtext") { review = first }
-                    } else if let link = links.first {
-                        Button("Open " + link.label, systemImage: "doc.richtext") {
-                            preview = ChatPreview(id: link.id, thread: chat.id)
-                        }
-                    }
-                    if !isNew {
-                        Button("Refresh chat", systemImage: "arrow.clockwise") { refresh += 1 }
-                            .disabled(timeline.loading || timeline.busy)
-                    }
-                }
+                chatToolbar
             }
             .onChange(of: preview?.id) { if preview != nil { inlineReview = nil } }
             .sheet(isPresented: $reviewingChanges) { ChangeSummary(timeline: timeline) }
@@ -190,95 +176,128 @@ struct ChatDetail: View {
             .onChange(of: timeline.active) { _, working in
                 if app != nil && !working { Task { await store.refresh() } }
             }
-            // SwiftUI can coalesce the inactive and active phases during a short lock.
-            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
-                refresh += 1
-            }
-            .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
-                refresh += 1
-            }
-            .task(id: phase == .active ? draft.key : nil) {
-                guard phase == .active, !isNew else { checkedPrompt = nil; return }
-                let current = draft
-                while !Task.isCancelled {
-                    let verified = await store.syncPrompt(current)
-                    if Task.isCancelled { return }
-                    promptUnavailable = !verified
-                    if verified { checkedPrompt = current.key }
-                    do { try await Task.sleep(for: .seconds(2)) } catch { return }
-                }
-            }
-            .task(id: phase == .active ? refresh : nil) {
-                guard phase == .active else { return }
-                await timeline.restoreCache()
-                // Coalesce unlock and activation before starting the foreground request.
-                do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
-                if isNew { typing = creatingKey == nil }
-                var failures = 0
-                while !Task.isCancelled {
-                    if let creatingKey {
-                        guard let entry = store.feedback[creatingKey], entry.discarded != true,
-                            entry.queued != nil || entry.sent
-                        else {
-                            self.creatingKey = nil
-                            if let entry = store.feedback[creatingKey], entry.discarded != true {
-                                draft = entry.item
-                            }
-                            return
-                        }
-                        await store.loadThreads()
-                        if store.feedback[creatingKey]?.delivery == .rejected { return }
-                        if let receipt = store.feedback[creatingKey]?.receipt,
-                            let id = store.library.createdChats?[receipt],
-                            let next = store.library.conversations?.first(where: { $0.id == id })
-                        {
-                            replace(next)
-                            return
-                        }
-                    } else if isNew {
-                        // The chat list stops refreshing while a draft is open.
-                        if app == nil { await store.loadThreads() }
-                        return
-                    } else {
-                        // A cancelled request can still own the loading flag on resume.
-                        // Wait for it to unwind instead of skipping this refresh for a poll interval.
-                        if earlier || timeline.loading || timeline.busy {
-                            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
-                            continue
-                        }
-                        await timeline.reload()
-                        guard !Task.isCancelled else { return }
-                        if !timeline.offline && timeline.loaded,
-                           timeline.unreadRevision != nil || (chat.readRevision == nil && store.unread(chat)) {
-                            try? await store.setRead(chat, unread: false, revision: timeline.unreadRevision)
-                        }
-                        reconcileVisibleMessages()
+    }
+
+    @ToolbarContentBuilder
+    private var chatToolbar: some ToolbarContent {
+        ToolbarItem(placement: .principal) {
+            if isNew || app != nil {
+                title
+            } else {
+                Menu {
+                    if timeline.canReviewChanges {
+                        Button("Review changes", systemImage: "plus.forwardslash.minus") { reviewingChanges = true }
                     }
-                    if !isNew && (pending.allSatisfy({ $0.delivery == .rejected }) || timeline.active) && !earlier && !timeline.busy {
-                        if await timeline.listenForChanges() { continue }
+                    Button("Find in chat", systemImage: "text.magnifyingglass") { navigating = true }
+                    if let context = timeline.insight?.context {
+                        Menu(context.label, systemImage: "chart.pie") {
+                            if let window = context.window { Text("Model window · \(window.formatted())") }
+                            Text("Latest input · \(context.input.formatted())")
+                            Text("Latest output · \(context.output.formatted())")
+                            Text("Total across turns · \(context.total.formatted())")
+                        }
                     }
-                    failures = timeline.offline ? min(failures + 1, 4) : 0
-                    let delay =
-                        timeline.offline
-                        ? Double(2 << failures)
-                        : timeline.active || !pending.isEmpty || creatingKey != nil ? 1.5 : 5.0
-                    do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+                    ChatOptions(chat: currentChat, actions: actions, open: replace, close: { dismiss() })
+                } label: {
+                    title.contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Chat options")
+            }
+        }
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            let links = currentChat.mockups ?? []
+            if reviews.count + links.count > 1 {
+                Menu("Reviews", systemImage: "doc.richtext") {
+                    ForEach(reviews) { item in Button(item.title) { review = item } }
+                    ForEach(links) { link in
+                        Button(link.label) { preview = ChatPreview(id: link.id, thread: chat.id) }
+                    }
+                }
+            } else if let first = reviews.first {
+                Button("Open " + first.title, systemImage: "doc.richtext") { review = first }
+            } else if let link = links.first {
+                Button("Open " + link.label, systemImage: "doc.richtext") {
+                    preview = ChatPreview(id: link.id, thread: chat.id)
                 }
             }
-            .alert(
-                "Couldn’t update chat",
-                isPresented: Binding(get: { timeline.error != nil }, set: { if !$0 { timeline.error = nil } })
-            ) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text(timeline.error ?? "")
+            if !isNew {
+                Button("Refresh chat", systemImage: "arrow.clockwise") { refresh += 1 }
+                    .disabled(timeline.loading || timeline.busy)
             }
-            .confirmationDialog("Stop this turn?", isPresented: $confirmingStop, titleVisibility: .visible) {
-                Button("Stop", role: .destructive) {
-                    let query = ChatQuery(thread: chat.id, action: "stop", turnId: stoppingTurn)
-                    Task { if await timeline.perform(query) { refresh += 1 } }
+        }
+    }
+
+    private func syncDraft() async {
+        guard phase == .active, !isNew else { checkedPrompt = nil; return }
+        let current = draft
+        while !Task.isCancelled {
+            let verified = await store.syncPrompt(current)
+            if Task.isCancelled { return }
+            promptUnavailable = !verified
+            if verified { checkedPrompt = current.key }
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+        }
+    }
+
+    private func followConversation() async {
+        guard phase == .active else { return }
+        await timeline.restoreCache()
+        // Coalesce unlock and activation before starting the foreground request.
+        do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
+        if isNew { typing = creatingKey == nil }
+        var failures = 0
+        while !Task.isCancelled {
+            if let creatingKey {
+                guard let entry = store.feedback[creatingKey], entry.discarded != true,
+                    entry.queued != nil || entry.sent
+                else {
+                    self.creatingKey = nil
+                    if let entry = store.feedback[creatingKey], entry.discarded != true {
+                        draft = entry.item
+                    }
+                    return
                 }
+                await store.loadThreads()
+                if store.feedback[creatingKey]?.delivery == .rejected { return }
+                if let receipt = store.feedback[creatingKey]?.receipt,
+                    let id = store.library.createdChats?[receipt],
+                    let next = store.library.conversations?.first(where: { $0.id == id })
+                {
+                    replace(next)
+                    return
+                }
+            } else if isNew {
+                // The chat list stops refreshing while a draft is open.
+                if app == nil { await store.loadThreads() }
+                return
+            } else {
+                // A cancelled request can still own the loading flag on resume.
+                // Wait for it to unwind instead of skipping this refresh for a poll interval.
+                if earlier || timeline.loading || timeline.busy {
+                    do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+                    continue
+                }
+                await timeline.reload()
+                guard !Task.isCancelled else { return }
+                if !timeline.offline && timeline.loaded,
+                   timeline.unreadRevision != nil || (chat.readRevision == nil && store.unread(chat)) {
+                    try? await store.setRead(chat, unread: false, revision: timeline.unreadRevision)
+                }
+                reconcileVisibleMessages()
             }
+            if !isNew, !earlier, !timeline.busy, timeline.active || pending.allSatisfy({ $0.delivery == .rejected }) {
+                if await timeline.listenForChanges() { continue }
+            }
+            failures = timeline.offline ? min(failures + 1, 4) : 0
+            let delay: Double
+            if timeline.offline {
+                delay = Double(2 << failures)
+            } else {
+                delay = timeline.active || !pending.isEmpty || creatingKey != nil ? 1.5 : 5.0
+            }
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+        }
     }
 
     private func reconcileVisibleMessages() {
