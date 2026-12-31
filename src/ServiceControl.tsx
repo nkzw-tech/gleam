@@ -6,7 +6,7 @@ import { CaretDownIcon } from '@phosphor-icons/react/CaretDown';
 import { PlayIcon } from '@phosphor-icons/react/Play';
 import { TerminalIcon } from '@phosphor-icons/react/Terminal';
 import type { ReactNode } from 'react';
-import { Command } from './Activity.tsx';
+import { Command } from './Command.tsx';
 import './localService.css';
 
 type Action = () => Promise<void>;

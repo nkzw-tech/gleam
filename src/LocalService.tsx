@@ -2,7 +2,7 @@ import { Button, Select } from '@nkzw/design';
 import { useEffect, useState, useLayoutEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import type { Recipe, ServiceInfo, ServiceRequest } from '../electron/services.ts';
-import { Command } from './Activity.tsx';
+import { Command } from './Command.tsx';
 import { FolderPath } from './FilePreview.tsx';
 import { ServiceControl } from './ServiceControl.tsx';
 import { attempt } from './state.ts';
