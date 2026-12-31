@@ -46,7 +46,15 @@ struct LiveReply: Encodable {
     var error: String?
 }
 
+struct SyncedPrompt: Codable, Sendable {
+    var revision: String
+    var text: String
+    var base: String?
+    var retired: Bool?
+}
+
 struct ChatPage: Decodable {
+    var promptDraft: SyncedPrompt?
     let branchID: String?
     let readRevision: String?
     let unread: Bool?
@@ -78,6 +86,8 @@ struct ChatQuery: Encodable {
     let thread: String
     var cursor: String?
     var version: String?
+    var promptChange: SyncedPrompt?
+    var consumeDraft: [String]?
     var action: String?
     var title: String?
     var revision: String?

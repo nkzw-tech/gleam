@@ -16,7 +16,7 @@ const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
 // The desktop can answer requests that only its own app-server connection received.
 // There is no arbitrary RPC passthrough. The companion is optional and local.
-/** @returns {Promise<{ok?:boolean,revision?:number,waiting?:string[],threads?:import("./contracts.ts").DesktopThread[],requests?:import("../codex/types.ts").Request[],projects?:import("./contracts.ts").Metadata[]}>} @param {object} payload @param {AbortSignal} [signal] */
+/** @returns {Promise<{ok?:boolean,enabled?:{codex:boolean,claude:boolean},revision?:number,waiting?:string[],threads?:import("./contracts.ts").DesktopThread[],requests?:import("../codex/types.ts").Request[],projects?:import("./contracts.ts").Metadata[]}>} @param {object} payload @param {AbortSignal} [signal] */
 export async function desktop(payload, signal) {
   const home = join(homedir(), '.gleam-mobile');
   let sockets;
@@ -224,6 +224,8 @@ export class ChatSession {
   }
   /** @type {import('../codex/blockers.ts').Blockers|undefined} */
   blockers;
+  /** @type {import('../codex/drafts.ts').PromptDrafts|undefined} */
+  prompts;
   requests = new Map();
   streaming = new Map();
   updates = new LiveUpdates();
@@ -401,6 +403,12 @@ export class ChatSession {
         result = (await this.exchange?.(input)) ?? {};
       } else if (!claude && !(await listThreads(rpc, thread)).some((t) => t.id === thread)) {
         result = { error: 'This chat is no longer available.' };
+      } else if (input.action === 'promptDraft' && this.prompts) {
+        const promptDraft = this.prompts.sync(thread, input.promptChange, input.consumeDraft);
+        result =
+          !input.promptChange && !input.consumeDraft && input.version === promptDraft.revision
+            ? { unchanged: true }
+            : { promptDraft };
       } else if (input.action === 'dismissBlocker') {
         if (typeof input.turnId !== 'string' || !this.blockers?.dismiss(thread, input.turnId)) {
           throw Error('Blocker changed');

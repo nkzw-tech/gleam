@@ -19,6 +19,12 @@ Keep these states distinct in the UI and in tests. A retry after a lost connecti
 - **The host** stores the catalog, revisions, receipts and queued messages. Chat payloads are sealed between paired endpoints. The host can read published artifacts, review data and routing metadata. Choose a host you trust.
 - **The iPhone shell** owns navigation, chats, pairing, downloads, drafts and delivery. Scope local state to the host and paired agent. Keep personal apps, content and credentials out of the binary.
 
+## Prompt handoff
+
+For existing Codex and Claude threads, the primary Mac relay and desktop share `prompts.sqlite` in the Gleam profile. The phone uses the sealed chat channel. A draft edit never starts a turn. The row holds only the latest Markdown text and an opaque revision. Attachments, queued messages and local reference objects stay on their originating device.
+
+Writes compare against the revision the editor saw. The editor keeps its pending write ID across retries. A send retires the base and in-flight IDs, including when delivery races a final save. An empty row still has a revision. Keep retired IDs across restarts so late receipts cannot erase newer text and disconnected clients cannot replay consumed writes. A conflicting edit stays recoverable locally.
+
 ## Local Claude Code sessions
 
 The desktop client routes `claude:<session UUID>` to a separate local host over a private Unix socket. Only a new chat can choose its provider. Codex remains responsible for its own IDs. The renderer receives the same thread, item, request and event shapes from both providers.

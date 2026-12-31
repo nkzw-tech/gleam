@@ -176,7 +176,7 @@ export async function pack(target, values) {
     pinned: !!values.pinned,
     seed,
     subtitle: values.subtitle || '',
-    thread: values.thread || process.env.CODEX_THREAD_ID,
+    thread: values.thread || process.env.GLEAM_CLAUDE_THREAD_ID || process.env.CODEX_THREAD_ID,
     title,
     upstream: values.upstream,
   };
@@ -600,12 +600,10 @@ async function main() {
     try {
       if (
         !args.thread ||
-        args.thread !== process.env.CODEX_THREAD_ID ||
+        args.thread !== (process.env.GLEAM_CLAUDE_THREAD_ID || process.env.CODEX_THREAD_ID) ||
         !routes.register(result, args.thread)
       ) {
-        console.error(
-          'This review has no local Codex route. Submitted feedback stays in the inbox.',
-        );
+        console.error('This review has no linked chat. Submitted feedback stays in the inbox.');
       }
     } finally {
       routes.close();

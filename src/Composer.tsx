@@ -41,6 +41,7 @@ import {
 import { transition } from './transition.ts';
 import { Icon } from './UI.tsx';
 import { useImage } from './useImage.ts';
+import { usePromptDraft } from './usePromptDraft.ts';
 import './queue.css';
 // Replies and notes are picked in place. The Markdown editor stays the only text field.
 const referenceSource = new TypeaheadDataSource<Reference>(null, 0);
@@ -93,13 +94,15 @@ export function Composer({
     (m) => !chat.sending.some((sending) => sending.key === m.key),
   );
   const draftKey = 'draft:' + id;
-  const [draft, edit] = useState(() => stored(draftKey, ''));
   const stashKey = 'pausedDraft:' + id;
   const [paused, setPaused] = useState(() => stored<Array<PausedDraft>>(stashKey, []));
   function stash(next: typeof paused) {
     save(stashKey, next);
     setPaused(next);
   }
+  const [draft, update] = usePromptDraft(id, (text) =>
+    stash([{ text }, ...stored<Array<PausedDraft>>(stashKey, [])]),
+  );
   function restore() {
     mentions.replace(paused[0]?.mentions);
     update(paused[0]?.text ?? '');
@@ -140,10 +143,7 @@ export function Composer({
       attempt(markUnread(id, false));
     }
   }
-  function update(value: string) {
-    save(draftKey, value);
-    edit(value);
-  }
+
   const offer = !pending && !draft.trim() && !references?.length && !active && feedback;
   const stopping = active && !draft.trim();
   const queueItems = (items: Array<Message>) => updateThread(id, { queue: items });
@@ -182,7 +182,7 @@ export function Composer({
         if (ref.current) {
           restore();
         } else {
-          save(draftKey, '');
+          update('');
         }
       }
     } finally {

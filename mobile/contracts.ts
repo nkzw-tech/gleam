@@ -59,16 +59,19 @@ type Conversation = {
   cwd: string;
   ephemeral?: boolean;
   id: string;
+  model?: string | null;
   name?: string;
   parentThreadId?: string;
   path?: string;
   preview?: string;
   projectId?: string;
+  reasoningEffort?: string | null;
   status: { type: string };
   updatedAt: number;
 };
 type Page<T> = { data: Array<T>; nextCursor?: string };
 type Replies = {
+  'model/list': import('../codex/protocol.ts').Models;
   'project/list': Page<Project>;
   'thread/fork': { thread: Conversation };
   'thread/items/list': Page<{

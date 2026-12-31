@@ -1,4 +1,4 @@
-import { Button, Dialog, Holo, TextShimmer } from '@nkzw/design';
+import { Button, Dialog, DropdownMenu, Holo, TextShimmer } from '@nkzw/design';
 import { FolderPlusIcon } from '@phosphor-icons/react/FolderPlus';
 import { XIcon } from '@phosphor-icons/react/X';
 import { useState, useEffect, useEffectEvent } from 'react';
@@ -7,7 +7,7 @@ import { FateClient } from 'react-fate';
 import { flushNotes } from '../notes/state.ts';
 import { Conversation } from './Chat.tsx';
 import { shareProjects } from './mobileProjects.ts';
-import { isClaude, providerFor } from './models.ts';
+import { isClaude, newChatChoices, providerFor } from './models.ts';
 import { Preferences } from './Preferences.tsx';
 import { adjacentChat } from './projects.ts';
 import { projectsLayout } from './ResizableSidebar.tsx';
@@ -47,7 +47,16 @@ const bridge = window.gleam;
 const visible = (t: Chat) => !!t && !projectFor(t)?.removed;
 function App() {
   const { change, state } = useWindow();
-  const { agents, error, loading, offline, preferences: p, projects, threads } = useWorkspace();
+  const {
+    agents,
+    error,
+    loading,
+    models,
+    offline,
+    preferences: p,
+    projects,
+    threads,
+  } = useWorkspace();
   useEffect(() => {
     bridge.reviewAccents(p.tint, p.tintEnd);
   }, [p.tint, p.tintEnd]);
@@ -57,6 +66,8 @@ function App() {
     return () => controller.abort();
   }, [projects, p.icons]);
   const [width, setWidth] = useState(innerWidth);
+  const [agentMenu, setAgentMenu] = useState<{ anchor: DOMRect; project: Project }>();
+  const choices = newChatChoices(models, p);
   const [drawer, show] = useState(false);
   const [edit, setEdit] = useState<Parameters<Navigation['edit']>[0]>();
   const [dialog, setDialog] = useState<{ action: 'move' | 'delete'; chat: Chat }>();
@@ -175,12 +186,20 @@ function App() {
       attempt(discard(chat, false));
     }
   }
+  function startChat(project?: Project, anchor?: DOMRect, forceChoice = false) {
+    if (project?.folders.length && choices && (forceChoice || !p.newChatAgent)) {
+      setAgentMenu({ anchor: anchor ?? new DOMRect(innerWidth / 2, innerHeight / 2), project });
+    } else {
+      newChat(project);
+    }
+  }
   const nav: Navigation = {
     action,
     edit: setEdit,
     mockup: (t, path) => attempt(navigate(t, undefined, path ?? true)),
     newChat: (project, model) => newChat(project, undefined, undefined, model),
     select: (t, origin, message) => attempt(navigate(t, origin, false, message)),
+    startChat,
     toggle: () => (small ? show(!drawer) : change({ side: !state.side })),
   };
   const handle = useEffectEvent((e: KeyboardEvent) => {
@@ -251,7 +270,7 @@ function App() {
         }
         break;
       case 'newChat':
-        newChat(active ? projectFor(active) : available[0]);
+        startChat(active ? projectFor(active) : available[0]);
         break;
       case 'settings':
         change({ settings: true });
@@ -282,6 +301,25 @@ function App() {
       data-platform={bridge.platform}
     >
       <i aria-hidden className="chromeEnd" data-nkzw-accent={p.tintEnd} />
+      {agentMenu && choices && (
+        <DropdownMenu
+          anchor={agentMenu.anchor}
+          label={'New chat in ' + agentMenu.project.name}
+          onClose={() => setAgentMenu(undefined)}
+        >
+          {choices.map(({ value }) => (
+            <DropdownMenu.Item
+              key={value}
+              onClick={() => {
+                setAgentMenu(undefined);
+                nav.newChat(agentMenu.project, value);
+              }}
+            >
+              {isClaude(value) ? 'New Claude chat' : 'New Codex chat'}
+            </DropdownMenu.Item>
+          ))}
+        </DropdownMenu>
+      )}
       {sidebar && <Sidebar active={id ?? ''} nav={nav} reserve={reserve} />}
       {small && drawer && (
         <button

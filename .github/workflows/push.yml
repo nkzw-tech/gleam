@@ -42,13 +42,13 @@ jobs:
       - name: Install the packed CLI and build its iPhone app
         run: bash scripts/check-package.sh --ios
 
-      - name: Run hidden desktop and Codex loopback tests
+      - name: Run hidden desktop and agent loopback tests
         run: |
-          npm install --prefix "$RUNNER_TEMP/gleam-cli" --no-save --no-audit --no-fund @openai/codex@0.180.0
+          npm install --prefix "$RUNNER_TEMP/gleam-cli" --no-save --no-audit --no-fund @openai/codex@0.180.0 @anthropic-ai/claude-code@2.1.352
           export PATH="$RUNNER_TEMP/gleam-cli/node_modules/.bin:$PATH"
           codex --version
           vp run smoke
           cd mobile/runner
-          node smoke.mjs
+          GLEAM_TEST_CLAUDE=1 node smoke.mjs
           vp build
           ../node_modules/.bin/tsrs --noEmit

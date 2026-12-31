@@ -2,16 +2,19 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, symlinkSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { createConnection } from 'node:net';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { json } from 'node:stream/consumers';
 import { setTimeout as wait } from 'node:timers/promises';
 import WebSocket, { WebSocketServer } from 'ws';
+import { claudeSocket } from './mobile/claude-channel.mjs';
 import { serve } from './mobile/local.mjs';
 import { connect } from './mobile/relay.mjs';
 
 process.umask(0o077);
 const home = process.env.HOME;
-const { key, PHONE, repo, token } = await json(process.stdin);
+const { anthropic, key, PHONE, phoneAgent, repo, token } = await json(process.stdin);
 const cwd = join(home, 'project');
 const directory = join(home, '.gleam-mobile');
 const codex = join(home, '.codex');
@@ -91,10 +94,69 @@ try {
 } finally {
   setup.close();
 }
+// Only the Claude process receives the inference key. The phone relay
+// attaches to its private socket and outlives desktop connections.
+const claudePath = claudeSocket(directory);
+if (anthropic) {
+  rmSync(claudePath, { force: true });
+  const claude = spawn(
+    process.execPath,
+    [join(import.meta.dirname, 'claude.mjs'), directory, 'claude'],
+    {
+      cwd,
+      env: {
+        ...process.env,
+        ANTHROPIC_API_KEY: anthropic,
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+        GLEAM_CLAUDE_INSTRUCTIONS:
+          'You are running inside a private Gleam cloud runner. Use the Gleam skill and the gleam CLI for publishing apps, reports and design reviews. Do not link to local files on the user’s Mac.',
+      },
+      stdio: 'ignore',
+    },
+  );
+  claude.once('exit', () => process.exit(1));
+  process.on('exit', () => claude.kill());
+  for (let i = 0; !existsSync(claudePath); i++) {
+    if (i >= 200) {
+      throw Error('Claude host failed to start');
+    }
+    await wait(50);
+  }
+  process.env.GLEAM_RUNNER_CLAUDE = directory;
+  if (phoneAgent === 'claude') {
+    process.env.GLEAM_PHONE_AGENT = 'claude';
+  }
+}
 await serve({ directory, keys: { key, PHONE }, listenHost: process.env.GLEAM_BIND });
 const http = createServer((req, res) => res.writeHead(404).end());
-const clients = new WebSocketServer({ path: '/codex', perMessageDeflate: false, server: http });
-clients.on('connection', (client) => {
+const clients = new WebSocketServer({ noServer: true, perMessageDeflate: false });
+http.on('upgrade', (request, stream, head) => {
+  const path = request.url?.split('?')[0];
+  if (request.headers.origin || (path !== '/codex' && !(anthropic && path === '/claude'))) {
+    stream.destroy();
+    return;
+  }
+  clients.handleUpgrade(request, stream, head, (client) =>
+    clients.emit('connection', client, path),
+  );
+});
+clients.on('connection', (client, path) => {
+  if (path === '/claude') {
+    const upstream = createConnection(claudePath);
+    const lines = createInterface({ input: upstream });
+    const close = () => {
+      upstream.destroy();
+      client.terminate();
+    };
+    client.on('error', close);
+    client.on('close', () => upstream.destroy());
+    upstream.on('close', () => client.terminate());
+    upstream.on('error', close);
+    lines.on('error', close);
+    lines.on('line', (line) => client.send(line + '\n'));
+    client.on('message', (data) => upstream.write(data));
+    return;
+  }
   client.pause();
   const upstream = new WebSocket('ws+unix://' + socket + ':/', { handshakeTimeout: 5000 });
   const close = () => {

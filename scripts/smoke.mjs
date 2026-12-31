@@ -471,7 +471,7 @@ try {
   await page.locator('.navButton[title="Archived example"]').waitFor();
   await page.locator('.chatTitle').filter({ hasText: 'Welcome' }).waitFor();
   await btn('Chat model').click();
-  await page.getByText('High', { exact: true }).filter({ visible: true }).last().click();
+  await page.getByRole('slider', { name: 'Reasoning effort' }).press('ArrowRight');
   await page.keyboard.press('Escape');
   await page.locator('.threadModelCard').waitFor({ state: 'detached' });
   await page.keyboard.press('Meta+Alt+r');

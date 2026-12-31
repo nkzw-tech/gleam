@@ -20,7 +20,15 @@ const run = promisify(execFile);
 const root = await mkdtemp(join(tmpdir(), "gleam-store-"));
 const db = new Registry(root);
 const token = randomUUID();
-const server = createGleamServer({db, token});
+const {ChatSession} = await service('chat.mjs');
+const {PromptDrafts} = await import(pathToFileURL(join(process.cwd(),'../codex/drafts.ts')));
+const thread=randomUUID();
+const session=new ChatSession(Buffer.alloc(32,7),async()=>({}));
+session.prompts=new PromptDrafts(join(root,'prompts.sqlite'));
+const server = createGleamServer({db, token,chat: sealed=>session.handle(sealed,async method=>{
+  assert.equal(method,'thread/list');
+  return {data:[{id:thread}]};
+})});
 try {
   const executable = join(root, "store");
   await run("swiftc", [
@@ -45,12 +53,19 @@ try {
   };
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   const origin = "http://127.0.0.1:" + server.address().port;
-  const result = await run(executable, [origin, root], {env:{...process.env,GLEAM_TOKEN:token}});
+  const result = await run(executable, [origin, root, thread], {env:{...process.env,GLEAM_TOKEN:token}});
+  const {readCommand} = await service('messages.mjs');
+  const message = db.pending().find(event => event.sealed);
+  const command = readCommand(message, Buffer.alloc(32, 7));
+  assert.equal(command.thread, 'new:unassigned');
+  assert.equal(command.model, 'claude:opus');
+  assert.equal(command.effort, 'high');
   assert.equal(db.inbox().length, 3);
   assert.equal(db.draft(db.item("stats")).note, "A");
   console.log(result.stdout.trim());
 } finally {
   server.close();
+  session.prompts.close();
   db.close();
   await rm(root, {recursive:true,force:true});
 }

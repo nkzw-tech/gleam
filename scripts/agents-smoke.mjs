@@ -1,14 +1,18 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { launchTestApp } from './test-app.mjs';
 
 const root = resolve(import.meta.dirname, '..');
-const temp = await mkdtemp(join(tmpdir(), 'gleam-agents-'));
+const temp = await mkdtemp(
+  join(process.platform === 'darwin' ? '/tmp' : tmpdir(), 'gleam-agents-'),
+);
 const env = {
   CODEX_HOME: join(temp, 'codex'),
+  GLEAM_CODEX_BIN: '',
   GLEAM_DATA: join(temp, 'profile'),
+  GLEAM_TEST_DRAFTS: '1',
   GLEAM_TEST_PROJECT: temp,
   HOME: temp,
   PATH: process.env.PATH,
@@ -36,9 +40,60 @@ async function change(mode) {
 }
 const both = {
   GLEAM_CODEX_BIN: join(root, 'codex/fixture.mjs'),
-  GLEAM_TEST_CLAUDE: process.execPath,
+  GLEAM_TEST_CLAUDE: join(temp, 'claude'),
 };
+async function checkPicker(agent, last) {
+  const button = page.getByRole('button', { exact: true, name: 'Chat model' });
+  await button.click();
+  const panel = page.locator('.threadModelCard');
+  await panel.getByText(agent, { exact: true }).waitFor();
+  const range = panel.getByRole('slider', { name: 'Reasoning effort' });
+  const original = await range.getAttribute('aria-valuetext');
+  await range.press('End');
+  assert.equal(await range.getAttribute('aria-valuetext'), last);
+  const thumb = panel.locator('.effortThumb');
+  assert.equal(await thumb.innerText(), last);
+  assert(await thumb.evaluate((el) => el.scrollWidth <= el.clientWidth));
+  const box = await range.boundingBox();
+  await page.mouse.move(box.x + box.width - 5, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 5, box.y + box.height / 2, { steps: 6 });
+  await page.mouse.up();
+  assert.equal(await range.getAttribute('aria-valuetext'), 'Low');
+  for (const stop of (await panel.locator('.effortStop').all()).slice(1)) {
+    const tick = await stop.boundingBox();
+    await page.mouse.click(tick.x + tick.width / 2, tick.y + tick.height / 2);
+    assert.equal(await range.getAttribute('aria-valuetext'), await stop.textContent());
+  }
+  await panel.getByRole('button', { name: 'Use global defaults' }).click();
+  assert.equal(await range.getAttribute('aria-valuetext'), original);
+  if (process.env.SNAP) {
+    const area = await panel.boundingBox();
+    const trigger = await button.boundingBox();
+    await page.screenshot({
+      animations: 'disabled',
+      clip: {
+        height: trigger.y + trigger.height - area.y + 16,
+        width: area.width + 16,
+        x: area.x - 8,
+        y: area.y - 8,
+      },
+      path: join(process.env.SNAP, agent + '-picker.png'),
+      scale: 'css',
+    });
+  }
+  await panel.getByRole('button', { name: 'Close picker' }).click();
+  await panel.waitFor({ state: 'detached' });
+}
 try {
+  await writeFile(
+    both.GLEAM_TEST_CLAUDE,
+    `#!/usr/bin/env node
+process.stdin.resume();
+process.stdin.on('end',()=>console.log(JSON.stringify({type:'control_response', response:{request_id:'models',response:{models:['sonnet','haiku','fable','opus'].map(value=>({value,supportedEffortLevels:['low','medium','high','xhigh','max']}))}}})));
+`,
+    { mode: 0o700 },
+  );
   await launch({});
   await page.getByText('Set up Codex').waitFor();
   await page.getByText('Set up Claude Code').waitFor();
@@ -49,27 +104,138 @@ try {
     await page.screenshot({ path: join(process.env.SNAP, 'connect.png'), scale: 'css' });
   }
   await app.close();
+  await launch({ GLEAM_TEST_CLAUDE: both.GLEAM_TEST_CLAUDE });
+  await page.getByText('Think, Explore, Review').first().waitFor();
+  assert.deepEqual(await models(), [
+    'claude:fable',
+    'claude:opus',
+    'claude:sonnet',
+    'claude:haiku',
+  ]);
+  await app.close();
+  await launch({ GLEAM_CODEX_BIN: both.GLEAM_CODEX_BIN });
+  await page.locator('.chatTitle').waitFor();
+  assert.equal((await models()).length, 3);
+  assert.equal(await page.locator('[aria-label^="New chat in "][aria-haspopup=menu]').count(), 0);
+  await app.close();
   await launch(both);
   await page.locator('.chatTitle').waitFor();
-  assert.equal((await models()).length, 6);
+  assert.equal((await models()).length, 7);
+  const newChat = () => page.locator('[aria-label^="New chat in "][aria-haspopup=menu]').first();
+  const claudeChat = page.getByRole('menuitem', { name: 'New Claude chat' });
+  await newChat().dispatchEvent('click');
+  await claudeChat.waitFor();
+  await page.keyboard.press('Escape');
+  await claudeChat.waitFor({ state: 'hidden' });
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+n' : 'Control+n');
+  await claudeChat.waitFor();
+  await page.keyboard.press('Escape');
+  await claudeChat.waitFor({ state: 'hidden' });
+  const editor = page.locator('.promptText [contenteditable=true]').first();
+  await editor.fill('Across devices');
+  const synced = () =>
+    page.waitForFunction(() => {
+      const id = JSON.parse(localStorage.getItem('gleam:active'));
+      const cursor = JSON.parse(localStorage.getItem('gleam:promptRevision:' + id));
+      return cursor?.base && !cursor.pending;
+    });
+  await synced();
+  const fromPhone = await page.evaluate(async () => {
+    const id = JSON.parse(localStorage.getItem('gleam:active'));
+    const current = await window.gleam.promptDraft(id);
+    await window.gleam.promptDraft(id, {
+      base: current.revision,
+      revision: crypto.randomUUID(),
+      text: 'Edited on my phone',
+    });
+    return current.text;
+  });
+  assert.equal(fromPhone, 'Across devices');
+  await page.waitForFunction(
+    () =>
+      document.querySelector('.promptText [contenteditable=true]')?.textContent ===
+      'Edited on my phone',
+  );
+  await editor.fill('');
+  await synced();
+  assert.equal(
+    await page.evaluate(
+      async () =>
+        (await window.gleam.promptDraft(JSON.parse(localStorage.getItem('gleam:active')))).text,
+    ),
+    '',
+  );
+  await checkPicker('Codex', 'Persistent');
   await settings();
+  assert(await page.getByRole('radio', { name: 'Ask each time' }).isChecked());
   if (process.env.SNAP) {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.locator('.nkzw-settings').evaluate(async (element) =>
+      Promise.all(
+        element
+          .getAnimations({ subtree: true })
+          .filter((a) => a.effect?.getTiming().iterations !== Infinity)
+          .map((a) => a.finished.catch(() => {})),
+      ),
+    );
     await page.screenshot({ path: join(process.env.SNAP, 'agents.png'), scale: 'css' });
   }
   await change('Claude Code');
   assert((await models()).every((id) => id.startsWith('claude:')));
   assert.equal(await page.locator('.chatTitle').count(), 0);
   await app.close();
+  await launch({ GLEAM_CODEX_BIN: both.GLEAM_CODEX_BIN });
+  await page.getByText('Use automatic detection').waitFor();
+  assert.deepEqual(await models(), []);
+  await app.close();
   await launch(both);
   await page.getByText('Think, Explore, Review').first().waitFor();
-  assert.deepEqual(await models(), ['claude:sonnet', 'claude:opus', 'claude:haiku']);
+  assert.deepEqual(await models(), [
+    'claude:fable',
+    'claude:opus',
+    'claude:sonnet',
+    'claude:haiku',
+  ]);
   await settings();
   await change('Codex');
   await page.locator('.chatTitle').waitFor();
   assert(!(await models()).some((id) => id.startsWith('claude:')));
   await change('Automatic');
-  assert.equal((await models()).length, 6);
+  assert.equal((await models()).length, 7);
   assert.equal(await page.locator('.globalError').count(), 0);
+  const claude = page.getByRole('region', { name: 'Claude settings' });
+  await claude
+    .getByRole('radiogroup', { name: 'Claude model' })
+    .getByText('Fable', { exact: true })
+    .click();
+  await page
+    .getByRole('region', { name: 'Codex settings' })
+    .getByRole('radiogroup', { name: 'Reasoning effort' })
+    .getByText('High', { exact: true })
+    .click();
+  await page.getByLabel('New chat default', { exact: true }).getByText('Claude Code').click();
+  await page
+    .getByText('Right-click the new chat icon next to a project to choose another agent.')
+    .waitFor();
+  await page.getByRole('button', { name: 'Close settings' }).click();
+  await newChat().dispatchEvent('contextmenu');
+  await page.getByRole('menuitem', { name: 'New Codex chat' }).click();
+  await page.locator('.chatTitle').filter({ hasText: 'New chat' }).waitFor();
+  const first = await page.evaluate(() => JSON.parse(localStorage.getItem('gleam:active')));
+  assert(!first.startsWith('claude:'));
+  await newChat().dispatchEvent('click');
+  await page.waitForFunction(() =>
+    JSON.parse(localStorage.getItem('gleam:active'))?.startsWith('claude:'),
+  );
+  const prefs = await page.evaluate(() => JSON.parse(localStorage.getItem('gleam:preferences')));
+  assert.equal(prefs.claudeModel.id, 'claude:fable');
+  assert.equal(prefs.codexModel.effort, 'high');
+  assert.equal(prefs.newChatAgent, 'claude');
+  const thread = await page.evaluate(async () =>
+    window.gleam.codex('read', { threadId: JSON.parse(localStorage.getItem('gleam:active')) }),
+  );
+  assert.equal(thread.model, 'claude:fable');
+  await checkPicker('Claude', 'Max');
   console.log('Agent setup, automatic discovery, switching and restart passed.');
 } catch (error) {
   console.error((await page?.locator('body').innerText())?.slice(-750));

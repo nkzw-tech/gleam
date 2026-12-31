@@ -22,11 +22,24 @@ function executable(name: string) {
   }
 }
 
-export function detectAgents(mode: AgentMode) {
+export async function detectAgents(mode: AgentMode) {
   if (runner) {
+    const url = new URL('/agents', runner.url);
+    url.protocol = 'https:';
+    const response = await fetch(url, {
+      headers: { authorization: 'Bearer ' + runner.token },
+      redirect: 'error',
+      signal: AbortSignal.timeout(12_000),
+    });
+    // Older runners only serve /codex.
+    if (!response.ok && response.status !== 404) {
+      throw Error('Cannot read the cloud agent settings. Check your runner profile.');
+    }
+    const claude = response.ok && (await response.json()).claude === true;
+    const choice: AgentMode = claude ? mode : 'codex';
     return {
-      binary: undefined,
-      config: { claude: false, codex: true, mode: 'codex', remote: true } satisfies AgentConfig,
+      binary: claude && choice !== 'codex' ? 'claude' : undefined,
+      config: { claude, codex: true, mode: choice, remote: true } satisfies AgentConfig,
     };
   }
   const test = process.env.GLEAM_TEST === '1';
@@ -36,8 +49,8 @@ export function detectAgents(mode: AgentMode) {
       ? undefined
       : executable('claude');
   const codex = !!(
-    process.env.GLEAM_CODEX_BIN ||
-    (!test && (controlSocket() || executable(process.platform === 'win32' ? 'codex.exe' : 'codex')))
+    process.env.GLEAM_CODEX_BIN ??
+    (controlSocket() || executable(process.platform === 'win32' ? 'codex.exe' : 'codex'))
   );
   const config: AgentConfig = {
     claude: !!claude,

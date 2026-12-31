@@ -2,7 +2,7 @@ import Foundation
 
 enum Pairing {
     static var agent = "primary"
-    static let messagingKey: Data? = nil
+    static var messagingKey: Data?
     static let server = URL(string: CommandLine.arguments[1])
     static let token = ProcessInfo.processInfo.environment["GLEAM_TOKEN"]!
 }
@@ -17,8 +17,55 @@ private enum StoreSmoke {
         fatalError("Submission timed out")
     }
 
+    static func prompts(_ storage: URL) async throws {
+        Pairing.messagingKey = Data(repeating: 7, count: 32)
+        defer { Pairing.messagingKey = nil }
+        let thread = CommandLine.arguments[3]
+        let chat = Conversation(id: thread, title: "Draft", project: "Test", updated: 0)
+        let item = chat.draft
+        let store = GleamStore(storage: storage, observeNetwork: false)
+        let remote = SyncedPrompt(revision: UUID().uuidString, text: "**From desktop**", base: "")
+        _ = try await store.api.chat(ChatQuery(thread: thread, promptChange: remote, action: "promptDraft"))
+        await store.syncPrompt(item)
+        precondition(store.feedback[item.key]?.message == remote.text)
+        store.editMessage(item, text: "Continue on phone")
+        await store.syncPrompt(item)
+        let page = try await store.api.chat(ChatQuery(thread: thread, action: "promptDraft"))
+        precondition(page.promptDraft?.text == "Continue on phone")
+        let sent = page.promptDraft!.revision
+        _ = try await store.api.chat(ChatQuery(thread: thread, consumeDraft: [sent], action: "promptDraft"))
+        let reopened = GleamStore(storage: storage, observeNetwork: false)
+        await reopened.syncPrompt(item)
+        precondition(reopened.feedback[item.key]?.message == "")
+        let base = reopened.feedback[item.key]!.promptBase!
+        reopened.editMessage(item, text: "Offline")
+        let concurrent = SyncedPrompt(revision: UUID().uuidString, text: "Newer", base: base)
+        _ = try await store.api.chat(ChatQuery(thread: thread, promptChange: concurrent, action: "promptDraft"))
+        await reopened.syncPrompt(item)
+        precondition(reopened.feedback[item.key]?.promptConflict == "Offline")
+        precondition(reopened.feedback[item.key]?.message == "Newer")
+        reopened.restorePrompt(item)
+        precondition(reopened.feedback[item.key]?.message == "Newer\n\nOffline")
+
+        let model = ChatModel(id: "claude:opus", name: "Claude Opus", efforts: ["medium", "high"],
+                              defaultEffort: "medium", isDefault: true)
+        var library = GleamLibrary()
+        library.models = [model]
+        precondition(library.models(for: chat).isEmpty)
+        precondition(library.models(for: .withoutProject) == [model])
+        library.newChatAgent = "codex"
+        precondition(library.models(for: .withoutProject).isEmpty)
+        precondition(model.choice("unsupported").effort == "medium")
+        let message = Conversation.withoutProject.draft
+        reopened.editMessage(message, text: "Compare the routes")
+        precondition(reopened.send(message, choice: model.choice("high")))
+        try await awaitDelivery(reopened, message)
+        precondition(reopened.feedback[message.key]?.receipt != nil)
+    }
+
     static func main() async throws {
         let storage = URL(filePath: CommandLine.arguments[2])
+        try await prompts(storage.appending(path: "prompt-test"))
         let app = GleamStore(storage: storage, observeNetwork: false)
         await app.refresh()
         precondition(app.library.items.count == 2)

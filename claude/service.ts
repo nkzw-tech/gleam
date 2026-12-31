@@ -11,7 +11,13 @@ import { ClaudeWorker } from './worker.ts';
 type Entry = Pick<
   Thread,
   'cwd' | 'id' | 'projectId' | 'model' | 'effort' | 'updatedAt' | 'readState' | 'title'
-> & { archived?: boolean; draft?: boolean; folders?: Array<string>; owned?: boolean };
+> & {
+  archived?: boolean;
+  draft?: boolean;
+  folders?: Array<string>;
+  owned?: boolean;
+  pendingTitle?: boolean;
+};
 type Live = { base: Thread; last: number; worker: ClaudeWorker };
 type Operations = Pick<
   CodexAPI,
@@ -39,7 +45,7 @@ type Operations = Pick<
     result: Thread & { requests: CodexAPI['requests']['result'] };
   };
   phoneSend: {
-    params: { context?: string; receipt: string; text: string; threadId: string };
+    params: Pick<Send, 'context' | 'model' | 'effort' | 'text' | 'threadId'> & { receipt: string };
     result: { turnId: string };
   };
   respond: { params: CodexAPI['respond']['params'] & { threadId?: string }; result: void };
@@ -62,7 +68,8 @@ export class ClaudeService {
   };
   private readonly entries = new Map<string, Entry>();
   private readonly live = new Map<string, Live>();
-  private readonly busy = new Set<string>();
+  private readonly busy = new Map<string, keyof Operations>();
+  private readonly syncingTitles = new Map<string, Promise<void>>();
   private imported = false;
   constructor(db: DatabaseSync, options: ClaudeService['options']) {
     this.db = db;
@@ -154,7 +161,7 @@ export class ClaudeService {
         const entry = this.entries.get(chat.id);
         if (entry && !entry.draft && !this.live.has(chat.id)) {
           entry.archived = archived;
-          if (!entry.owned) {
+          if (!entry.owned && !entry.pendingTitle) {
             entry.title = chat.title;
           }
           entry.updatedAt = Math.max(entry.updatedAt, chat.updatedAt);
@@ -205,9 +212,36 @@ export class ClaudeService {
     const items = live ? [...base.items, ...live.worker.snapshot().items] : base.items;
     return { ...this.describe(entry), items };
   }
+  private setTitle(entry: Entry, title: string, pending: boolean) {
+    entry.title = title;
+    entry.pendingTitle = pending;
+    this.save(entry);
+    this.options.emit({ threadId: entry.id, title, type: 'title' });
+  }
+  // Claude may not have created its transcript yet. Coalesce edits until the turn ends.
+  private syncTitle(entry: Entry) {
+    const { id, title } = entry;
+    const sync = this.history
+      .rename(id, title)
+      .then(() => {
+        if (this.db.isOpen && this.entries.get(id) === entry && entry.title === title) {
+          entry.pendingTitle = false;
+          this.save(entry);
+        }
+      })
+      .catch(() => {
+        // Keep the local title and retry after the next turn.
+      })
+      .finally(() => this.syncingTitles.delete(id));
+    this.syncingTitles.set(id, sync);
+  }
   private async writable(entry: Entry) {
     if (this.live.get(entry.id)?.worker.status().active) {
       throw Error('Claude Code is already working.');
+    }
+    const sync = this.syncingTitles.get(entry.id);
+    if (sync) {
+      await sync;
     }
     if (!entry.draft && !this.live.has(entry.id) && (await this.history.isRunning(entry.id))) {
       throw Error('Close the other Claude Code session before continuing here.');
@@ -225,6 +259,9 @@ export class ClaudeService {
         revision: randomUUID(),
       };
       this.save(entry);
+      if (entry.pendingTitle) {
+        this.syncTitle(entry);
+      }
       this.options.emit({ readState: entry.readState, threadId: entry.id, type: 'readState' });
     }
     this.options.emit(event);
@@ -389,10 +426,27 @@ export class ClaudeService {
     if (typeof id !== 'string' || !id.startsWith('claude:')) {
       throw Error(unavailable);
     }
+    if (method === 'rename') {
+      const title = p.title.trim();
+      if (!title) {
+        throw Error('Enter a title for this chat.');
+      }
+      const entry = this.entries.get(id);
+      const operation = this.busy.get(id);
+      if (
+        entry &&
+        this.visible(entry) &&
+        (operation === 'send' ||
+          operation === 'phoneSend' ||
+          this.live.get(id)?.worker.status().active)
+      ) {
+        return this.setTitle(entry, title, true);
+      }
+    }
     if (this.busy.has(id)) {
       throw Error('This chat is already being updated.');
     }
-    this.busy.add(id);
+    this.busy.set(id, method);
     try {
       const entry = await this.get(id);
       switch (method) {
@@ -404,7 +458,13 @@ export class ClaudeService {
           }
           return await this.send(
             entry,
-            { context: p.context, effort: entry.effort, text: p.text, threadId: id },
+            {
+              context: p.context,
+              effort: p.model ? p.effort : entry.effort,
+              model: p.model ?? entry.model,
+              text: p.text,
+              threadId: id,
+            },
             p.receipt,
           );
         }
@@ -439,10 +499,7 @@ export class ClaudeService {
             await this.writable(entry);
             await this.history.rename(id, p.title);
           }
-          entry.title = p.title.trim();
-          this.save(entry);
-          this.options.emit({ threadId: id, title: entry.title, type: 'title' });
-          return;
+          return this.setTitle(entry, p.title.trim(), !!entry.draft);
         }
         case 'archive':
         case 'restore':
@@ -475,7 +532,7 @@ export class ClaudeService {
         live.worker.close();
       }
     }
-    return this.live.size;
+    return this.live.size || this.syncingTitles.size;
   }
   close() {
     for (const { worker } of this.live.values()) {

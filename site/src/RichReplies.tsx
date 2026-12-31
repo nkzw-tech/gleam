@@ -108,16 +108,21 @@ export function Hosting() {
         <span>↕</span>
         <section key={host}>
           <strong>{cloud ? 'Void on Cloudflare' : 'Mac relay'}</strong>
-          <p>{cloud ? 'Codex · Container checkout' : 'Codex or Claude Code · Local checkout'}</p>
+          <p>
+            {cloud
+              ? 'Codex or Claude Code · Container checkout'
+              : 'Codex or Claude Code · Local checkout'}
+          </p>
         </section>
       </div>
       {cloud ? (
         <>
           <p>
-            With the experimental hosted runner, Codex can keep working when you close your Mac.
-            Each project has a separate checkout, sign-in and chat history.
+            The experimental runner keeps working when you close your Mac. Sign in to Codex on the
+            runner, add an Anthropic API key for Claude Code, or use both.
           </p>
           <p>
+            New iPhone chats use Codex unless you set Claude Code as the runner’s phone default.
             Push work you need to keep. A stopped container can interrupt a turn, and its snapshot
             can expire.
           </p>

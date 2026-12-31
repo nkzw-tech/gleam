@@ -50,6 +50,7 @@ if (process.isMainFrame) {
     platform: process.platform,
     previewImage: (target, cwd, thumbnail) => ipc.invoke('previewImage', target, cwd, thumbnail),
     previewVideo: (target, cwd) => ipc.invoke('previewVideo', target, cwd),
+    promptDraft: (thread, change) => ipc.invoke('promptDraft', thread, change),
     releaseVideo: (url) => ipc.invoke('releaseVideo', url),
     remainingChoices: (path) => ipc.invoke('remainingChoices', path),
     resolvePath: (target, cwd) => ipc.invoke('resolvePath', target, cwd),

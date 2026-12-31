@@ -3,7 +3,9 @@ import { timingSafeEqual } from 'node:crypto';
 import type { getSandbox } from 'void/sandbox';
 
 type Config = {
+  GLEAM_ANTHROPIC_API_KEY?: string;
   GLEAM_CLONE_TOKEN?: string;
+  GLEAM_PHONE_AGENT?: string;
   GLEAM_PHONE_KEY: string;
   GLEAM_PHONE_TOKEN: string;
   GLEAM_REPOSITORY?: string;
@@ -30,9 +32,13 @@ async function ready(box: Sandbox) {
 export async function gateway(request: Request, config: Config, open: () => Promise<Sandbox>) {
   const { GLEAM_PHONE_KEY: key, GLEAM_PHONE_TOKEN: phone, GLEAM_RUNNER_TOKEN: admin } = config;
   const { pathname } = new URL(request.url);
-  const desktop = pathname === '/codex';
+  const anthropic = config.GLEAM_ANTHROPIC_API_KEY?.trim();
+  const desktop = pathname === '/codex' || pathname === '/claude';
+  const phoneAgent = config.GLEAM_PHONE_AGENT ?? 'codex';
   const upgrade = request.headers.get('upgrade')?.toLowerCase() === 'websocket';
   if (
+    !['codex', 'claude'].includes(phoneAgent) ||
+    (phoneAgent === 'claude' && !anthropic) ||
     !admin ||
     !phone ||
     admin === phone ||
@@ -44,6 +50,21 @@ export async function gateway(request: Request, config: Config, open: () => Prom
     key === phone
   ) {
     return new Response(null, { status: 503 });
+  }
+  // Capability checks must never start a container or return credentials.
+  if (
+    pathname === '/agents' &&
+    request.method === 'GET' &&
+    !upgrade &&
+    !request.headers.has('origin')
+  ) {
+    if (!matches(request, admin)) {
+      return new Response(null, { status: 401 });
+    }
+    return Response.json({ claude: !!anthropic }, { headers: { 'Cache-Control': 'no-store' } });
+  }
+  if (pathname === '/claude' && !anthropic) {
+    return new Response(null, { status: 404 });
   }
   if (
     desktop
@@ -63,8 +84,10 @@ export async function gateway(request: Request, config: Config, open: () => Prom
       stderr: 'ignore',
       stdin: new Response(
         JSON.stringify({
+          anthropic,
           key,
           PHONE: phone,
+          phoneAgent,
           repo: config.GLEAM_REPOSITORY,
           token: config.GLEAM_CLONE_TOKEN,
         }),

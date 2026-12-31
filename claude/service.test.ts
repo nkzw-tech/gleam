@@ -90,8 +90,16 @@ test('A phone retry cannot start a second turn, even after losing the host', asy
     .mockImplementation(async (_, id) => ({ turnId: id! }));
   try {
     const { id: threadId } = await service.call('create', create);
-    const message = { receipt: 'a'.repeat(64), text: 'Continue', threadId };
+    const message = {
+      effort: 'max',
+      model: 'claude:opus',
+      receipt: 'a'.repeat(64),
+      text: 'Continue',
+      threadId,
+    };
     const first = await service.call('phoneSend', message);
+    assert.equal(send.mock.calls[0][0].model, message.model);
+    assert.equal(send.mock.calls[0][0].effort, message.effort);
     service.close();
     service = open();
     assert.deepEqual(await service.call('phoneSend', message), first);

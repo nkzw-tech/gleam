@@ -46,6 +46,7 @@ async function send(text) {
   await page.keyboard.press('Enter');
 }
 const question = () => page.locator('.dock .questionPanel');
+const title = 'Project review';
 const first = 'Use Read to read fixture.txt';
 async function waitForExit() {
   const until = Date.now() + 8000;
@@ -61,7 +62,7 @@ async function reopen(cold = false) {
     await waitForExit();
   }
   await launch();
-  await page.locator('.navButton').filter({ hasText: first }).first().click();
+  await page.locator('.navButton').filter({ hasText: title }).first().click();
 }
 try {
   await mkdir(project);
@@ -69,16 +70,22 @@ try {
   await writeFile(join(project, 'fixture.txt'), 'deadbeef');
   await writeFile(join(reviews, 'example.html'), '<!doctype html><main>Code review</main>');
   await launch();
-  assert.equal(await page.locator('.dock .model').count(), 0);
+  await page.locator('.dock .model').waitFor();
   await page
     .locator('[aria-label^="New chat in "][aria-haspopup=menu]')
     .first()
     .dispatchEvent('click');
   await page.getByRole('menuitem', { name: 'New Claude chat' }).click();
   await page.locator('.chatTitle').filter({ hasText: 'New chat' }).waitFor();
-  assert.equal(await page.locator('.dock .model').count(), 0);
+  await page.locator('.dock .model').waitFor();
   await send(first);
   await question().getByRole('strong').filter({ hasText: 'Which color?' }).waitFor();
+  await page.keyboard.press('Meta+Alt+r');
+  const rename = page.getByRole('textbox', { name: 'Chat name' });
+  await rename.fill(title);
+  await page.locator('.navButton').filter({ hasText: 'Welcome' }).first().click();
+  await page.locator('.navButton').filter({ hasText: title }).waitFor();
+  assert.equal(await page.locator('.globalError').count(), 0);
   await reopen();
   await question().getByRole('strong').filter({ hasText: 'Which color?' }).waitFor();
   assert.equal(await question().getByRole('radio').count(), 2);
@@ -93,6 +100,13 @@ try {
   // Claude-only machines must be able to resume without a Codex server.
   env.GLEAM_CODEX_BIN = '/usr/bin/false';
   await reopen(true);
+  process.env.CLAUDE_CONFIG_DIR = env.CLAUDE_CONFIG_DIR;
+  const { listSessions } = await import('@anthropic-ai/claude-agent-sdk');
+  const sessions = await listSessions({ dir: project, includeProgrammatic: true });
+  assert(
+    sessions.some((session) => session.customTitle === title),
+    'Rename reached Claude history',
+  );
   await page.getByText('Repeated deadbeef').first().waitFor();
   assert.equal(await page.getByText('Confirmed deadbeef', { exact: true }).count(), 1);
   await send('Confirm the code again after restart.');

@@ -406,7 +406,7 @@ const threads = {
   preview: ['Preview the app', 'Can I restart the forecast preview?'],
   report: ['When to ski', 'Which day should I go skiing?'],
   review: ['Review in chat', 'How do I review what changed?'],
-  runner: ['Hosted Codex', 'Can Codex work with my Mac closed?'],
+  runner: ['Cloud runner', 'Can Codex or Claude Code work with my Mac closed?'],
   setup: ['Set up Gleam', 'How do I get started?'],
   welcome: ['Welcome to Gleam', 'What can I build with Gleam?'],
 } as const;
@@ -446,7 +446,7 @@ const projects = [
 ] as const;
 const order: Array<Thread> = projects.flatMap(({ chats }) => [...chats]);
 const prompts: Array<[Thread, RegExp]> = [
-  ['runner', /hosted|cloudflare|mac closed/i],
+  ['runner', /hosted|cloudflare|cloud runner|mac closed/i],
   ['ideas', /draft|idea|pinned/i],
   ['preview', /preview|server|port 4617/i],
   ['compare', /compare|image|screenshot/i],
@@ -641,7 +641,7 @@ function Reply({ go, id, metric }: { go: Go; id: Exclude<Thread, 'changes'>; met
               you use it.
             </p>
             <p>
-              <a href="#runner">Run Codex with your Mac closed →</a>
+              <a href="#runner">Work with your Mac closed →</a>
             </p>
             <a className="nkzw-button" href="#iphone">
               Set up my iPhone
@@ -676,8 +676,8 @@ function Reply({ go, id, metric }: { go: Go; id: Exclude<Thread, 'changes'>; met
         <article className="instructions">
           <h2>Work with Codex or Claude Code</h2>
           <p>
-            Click the new chat icon beside a project. If you use both agents, choose one for this
-            conversation. You can change the default in <b>Settings → Model</b>.
+            With both agents enabled, Gleam asks which one to use for each new chat. Set a default
+            in <b>Settings → Agents</b> or right-click a project’s new chat icon to choose once.
           </p>
           <h3>
             <a href="#ideas">Keep a plan beside your chat →</a>
@@ -744,7 +744,7 @@ function Reply({ go, id, metric }: { go: Go; id: Exclude<Thread, 'changes'>; met
           </ul>
           <p>
             Your Codex chats appear automatically. To include existing Claude Code chats, turn on{' '}
-            <b>Show Claude Code chats started outside Gleam</b> in <b>Settings → Model</b>.
+            <b>Show Claude Code chats started outside Gleam</b> in <b>Settings → Agents</b>.
           </p>
           <a href="#guide">Explore the workspace →</a>
           <h3>Set up iPhone, hosting or Codex skills</h3>
@@ -797,8 +797,8 @@ function Reply({ go, id, metric }: { go: Go; id: Exclude<Thread, 'changes'>; met
             gateway. Keep the Mac awake and the relay running for new requests.
           </p>
           <p>
-            New chats on iPhone use Codex. For Claude Code, start a chat in Gleam on your Mac, then
-            open the same chat on your phone.
+            With the Mac relay, new chats on iPhone use Codex. For Claude Code, start a chat in
+            Gleam on your Mac, then open the same chat on your phone.
           </p>
           <h3>Hosting on Linux</h3>
           <p>

@@ -365,6 +365,49 @@ final class Walkthrough: XCTestCase {
         XCTAssertEqual(color.value as? String, "Automatic")
     }
 
+    @MainActor func testChatModels() {
+        launch()
+        app.tabBars.buttons["Chats"].tap()
+        tap("Ski conditions")
+        let picker = app.buttons["chat-model"].firstMatch
+        XCTAssertTrue(picker.waitForExistence(timeout: 6))
+        XCTAssertTrue(picker.label.contains("Astra"))
+        XCTAssertTrue(picker.label.contains("High"))
+        XCTAssertTrue(button("Approve").waitForExistence(timeout: 8))
+        capture("Chat model")
+        picker.tap()
+        XCTAssertTrue(button("GPT-6.2 Sol").waitForExistence(timeout: 5))
+        XCTAssertFalse(app.segmentedControls.firstMatch.exists)
+        tap("GPT-6.2 Sol")
+        app.sliders.firstMatch.adjust(toNormalizedSliderPosition: 0.8)
+        capture("Codex model")
+        tap("Done")
+        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        XCTAssertTrue(picker.label.contains("Sol"))
+        XCTAssertTrue(picker.label.contains("Max"))
+    }
+
+    @MainActor func testNewChatAgent() {
+        launch()
+        app.tabBars.buttons["Chats"].tap()
+        XCTAssertTrue(button("Snow lab").waitForExistence(timeout: 8))
+        app.buttons["New chat"].firstMatch.tap()
+        tap("No project")
+        let picker = app.buttons["chat-model"].firstMatch
+        XCTAssertTrue(picker.waitForExistence(timeout: 6))
+        picker.tap()
+        tap("Claude Code")
+        XCTAssertTrue(button("Claude Opus").waitForExistence(timeout: 5))
+        capture("Claude model")
+        tap("Claude Haiku")
+        XCTAssertFalse(app.sliders.firstMatch.exists)
+        tap("Claude Sonnet")
+        tap("Done")
+        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        XCTAssertTrue(picker.label.contains("Sonnet"))
+        capture("New Claude chat")
+    }
+
     @MainActor func testComposerAlignment() {
         launch()
         app.tabBars.buttons["Chats"].tap()

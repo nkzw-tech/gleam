@@ -70,6 +70,10 @@ export type Gleam = {
   platform: NodeJS.Platform;
   previewImage: (target: string, cwd: string, thumbnail?: boolean) => Promise<string>;
   previewVideo: (target: string, cwd: string) => Promise<string>;
+  promptDraft: (
+    thread: string,
+    change?: import('../codex/drafts.ts').DraftChange,
+  ) => Promise<import('../codex/drafts.ts').PromptDraft | null>;
   releaseVideo: (url: string) => Promise<void>;
   remainingChoices: (
     path: string,

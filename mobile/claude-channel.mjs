@@ -1,19 +1,32 @@
 import { createConnection } from 'node:net';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import WebSocket, { createWebSocketStream } from 'ws';
 
 /** @param {string} data */
 export const claudeSocket = (data) => join(data, 'Claude', 'v1.sock');
 
 // One connection per client. Never replay a write across reconnects.
-/** @param {string} data @param {(event:import('../codex/types.ts').CodexEvent)=>void} emit @param {()=>void} disconnected */
-export function connectClaude(data, emit, disconnected) {
-  const socket = createConnection(claudeSocket(data));
+/** @param {string} data @param {(event:import('../codex/types.ts').CodexEvent)=>void} emit @param {()=>void} disconnected @param {{url:string,token:string}} [remote] */
+export function connectClaude(data, emit, disconnected, remote) {
+  const ws = remote
+    ? new WebSocket(new URL('/claude', remote.url), {
+        handshakeTimeout: 70_000,
+        headers: { authorization: 'Bearer ' + remote.token },
+        perMessageDeflate: false,
+      })
+    : undefined;
+  const socket = ws ? createWebSocketStream(ws) : createConnection(claudeSocket(data));
   const pending = new Map();
   let seq = 0;
   const ready = new Promise((resolve, reject) => {
-    socket.once('connect', () => resolve(true));
-    socket.once('error', reject);
+    if (ws) {
+      ws.once('open', () => resolve(true));
+    } else {
+      socket.once('connect', () => resolve(true));
+    }
+    socket.on('error', reject);
+    socket.once('close', () => reject(Error('Claude Code disconnected.')));
   });
   const input = createInterface({ input: socket });
   input.on('error', () => socket.destroy());

@@ -26,6 +26,16 @@ For a repeat install from the CLI, run `gleam install ios`. To build local chang
 
 Keep the existing team and bundle ID when updating. Changing the ID creates another app with separate storage. Deleting the original app can lose unsent drafts and offline data.
 
+## Internal TestFlight builds
+
+For an existing App Store Connect record, sign in to Xcode and run the following from `ios/` with the next unused build number.
+
+```sh
+DEVELOPMENT_TEAM=YOUR_TEAM_ID GLEAM_BUNDLE_ID=your.bundle.id ./testflight.sh 3
+```
+
+This uploads an internal-only build of Gleam and its widget. Check processing and encryption questions in TestFlight. Internal groups with automatic distribution receive the build when it is ready. Keep the existing app installed when switching to TestFlight.
+
 ## Widgets and Home Screen icons
 
 Open Gleam once to populate the widget picker. Add **Gleam apps** from the Home Screen or Lock Screen widget gallery, edit it and choose an app or a named widget. Each widget opens that app in the current library. Pinned apps open in their tab. To use a single icon, go to **Apps → Settings → Home Screen shortcuts** and save the app icon to Files. In Shortcuts, create a shortcut with **Open Gleam app**, pick the app and use **Add to Home Screen**. Tap the icon preview and select **Choose File** to use the saved icon.

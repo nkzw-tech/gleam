@@ -114,7 +114,6 @@ textarea {
 .studio .projects {
   --projects-gap: 10px;
   --projects-padding: 12px;
-  timeline-scope: --project-scroll;
   position: relative;
   display: flex;
   flex-direction: column;
@@ -194,39 +193,49 @@ body:has(.nkzw-backdrop) .studio :is(.navTools, .top, .reviewHead, .padHead),
   padding-block: 4px;
 }
 .studio .groups {
-  scroll-timeline: --project-scroll block;
+  --group-gap: 12px;
+  --shadow-height: 12px;
+  container-type: scroll-state;
   overflow: auto;
   scrollbar-width: thin;
   flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 2px 4px 8px;
-  margin-inline: -4px;
+  gap: var(--group-gap);
+  padding-inline: var(--projects-padding);
+  margin-inline: calc(-1 * var(--projects-padding));
 }
-/* An inactive scroll timeline leaves the shadow transparent when every row fits. */
-.studio .groups + .row {
-  position: relative;
-}
-.studio .groups + .row::before {
+/* Keep both shadows out of the list's layout and hit testing. */
+.studio .groups::before,
+.studio .groups::after {
   content: '';
-  position: absolute;
-  inset-inline: calc(-1 * var(--projects-padding));
-  bottom: calc(100% + var(--projects-gap));
-  height: 12px;
+  position: sticky;
+  z-index: 1;
+  flex: none;
+  height: var(--shadow-height);
+  margin-inline: calc(-1 * var(--projects-padding));
   background: linear-gradient(transparent, light-dark(#17234414, #0004));
   pointer-events: none;
   opacity: 0;
-  animation: project-shadow linear both;
-  animation-timeline: --project-scroll;
-  animation-range: max(0%, 100% - 16px) 100%;
+  transition: opacity var(--nkzw-duration-fast) var(--nkzw-ease);
 }
-@keyframes project-shadow {
-  from {
+.studio .groups::before {
+  top: 0;
+  margin-bottom: calc(2px - var(--shadow-height) - var(--group-gap));
+  transform: scaleY(-1);
+}
+.studio .groups::after {
+  bottom: 0;
+  margin-top: calc(8px - var(--shadow-height) - var(--group-gap));
+}
+@container scroll-state(scrollable: top) {
+  .studio .groups::before {
     opacity: 1;
   }
-  to {
-    opacity: 0;
+}
+@container scroll-state(scrollable: bottom) {
+  .studio .groups::after {
+    opacity: 1;
   }
 }
 .studio .navEntry {
@@ -630,8 +639,7 @@ body:has(.nkzw-backdrop) .studio :is(.navTools, .top, .reviewHead, .padHead),
 }
 .studio .top .chatTitle,
 .studio .backChat,
-.studio .repoTrigger,
-.studio .model {
+.studio .repoTrigger {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -644,15 +652,13 @@ body:has(.nkzw-backdrop) .studio :is(.navTools, .top, .reviewHead, .padHead),
   margin-inline-start: -8px;
 }
 .studio .chatTitle svg,
-.studio .model svg,
 .studio .repoTrigger svg {
   flex: none;
   color: var(--mut);
 }
 .studio .top .chatTitle strong,
 .studio .reviewHead strong,
-.studio .repoTrigger span,
-.studio .model span:first-child {
+.studio .repoTrigger span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -661,8 +667,7 @@ body:has(.nkzw-backdrop) .studio :is(.navTools, .top, .reviewHead, .padHead),
   font-size: 12px;
   white-space: nowrap;
 }
-.studio .repoTrigger,
-.studio .model {
+.studio .repoTrigger {
   color: var(--mut);
   font-size: 12px;
   font-weight: 520;
@@ -1135,21 +1140,6 @@ body:has(.nkzw-backdrop) .studio :is(.navTools, .top, .reviewHead, .padHead),
   line-height: 1.35;
   min-height: 26px;
 }
-.studio .threadModelCard {
-  width: min(314px, 86vw);
-  padding: 10px 16px 14px;
-  display: grid;
-  gap: 14px;
-}
-.studio .threadModelCard > .nkzw-button {
-  font-size: 12px;
-}
-.studio .threadModelCard .modelControls {
-  gap: 12px;
-}
-.studio .model {
-  max-width: 75%;
-}
 .studio .error {
   margin: 6px;
   padding: 8px 14px;
@@ -1308,7 +1298,6 @@ body:has(.nkzw-backdrop) .studio :is(.navTools, .top, .reviewHead, .padHead),
   .studio .reviewHead {
     padding-inline-start: 12px;
   }
-  .studio .modelEffort,
   .studio .top:has(.nkzw-button:not(.ic)) .repoTrigger {
     display: none;
   }

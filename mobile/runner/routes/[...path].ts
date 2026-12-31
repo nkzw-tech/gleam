@@ -7,7 +7,8 @@ export const GET = defineHandler((c) =>
   gateway(c.req.raw, env, () =>
     getSandbox('workspace', {
       enableInternet: true,
-      inactivityTimeoutMs: 6 * 60 * 60 * 1000,
+      // Cloudflare caps the total at six hours. Void adds two 30-second heartbeats.
+      inactivityTimeoutMs: (6 * 60 - 5) * 60 * 1000,
       snapshotOnIdle: true,
     }),
   ),

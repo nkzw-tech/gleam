@@ -83,6 +83,13 @@ struct GleamFeedback: Codable, Identifiable, Sendable {
     var recipient: Conversation?
     var deliveredRecipient: Conversation?
     var queuedRecipient: Conversation?
+    var promptBase: String?
+    var promptWrite: SyncedPrompt?
+    var promptDirty: Bool?
+    var promptConflict: String?
+    var promptTokens: [String] {
+        [promptBase, promptWrite?.revision].compactMap { $0 }.filter { !$0.isEmpty }
+    }
 
     struct Sent: Codable, Identifiable, Sendable {
         let id: String
@@ -181,6 +188,8 @@ struct Conversation: Codable, Identifiable, Hashable {
     var unread: Bool?
     var readRevision: String?
     var mockups: [DesktopMockup]?
+    var model: String?
+    var effort: String?
 
     static let withoutProject = Conversation(id: "new:unassigned", title: "New chat", project: "", updated: 0)
 
@@ -207,7 +216,29 @@ struct ChatProject: Codable, Hashable, Identifiable {
     }
 }
 
+struct ChatModel: Codable, Hashable, Identifiable {
+    let id: String
+    let name: String
+    let efforts: [String]
+    let defaultEffort: String
+    let isDefault: Bool
+
+    var agent: String { id.hasPrefix("claude:") ? "claude" : "codex" }
+
+    func choice(_ effort: String? = nil) -> ChatChoice {
+        let level = effort.flatMap { efforts.contains($0) ? $0 : nil } ?? defaultEffort
+        return ChatChoice(model: id, effort: efforts.contains(level) ? level : efforts.first)
+    }
+}
+
+struct ChatChoice: Equatable {
+    let model: String
+    let effort: String?
+}
+
 struct ChatDirectory: Codable {
+    var models: [ChatModel]?
+    var newChatAgent: String?
     var revision: String?
     var started: Set<String>?
     let threads: [Conversation]
@@ -223,6 +254,7 @@ struct GleamLibrary: Codable {
         var sent = Date()
     }
     var watches: [String: Watch]?
+    var consumingPrompts: [String: [String]]?
 
     mutating func completedChats(_ directory: ChatDirectory) -> [Conversation] {
         guard let pending = watches, !pending.isEmpty else { return [] }
@@ -254,6 +286,13 @@ struct GleamLibrary: Codable {
     var appChats: [String: String]?
     var archived: [GleamItem]?
     var conversations: [Conversation]?
+    var models: [ChatModel]?
+    var newChatAgent: String?
+
+    func models(for chat: Conversation) -> [ChatModel] {
+        let agent = chat.id.hasPrefix("new:") ? newChatAgent : (chat.id.hasPrefix("claude:") ? "claude" : "codex")
+        return (models ?? []).filter { agent == nil || $0.agent == agent }
+    }
     // Dismissal is scoped to the exact published revision, independent of feedback.
     var resolvedReviews: Set<String>?
     func openMockups(_ feedback: [String: GleamFeedback]) -> [String: GleamItem] {

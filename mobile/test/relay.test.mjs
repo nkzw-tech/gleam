@@ -514,3 +514,131 @@ void test('Claude directory merges projects without exposing provider metadata o
     },
   ]);
 });
+
+function phoneMessage(db, key, command) {
+  const nonce = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', key, nonce);
+  cipher.setAAD(Buffer.from('gleam-message-v1'));
+  const sealed = Buffer.concat([
+    nonce,
+    cipher.update(JSON.stringify({ text: 'Continue', ...command })),
+    cipher.final(),
+    cipher.getAuthTag(),
+  ]).toString('base64');
+  return { receipt: db.message({ sealed }).receipt, sealed };
+}
+
+void test('Codex choices apply to a new turn and wait behind older queued messages on resume', async (t) => {
+  const { db, routes, thread } = fixture(t);
+  const key = randomBytes(32);
+  const selected = { effort: 'high', model: 'example' };
+  const calls = [];
+  let backlog = true;
+  let discoveries = 0;
+  const rpc = async (method, params) => {
+    if (method === 'model/list') {
+      discoveries++;
+      return {
+        data: [
+          {
+            defaultReasoningEffort: 'high',
+            displayName: 'Example',
+            isDefault: true,
+            model: 'example',
+            supportedReasoningEfforts: [{ reasoningEffort: 'high' }],
+          },
+        ],
+      };
+    }
+    if (method === 'thread/list') {
+      return { data: [{ id: thread }] };
+    }
+    if (method === 'thread/read') {
+      return { thread: { id: thread, status: { type: 'notLoaded' } } };
+    }
+    if (method === 'thread/queue/list') {
+      return { data: backlog ? [{ clientUserMessageId: 'older' }] : [] };
+    }
+    if (method === 'thread/turns/list') {
+      return { data: [] };
+    }
+    calls.push([method, params]);
+    if (method === 'thread/start') {
+      return { thread: { id: thread, name: 'New' } };
+    }
+  };
+  const first = phoneMessage(db, key, { thread: 'new:unassigned', ...selected });
+  assert.equal(await deliver(routes, first, rpc, key), 'started');
+  assert.equal(calls[0][1].model, selected.model);
+  assert.equal(calls[1][1].effort, selected.effort);
+  assert.equal(calls[1][1].model, selected.model);
+  calls.length = 0;
+  for (const invalid of [
+    { model: 'unlisted' },
+    { ...selected, effort: 'max' },
+    { model: 'claude:opus' },
+  ]) {
+    await assert.rejects(deliver(routes, phoneMessage(db, key, { thread, ...invalid }), rpc, key));
+  }
+  const next = phoneMessage(db, key, { thread, ...selected });
+  await assert.rejects(deliver(routes, next, rpc, key), /previous queued/);
+  assert.deepEqual(calls, []);
+  backlog = false;
+  assert.equal(await deliver(routes, next, rpc, key), 'queued');
+  assert.deepEqual(
+    calls.map((c) => c[0]),
+    ['thread/resume', 'thread/settings/update', 'thread/queue/add'],
+  );
+  assert.deepEqual(calls[1][1], { threadId: thread, ...selected });
+  assert.equal(discoveries, 1);
+});
+
+void test('new Claude phone chats use trusted project roots and keep the agent across retries', async (t) => {
+  const { db, routes, thread } = fixture(t);
+  const key = randomBytes(32);
+  const id = 'claude:' + thread;
+  const project = crypto.randomUUID();
+  const choice = { effort: 'max', model: 'claude:opus' };
+  const projectRoots = ['/project', '/other'];
+  const rpc = async (method) => {
+    assert.equal(method, 'project/list');
+    return { data: [{ id: project, roots: projectRoots.map((path) => ({ path })) }] };
+  };
+  let creates = 0;
+  let sends = 0;
+  const claude = async (method, p) => {
+    if (method === 'phoneModels') {
+      return [{ efforts: ['max'], id: choice.model }];
+    }
+    if (method === 'create') {
+      creates++;
+      assert.deepEqual(p, {
+        cwd: projectRoots[0],
+        folders: projectRoots,
+        model: choice.model,
+        projectId: project,
+      });
+      return { id };
+    }
+    if (method === 'list') {
+      return { threads: [{ id }] };
+    }
+    assert.equal(method, 'phoneSend');
+    assert.equal(p.threadId, id);
+    assert.equal(p.model, choice.model);
+    assert.equal(p.effort, choice.effort);
+    if (++sends === 1) {
+      throw Error('disconnected');
+    }
+  };
+  const first = phoneMessage(db, key, { thread: 'new:' + project, ...choice, cwd: '/ignored' });
+  await assert.rejects(deliver(routes, first, rpc, key, claude), /disconnected/);
+  assert.equal(routes.created(first.receipt), id);
+  assert.equal(await deliver(routes, first, rpc, key, claude), 'started');
+  assert.equal(creates, 1);
+  await assert.rejects(
+    deliver(routes, phoneMessage(db, key, { model: 'codex', thread: id }), rpc, key, claude),
+    /switch/,
+  );
+  assert.equal(sends, 2);
+});

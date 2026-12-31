@@ -109,12 +109,20 @@ import {sealDirectory} from './messages.mjs';
 const db=new Registry(), review=db.item('review-test')
 const projectID=process.env.GLEAM_TEST_PROJECT || '22222222-2222-4222-8222-222222222222'
 const updated=Math.floor(Date.now()/1000)
+const efforts=['low','medium','high','xhigh','max','ultra','persistent']
 const directory = {
+  models:[
+    {id:'gpt-6.3-astra',name:'GPT-6.3 Astra',defaultEffort:'medium',efforts,isDefault:true},
+    {id:'gpt-6.2-sol',name:'GPT-6.2 Sol',defaultEffort:'medium',efforts:efforts.slice(0,6),isDefault:false},
+    {id:'gpt-6.1-terra',name:'GPT-6.1 Terra',defaultEffort:'medium',efforts:efforts.slice(0,5),isDefault:false},
+    ...['Fable','Opus','Sonnet','Haiku'].map(name=>({id:'claude:'+name.toLowerCase(),name:'Claude '+name,
+      defaultEffort:name==='Haiku'?'':'high',efforts:efforts.slice(0,name==='Haiku'?0:name==='Sonnet'?3:5),isDefault:name==='Opus'}))
+  ],
   projects:[{id:projectID,name:'Snow lab'},{id:'maps',name:'Trail maps'},{id:'journal',name:'Journal'}],
   apps:{packing:process.env.CODEX_THREAD_ID},
   origins:{['review-test:'+review.revision]:process.env.CODEX_THREAD_ID},
   threads:[
-    {id:process.env.CODEX_THREAD_ID,title:'Ski conditions',project:'Snow lab',projectID,updated},
+    {id:process.env.CODEX_THREAD_ID,title:'Ski conditions',model:'gpt-6.3-astra',effort:'high',project:'Snow lab',projectID,updated},
     {id:process.env.GLEAM_TEST_THREAD || '33333333-3333-4333-8333-333333333333',title:'Trip planning',project:'Snow lab',projectID,updated},
     ...['Offline regions','Contour labels','Summit markers','Map styles','Route sharing','Elevation profile'].map((title,i)=>({id:i===0 ? process.env.GLEAM_RESUME_THREAD : i===5 ? process.env.GLEAM_REVIEW_THREAD : crypto.randomUUID(),title,project:'Trail maps',projectID:'maps',updated,active:i===1||i===2,waiting:i===2,unread:i===0||i===2})),
     {id:crypto.randomUUID(),title:'Import field notes',blocker:'Please grant access to the notes folder.',unread:true,project:'Journal',projectID:'journal',updated},

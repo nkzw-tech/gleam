@@ -134,7 +134,7 @@ export function validateRelease(
     'Invalid icon or pin.',
   );
   check(
-    !thread || (typeof thread === 'string' && /^[\w.-]{1,160}$/.test(thread)),
+    !thread || (typeof thread === 'string' && /^(?:claude:)?[\w.-]{1,160}$/.test(thread)),
     'Invalid thread ID.',
   );
   check(

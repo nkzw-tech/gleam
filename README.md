@@ -27,7 +27,7 @@ The Mac app option runs the same Homebrew install. Only the [iPhone build](ios/R
 
 ## Run the desktop client
 
-For a workspace that can run while your Mac is offline, see the experimental [Cloudflare runner](mobile/runner/README.md). Each runner has its own project, Codex login and conversation history.
+For a workspace that can run while your Mac is offline, see the experimental [Cloudflare runner](mobile/runner/README.md). Each runner has its own checkout and chat history. Use Codex device sign-in, an Anthropic API key for Claude Code, or both.
 
 Gleam uses your installed Codex CLI for authentication, models, conversations and turns. Run `codex login` before starting Gleam. Gleam follows your installed Codex configuration. If you explicitly set `sandbox_mode = "danger-full-access"` and `approval_policy = "never"`, Gleam requests those settings for new, resumed and branched chats and their turns. Setting `GLEAM_FULL_ACCESS=1` before launch explicitly requests unrestricted filesystem access and disables approvals. Use that option only with trusted projects.
 
@@ -35,13 +35,15 @@ To use another Codex binary, set `GLEAM_CODEX_BIN` before starting the app. `GLE
 
 ### Use Claude Code
 
-Set up the `claude` command on your Mac and verify it works in Terminal. Restart Gleam, click the new chat icon beside a project and choose **New Claude chat**. Codex remains the default when both are available. In **Settings → Agents**, Automatic enables all detected agents. Choose Codex or Claude Code to use only that agent and hide the other’s chats on this Mac. With both enabled, choose the default under **New chats**. Each conversation stays with the provider that started it.
+Set up the `claude` command on your Mac, verify it works in Terminal and restart Gleam. In **Settings → Agents**, **Automatic** enables all detected agents. Choose **Codex** or **Claude Code** to show only that agent’s chats on this Mac.
 
-Gleam uses your installed Claude Code CLI and its existing authentication. It doesn't ask for an API key. Model access and usage depend on your Claude Code configuration. Claude asks for individual tool approvals and queues follow-ups until the current turn ends. Codex full-access settings don't grant Claude permissions.
+With both agents enabled, Gleam asks which one to use when you start a new chat. You can set a **New chat default** and choose each agent’s model and reasoning effort separately. To override your default once, right-click the new chat icon beside a project. Existing chats keep their original agent.
+
+On your Mac, Gleam uses your installed Claude Code CLI and its existing authentication. It doesn't ask for an API key. Model access and usage depend on your Claude Code configuration. Claude asks for individual tool approvals and queues follow-ups until the current turn ends. Codex full-access settings don't grant Claude permissions.
 
 Only Claude chats started in Gleam appear by default. **Show Claude Code chats started outside Gleam** adds other local sessions to the sidebar, search and paired phone directory. Renaming, archiving or deleting an imported chat changes the original Claude Code session.
 
-Start a Claude chat on Mac and continue it on a paired iPhone with the updated Mac relay. Open Gleam on the Mac first so the relay can connect. New conversations created on the phone and cloud runners still use Codex.
+On a paired iPhone, tap the model in the composer to choose a model and reasoning effort for your next message. New chats offer Codex and Claude Code when both are available. Open Gleam on your Mac first so the relay can connect to Claude Code. Existing chats keep their agent. A cloud runner uses its configured agent for new chats.
 
 ## Work in a thread
 

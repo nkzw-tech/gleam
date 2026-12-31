@@ -1,15 +1,13 @@
 import type { Model } from '../codex/types.ts';
-import type { Selection } from './state.ts';
+import type { Selection, Settings } from './state.ts';
 
 export const isClaude = (id: string) => id.startsWith('claude:');
 
-export const providerFor = (id: string) => (isClaude(id) ? 'claude' : 'codex');
+export const providerFor = (id: string): 'codex' | 'claude' => (isClaude(id) ? 'claude' : 'codex');
 
 export function selection(models: Array<Model>, value?: Selection) {
   const model =
-    models.find((m) => m.id === value?.id) ??
-    models.find((m) => m.isDefault && !isClaude(m.id)) ??
-    models[0];
+    models.find((m) => m.id === value?.id) ?? models.find((m) => m.isDefault) ?? models[0];
   if (!model) {
     return;
   }
@@ -20,23 +18,42 @@ export function selection(models: Array<Model>, value?: Selection) {
   };
 }
 
-// Leave Codex's default untouched unless a specific model was requested.
-export function newChatModel(models: Array<Model>, preference?: Selection) {
-  if (preference && models.some((m) => m.id === preference.id)) {
-    return preference.id;
-  }
-  return models.length && models.every((m) => isClaude(m.id)) ? selection(models)?.id : undefined;
+type Defaults = Pick<Settings, 'newChatAgent' | 'claudeModel' | 'codexModel'>;
+
+export function showModelPicker(models: Array<Model>, preferences: Pick<Settings, 'modelPicker'>) {
+  return (
+    preferences.modelPicker ??
+    (models.some((m) => isClaude(m.id)) && models.some((m) => !isClaude(m.id)))
+  );
 }
 
-// Keep the one-click flow when there is no provider choice.
-export function newChatChoices(models: Array<Model>, preference?: Selection) {
+export function migrateModels({
+  model,
+  modelOverrides,
+  ...settings
+}: Partial<Settings> & { model?: Selection; modelOverrides?: boolean }) {
+  // Older preferences always serialized false, even when the switch was never touched.
+  if (modelOverrides && settings.modelPicker === undefined) {
+    settings.modelPicker = true;
+  }
+  if (!model) {
+    return settings;
+  }
+  return {
+    newChatAgent: providerFor(model.id),
+    ...(isClaude(model.id) ? { claudeModel: model } : { codexModel: model }),
+    ...settings,
+  };
+}
+
+export function newChatChoices(models: Array<Model>, preferences: Defaults) {
   const codex = selection(
     models.filter((m) => !isClaude(m.id)),
-    preference,
+    preferences.codexModel,
   );
   const claude = selection(
     models.filter((m) => isClaude(m.id)),
-    preference,
+    preferences.claudeModel,
   );
   if (codex && claude) {
     return [
@@ -46,15 +63,34 @@ export function newChatChoices(models: Array<Model>, preference?: Selection) {
   }
 }
 
+export function newChatModel(models: Array<Model>, preferences: Defaults) {
+  const claude =
+    models.some((m) => isClaude(m.id)) &&
+    (preferences.newChatAgent === 'claude' || models.every((m) => isClaude(m.id)));
+  if (claude) {
+    return selection(
+      models.filter((m) => isClaude(m.id)),
+      preferences.claudeModel,
+    )?.id;
+  }
+  // Let Codex resolve its own default until the user picks a specific model.
+  return models.find((m) => !isClaude(m.id) && m.id === preferences.codexModel?.id)?.id;
+}
+
 // Provider identity belongs to the thread, even when the global default changes.
 export function chatSelection(
   models: Array<Model>,
   chat: { effort?: string; id: string; model?: string; override?: Selection },
-  preferences: { model?: Selection; modelOverrides: boolean },
+  preferences: Defaults & Pick<Settings, 'modelPicker'>,
 ) {
   const claude = isClaude(chat.id);
   const available = models.filter((m) => isClaude(m.id) === claude);
-  const preferred = preferences.modelOverrides && chat.override ? chat.override : preferences.model;
+  const preferred =
+    showModelPicker(models, preferences) && chat.override && isClaude(chat.override.id) === claude
+      ? chat.override
+      : claude
+        ? preferences.claudeModel
+        : preferences.codexModel;
   if (preferred && isClaude(preferred.id) === claude) {
     return selection(available, preferred);
   }

@@ -269,9 +269,10 @@ try {
     await page.getByRole('button', { name: 'Back to chat' }).click();
     await page.keyboard.press('Control+p');
     const search = page.getByRole('searchbox', { name: 'Search threads' });
-    await search.fill('Hosted Codex');
+    await search.fill('Cloud runner');
     await search.press('Enter');
     await page.getByText('Void on Cloudflare').waitFor();
+    await page.getByText('Codex or Claude Code · Container checkout').waitFor();
     await page.getByRole('radio', { exact: true, name: 'Mac' }).click();
     await page.getByText('Mac relay', { exact: true }).waitFor();
     await page.getByText('Codex or Claude Code · Local checkout').waitFor();

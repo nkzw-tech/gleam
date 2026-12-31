@@ -1,6 +1,16 @@
 # Run a Gleam project on Cloudflare
 
-This experimental host runs one trusted project per deployment. Desktop and iPhone connect to one Codex app-server. The Mac can disconnect during a turn. The runner has its own checkout, Codex login and conversation history. It never syncs your Mac's files or login.
+This experimental host runs one trusted project per deployment. Run Codex, Claude Code or both while your Mac is closed. The runner has its own checkout, credentials and conversation history. It never syncs your Mac’s files or login.
+
+### Choose your agents
+
+- **Codex** uses device sign-in on the runner. Existing deployments need no new secrets.
+- **Claude Code** uses your Anthropic API key. Set the Worker secret `GLEAM_ANTHROPIC_API_KEY` before starting the runner. Anthropic bills these requests to the key’s account. Your Mac’s Claude subscription login stays on your Mac.
+- **Both** share a checkout. Choose the agents to show and the default for new desktop chats in the cloud window under **Settings → Agents**. Right-click a project’s new chat icon to use the other agent once.
+
+New iPhone chats use Codex by default. Set `GLEAM_PHONE_AGENT` to `claude` on the Worker to start them with Claude Code. Existing chats and retries keep their original agent. For a Claude-only setup, set both variables, choose Claude Code in the cloud window and skip Codex device sign-in. The Codex daemon still maintains the project registry without a login.
+
+The runner reads these values at process start. After changing them, save your work and restart the container before opening a fresh cloud window. Treat this as one trust boundary. Agents and commands run as the same Linux user and can access that user’s files and credentials. Only run trusted projects and pair trusted devices.
 
 ### Check it locally
 
@@ -8,6 +18,8 @@ Install dependencies from the repository root. From this directory run:
 
 ```sh
 node smoke.mjs
+# With Claude Code installed, also exercise both agents
+GLEAM_TEST_CLAUDE=1 node smoke.mjs
 vp build
 ../node_modules/.bin/tsrs --noEmit
 ```
@@ -18,8 +30,9 @@ The smoke test uses the installed Codex CLI, temporary storage, loopback ports 5
 node prepare.mjs
 docker build --platform linux/amd64 -t gleam-runner:local-test image
 docker run --rm --platform linux/amd64 --network none --user node \
-  -e GLEAM_TEST_IMAGE=1 -w /opt/gleam \
+  -e GLEAM_TEST_IMAGE=1 -e GLEAM_TEST_CLAUDE=1 -w /opt/gleam \
   -v "$PWD/smoke.mjs:/opt/gleam/smoke.mjs:ro" \
+  -v "$PWD/../../scripts/claude-fixture.mjs:/opt/gleam/claude-fixture.mjs:ro" \
   gleam-runner:local-test node smoke.mjs
 ```
 
@@ -27,7 +40,7 @@ Neither check needs credentials. For the gateway, provide disposable runner and 
 
 ### Configure a private host
 
-Use a separate Void project for each runner. Keep all three container ports private. Anyone with the desktop bearer token can control Codex, including executing commands. The phone token and key together also give control. Give them only to your own devices.
+Use a separate Void project for each runner. Keep all three container ports private. Anyone with the desktop bearer token can control the configured agents, including executing commands. The phone token and key together also give control. Give them only to your own devices.
 
 Set these secrets on the runner Worker. Keep local copies outside the repository.
 
@@ -50,13 +63,16 @@ From this directory:
 
 ```sh
 export GLEAM_RUNNER_PROFILE="$HOME/.config/gleam/runner.json"
+# Only for Codex
 node login.mjs
 ```
 
-Complete the device code flow in your browser. In your local Gleam window, open **Settings → Connections → Connect existing agent**. Select the private JSON profile, verify the hostname and click **Open cloud window**. Gleam remembers the profile path and hostname. Forgetting the profile leaves the deployment and any open windows running. You can also launch from that shell with `/Applications/Gleam.app/Contents/MacOS/Gleam`. A normal launch without the variable still uses your Mac. Each HTTPS origin gets a separate desktop profile. Use the project marked “Cloud”. Local file pickers, local services and Codiff's local checkout tools are unavailable for this project.
+For Codex, complete the device code flow in your browser. In your local Gleam window, open **Settings → Connections → Connect existing agent**. Select the private JSON profile, verify the hostname and click **Open cloud window**. Gleam remembers the profile path and hostname. Forgetting the profile leaves the deployment and any open windows running. You can also launch from that shell with `/Applications/Gleam.app/Contents/MacOS/Gleam`. A normal launch without the variable still uses your Mac. Each HTTPS origin gets a separate desktop profile. Use the project marked “Cloud”. Local file pickers, local services and Codiff's local checkout tools are unavailable for this project.
 
 For a dedicated iPhone test build, provision the existing launch variables `GLEAM_SERVER` (HTTPS origin), `GLEAM_TOKEN` (phone token) and `GLEAM_PHONE_KEY` (base64 key). This replaces the active host in Keychain. Never put the desktop token on the phone. The container includes the Gleam CLI and Apollo skills for publishing standalone reviews and mini apps to its own catalog.
 
 ### Operational limits
 
-An open desktop connection keeps the container running. After the last interaction it can run for another six hours, including billable idle time. A longer detached turn can be interrupted. Void's experimental idle snapshots include the checkout, local catalog, Codex credentials and history. Restrict Cloudflare account access accordingly. A crash, forced stop or snapshot expiry can lose changes. Push work you need to keep. Snapshots restore files, including old image tools, without restoring processes. After a disconnect check the thread before resending a message.
+Deploying a new image can leave an existing workspace running the previous version. Test upgrades on a fresh workspace first. Save unpushed work and back up the conversation history you need before replacing a workspace. An idle snapshot can restore files from the old image.
+
+An open desktop connection keeps the container running. After the last interaction it can run for another 5 hours and 55 minutes, including billable idle time. A longer detached turn can be interrupted. Void's experimental idle snapshots include the checkout, local catalog, agent configuration, credentials and conversation history. Restrict Cloudflare account access accordingly. A crash, forced stop or snapshot expiry can lose changes. Push work you need to keep. Snapshots restore files without restoring running processes. After a disconnect check the thread before resending a message.

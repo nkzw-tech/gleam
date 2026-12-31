@@ -53,7 +53,11 @@ export function readCommand({ receipt, sealed }, key, agent = 'primary') {
   if (!sealed || messageReceipt(agent, sealed) !== receipt) {
     throw Error('Unexpected envelope.');
   }
-  const { appRevision, text, thread } = open(sealed, key, 'gleam-message-v1');
+  const { appRevision, draftTokens, effort, model, text, thread } = open(
+    sealed,
+    key,
+    'gleam-message-v1',
+  );
   if (typeof text !== 'string' || !text.trim() || Buffer.byteLength(text) > 32_768) {
     throw Error('Invalid message.');
   }
@@ -63,7 +67,20 @@ export function readCommand({ receipt, sealed }, key, agent = 'primary') {
   ) {
     throw Error('Invalid app revision.');
   }
-  return { appRevision, text, thread };
+  if (
+    (model !== undefined && (typeof model !== 'string' || !model || model.length > 256)) ||
+    (effort !== undefined &&
+      (!model || typeof effort !== 'string' || !effort || effort.length > 64))
+  ) {
+    throw Error('Invalid model selection.');
+  }
+  return {
+    ...(model ? { effort, model } : null),
+    appRevision,
+    text,
+    thread,
+    ...(typeof draftTokens === 'string' ? { draftTokens } : null),
+  };
 }
 
 // A destination override is bound to one exact feedback submission. It never
@@ -140,6 +157,7 @@ export async function conversationDirectory(rpc, routes, metadata = [], rows = [
     const project = projects.find((p) => p.id === projectID);
     listed.push({
       active: t.active,
+      ...(t.model && { effort: t.effort, model: t.model }),
       id: t.id,
       project: project?.name ?? '',
       projectID: project?.id,
@@ -220,6 +238,7 @@ export async function listThreads(rpc, id, projectFor) {
       const project = projectFor?.(t);
       threads.push({
         active: t.status?.type === 'active',
+        ...(t.model && { effort: t.reasoningEffort ?? undefined, model: t.model }),
         id: t.id,
         project: project?.name ?? (projectFor ? '' : t.cwd ? basename(t.cwd) : ''),
         projectID: project?.id,

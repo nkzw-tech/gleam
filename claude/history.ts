@@ -104,7 +104,8 @@ function replay(chat: Thread, messages: Array<SessionMessage>) {
       'model' in row.message
     ) {
       const model =
-        typeof row.message.model === 'string' && /\b(sonnet|opus|haiku)\b/i.exec(row.message.model);
+        typeof row.message.model === 'string' &&
+        /\b(fable|sonnet|opus|haiku)\b/i.exec(row.message.model);
       if (model) {
         chat.model = 'claude:' + model[1].toLowerCase();
       }

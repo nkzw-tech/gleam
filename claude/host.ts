@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
 import { claudeSocket } from '../mobile/claude-channel.mjs';
+import { discoverModels } from './models.ts';
 import { ClaudeService } from './service.ts';
 
 const [data, binary] = process.argv.slice(2);
@@ -34,6 +35,8 @@ const service = new ClaudeService(new DatabaseSync(join(root, 'state.sqlite')), 
   instructions: process.env.GLEAM_CLAUDE_INSTRUCTIONS ?? '',
   skillRoot: join(import.meta.dirname, 'claude-plugin'),
 });
+const workspace = process.env.GLEAM_RUNNER_ROOT;
+let models: ReturnType<typeof discoverModels> | undefined;
 let idle = Date.now();
 let pending = 0;
 const server = createServer((socket) => {
@@ -50,6 +53,24 @@ const server = createServer((socket) => {
       const { id, method, params } = JSON.parse(line);
       if (!Number.isSafeInteger(id) || typeof method !== 'string' || !params) {
         throw Error();
+      }
+      if (workspace) {
+        // Paths are always container-local. Never interpret a Mac file reference here.
+        if (params.images?.length || (method === 'claudeHistory' && params.enabled)) {
+          socket.write(
+            JSON.stringify({ error: 'This action needs a local workspace.', id }) + '\n',
+          );
+          return;
+        }
+        if (method === 'send' || method === 'create') {
+          params.cwd = workspace;
+          params.folders = [workspace];
+        }
+      }
+      if (method === 'phoneModels' || (workspace && method === 'models')) {
+        models ??= discoverModels(binary);
+        void models.then((result) => socket.write(JSON.stringify({ id, result }) + '\n'));
+        return;
       }
       pending++;
       void service
@@ -84,6 +105,7 @@ function stop() {
 }
 const timer = setInterval(() => {
   const exiting =
+    !workspace &&
     !clients.size &&
     !pending &&
     Date.now() - idle >= (process.env.GLEAM_TEST === '1' ? 3000 : 60_000);

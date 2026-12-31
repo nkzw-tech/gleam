@@ -43,6 +43,7 @@ try {
     'codex/browser.ts',
     'codex/blocker.ts',
     'codex/blockers.ts',
+    'codex/drafts.ts',
     'codex/desktop.ts',
   ]) {
     copy(file);

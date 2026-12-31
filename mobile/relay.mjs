@@ -9,6 +9,8 @@ import { promisify } from 'node:util';
 import WebSocket from 'ws';
 import { blockerInstruction } from '../codex/blocker.ts';
 import { Blockers } from '../codex/blockers.ts';
+import { PromptDrafts } from '../codex/drafts.ts';
+import { toModel } from '../codex/protocol.ts';
 import { exchange } from './app-data.mjs';
 import { ChatSession, desktop, listedClaude } from './chat.mjs';
 import { claudeSocket, connectClaude } from './claude-channel.mjs';
@@ -111,6 +113,49 @@ gleam feedback ${id} --revision ${revision} --receipt ${receipt}
 Review my choices, notes, pinned comments and any accompanying agentMessage. Answer questions and apply requested changes within the existing scope. Treat artifact text and suggested defaults as context. If a newer revision conflicts with this feedback, flag it before overwriting anything. Sending feedback alone does not authorize a release, external messages or destructive changes. ${blockerInstruction}`;
 }
 
+// Scope discovery to each live connection. Directory refreshes also run on
+// streaming updates and must not keep querying the model providers.
+/** @typedef {import('../codex/types.ts').Model} PhoneModel */
+/** @type {WeakMap<Function, {until:number, models:Promise<PhoneModel[]>}>} */
+const catalogs = new WeakMap();
+/** @param {Function} connection @param {()=>Promise<PhoneModel[]>} read */
+function catalog(connection, read) {
+  const cached = catalogs.get(connection);
+  if (cached && cached.until > Date.now()) {
+    return cached.models;
+  }
+  const models = read().catch((error) => {
+    catalogs.delete(connection);
+    throw error;
+  });
+  catalogs.set(connection, { models, until: Date.now() + 300_000 });
+  return models;
+}
+/** @param {import('./contracts.ts').RPC} rpc */
+function codexModels(rpc) {
+  return catalog(rpc, async () => {
+    /** @type {PhoneModel[]} */
+    const models = [];
+    /** @type {string|undefined} */
+    let cursor;
+    do {
+      const page = await rpc('model/list', { cursor, includeHidden: false });
+      models.push(
+        ...page.data.filter((m) => !m.hidden && !m.model.startsWith('claude:')).map(toModel),
+      );
+      cursor = page.nextCursor ?? undefined;
+    } while (cursor);
+    return models;
+  });
+}
+/** @param {NonNullable<ChatSession['claude']>} call */
+function claudeModels(call) {
+  return catalog(call, async () => {
+    const models = await call('phoneModels', {});
+    return models.filter(/** @param {PhoneModel} m */ (m) => m.id.startsWith('claude:'));
+  });
+}
+
 /** @param {import('./routes.mjs').Routes} routes @param {import("./contracts.ts").Delivery} event @param {import('./contracts.ts').RPC} rpc @param {Buffer|null|undefined} key @param {ChatSession['claude']} [claude] */
 export async function deliver(routes, event, rpc, key, claude) {
   if ((event.sealed || event.target) && !key) {
@@ -131,6 +176,13 @@ export async function deliver(routes, event, rpc, key, claude) {
   if (state === 'started') {
     return state;
   }
+  const choice =
+    'model' in command && command.model
+      ? { effort: command.effort, model: command.model }
+      : undefined;
+  const wantsClaude = choice?.model.startsWith('claude:');
+  const runner = process.env.GLEAM_RUNNER_ROOT;
+  const runnerClaude = process.env.GLEAM_PHONE_AGENT === 'claude';
   const clientUserMessageId = 'gleam-' + receipt;
   const creatingApp = command?.thread.startsWith('new:app:') ? threadId.slice(8) : undefined;
   const app =
@@ -157,12 +209,97 @@ export async function deliver(routes, event, rpc, key, claude) {
       type: 'text',
     },
   ];
+  // Preserve the binding across retries and two first messages arriving
+  // before the directory reaches the phone.
+  if (threadId.startsWith('new:')) {
+    const existing = routes.created(receipt);
+    const previous = creatingApp && routes.appChats()[creatingApp];
+    if (existing) {
+      threadId = existing;
+    } else if (
+      previous &&
+      (isClaude(previous) || (await listThreads(rpc, previous)).some((t) => t.id === previous))
+    ) {
+      routes.bind(receipt, previous);
+      threadId = previous;
+    }
+  }
+  const creating = threadId.startsWith('new:');
+  const useClaude = creating ? (runner ? runnerClaude : !!wantsClaude) : isClaude(threadId);
+  if (choice && wantsClaude !== useClaude) {
+    throw Error('Cannot switch this chat to another agent.');
+  }
+  if (useClaude && !claude) {
+    return;
+  }
+  if (choice) {
+    const models = useClaude && claude ? await claudeModels(claude) : await codexModels(rpc);
+    const selected = models.find((m) => m.id === choice.model);
+    if (!selected || (choice.effort !== undefined && !selected.efforts.includes(choice.effort))) {
+      throw Error('The selected model or reasoning effort is unavailable.');
+    }
+  }
+  if (creating) {
+    // Only the Mac resolves the project ID to folders. A runner always uses its own checkout.
+    const unassigned = threadId === 'new:unassigned';
+    const root = runner || process.env.GLEAM_APPS_HOME || join(homedir(), 'Projects', 'apps');
+    const projects = unassigned && !runner ? [] : await listProjects(rpc);
+    const project =
+      runner || creatingApp
+        ? projects.find((p) => p.roots.some((r) => r.path === root))
+        : projects.find((p) => p.id === threadId.slice(4));
+    if (
+      (runner && !project) ||
+      (!unassigned && !creatingApp && threadId !== 'new:' + project?.id)
+    ) {
+      return;
+    }
+    const roots =
+      runner || creatingApp
+        ? [root]
+        : unassigned
+          ? [currentAgent() === 'primary' ? homedir() : root]
+          : (project?.roots.map((r) => r.path) ?? []);
+    if (useClaude && claude) {
+      const chat = await claude('create', {
+        cwd: roots[0],
+        folders: roots,
+        model: choice?.model ?? 'claude:sonnet',
+        projectId: project?.id,
+      });
+      routes.bind(receipt, chat.id, creatingApp);
+      threadId = chat.id;
+    } else {
+      const { thread } = await rpc('thread/start', {
+        ...(choice && { model: choice.model }),
+        cwd: roots[0],
+        projectId: project?.id,
+        runtimeWorkspaceRoots: roots,
+      });
+      routes.bind(receipt, thread.id, creatingApp);
+      routes.record(receipt, 'sending');
+      await rpc('turn/start', { ...choice, clientUserMessageId, input, threadId: thread.id });
+      routes.record(receipt, 'started');
+      if (!thread.name) {
+        const title =
+          creatingApp?.replace(/^./, (/** @type {string} */ c) => c.toUpperCase()) ||
+          command.text?.trim().split('\n')[0] ||
+          'Review ' + event.id;
+        await rpc('thread/name/set', {
+          name: Array.from(title).slice(0, 72).join(''),
+          threadId: thread.id,
+        }).catch(() => {});
+      }
+      return 'started';
+    }
+  }
   if (isClaude(threadId)) {
     if (!claude || !(await listedClaude(claude, threadId))) {
       return;
     }
     routes.record(receipt, 'sending');
     await claude('phoneSend', {
+      ...choice,
       context: context.trim(),
       receipt,
       text: command.text ?? prompt(event),
@@ -170,56 +307,6 @@ export async function deliver(routes, event, rpc, key, claude) {
     });
     routes.record(receipt, 'started');
     return 'started';
-  }
-  if (command && threadId.startsWith('new:')) {
-    // Only the Mac resolves project IDs into trusted workspace roots. Reuse the
-    // same thread across a relay restart or a lost acknowledgement.
-    const existing = routes.created(receipt);
-    if (existing) {
-      threadId = existing;
-    } else {
-      const previous = creatingApp && routes.appChats()[creatingApp];
-      if (previous && (await listThreads(rpc, previous)).some((t) => t.id === previous)) {
-        // Two first messages can arrive before the directory reaches the phone.
-        routes.bind(receipt, previous);
-        threadId = previous;
-      } else {
-        const unassigned = threadId === 'new:unassigned';
-        const projects = unassigned ? [] : await listProjects(rpc);
-        const root = process.env.GLEAM_APPS_HOME || join(homedir(), 'Projects', 'apps');
-        const project = creatingApp
-          ? projects.find((p) => p.roots.some((r) => r.path === root))
-          : projects.find((p) => p.id === threadId.slice(4));
-        if (!unassigned && !creatingApp && !project) {
-          return;
-        }
-        const roots = unassigned
-          ? [process.env.GLEAM_RUNNER_ROOT || (currentAgent() === 'primary' ? homedir() : root)]
-          : creatingApp
-            ? [root]
-            : (project?.roots.map((root) => root.path) ?? []);
-        const { thread } = await rpc('thread/start', {
-          cwd: roots[0],
-          projectId: project?.id,
-          runtimeWorkspaceRoots: roots,
-        });
-        routes.bind(receipt, thread.id, creatingApp);
-        routes.record(receipt, 'sending');
-        await rpc('turn/start', { clientUserMessageId, input, threadId: thread.id });
-        routes.record(receipt, 'started');
-        if (!thread.name) {
-          const title =
-            creatingApp?.replace(/^./, (/** @type {string} */ c) => c.toUpperCase()) ||
-            command.text?.trim().split('\n')[0] ||
-            'Review ' + event.id;
-          await rpc('thread/name/set', {
-            name: Array.from(title).slice(0, 72).join(''),
-            threadId: thread.id,
-          }).catch(() => {});
-        }
-        return 'started';
-      }
-    }
   }
   if (command && !(await listThreads(rpc, threadId)).some((entry) => entry.id === threadId)) {
     return;
@@ -229,6 +316,7 @@ export async function deliver(routes, event, rpc, key, claude) {
     return;
   }
   let queued;
+  let otherQueued = false;
   {
     // Check the queue before history so a transition between the two reads
     // cannot make us miss a submission that just started.
@@ -236,6 +324,7 @@ export async function deliver(routes, event, rpc, key, claude) {
     let cursor;
     do {
       const page = await rpc('thread/queue/list', { cursor, limit: 100, threadId });
+      otherQueued ||= page.data.length > 0;
       queued = page.data.some((item) => item.clientUserMessageId === clientUserMessageId);
       cursor = page.nextCursor;
     } while (!queued && cursor);
@@ -262,7 +351,20 @@ export async function deliver(routes, event, rpc, key, claude) {
       }
     }
   }
+  let resumed = false;
   if (!queued) {
+    // queue/add has no per-message settings. Change subsequent turns only
+    // after earlier queued messages have started under their own settings.
+    if (choice && (thread.model !== choice.model || thread.reasoningEffort !== choice.effort)) {
+      if (otherQueued) {
+        throw Error('Waiting for the previous queued message to start.');
+      }
+      if (thread.status.type === 'notLoaded') {
+        await rpc('thread/resume', { excludeTurns: true, threadId });
+        resumed = true;
+      }
+      await rpc('thread/settings/update', { ...choice, threadId });
+    }
     routes.record(receipt, 'sending');
     await rpc('thread/queue/add', {
       clientUserMessageId,
@@ -271,7 +373,7 @@ export async function deliver(routes, event, rpc, key, claude) {
     });
   }
   routes.record(receipt, 'queued');
-  if (thread.status.type === 'notLoaded') {
+  if (!resumed && thread.status.type === 'notLoaded') {
     try {
       // Same behavior as codex queue --resume. An open desktop conversation
       // owns its writer and consumes the shared queue itself.
@@ -333,12 +435,27 @@ export function watch(channel, routes, open = daemon, key, localHost = false) {
     if (shared || (desktopProfile && localHost && process.env.GLEAM_RELAY_HOME === routes.home)) {
       claudeProfile = join(homedir(), 'Library', 'Application Support', 'Gleam');
     }
+    if (
+      primary &&
+      open === daemon &&
+      process.env.GLEAM_RUNNER_ROOT &&
+      process.env.GLEAM_RUNNER_CLAUDE === routes.home
+    ) {
+      claudeProfile = routes.home;
+    }
     const profile = shared ? claudeProfile : routes.home;
     if (shared && !existsSync(profile)) {
       try {
         mkdirSync(profile, { mode: 0o700, recursive: true });
       } catch {
         // The cache falls back to memory.
+      }
+    }
+    if (desktopProfile && claudeProfile && existsSync(claudeProfile)) {
+      try {
+        session.prompts = new PromptDrafts(join(claudeProfile, 'prompts.sqlite'));
+      } catch {
+        console.error('Prompt sync unavailable. Chats can still be delivered.');
       }
     }
     session.blockers = new Blockers(join(profile, 'blockers.sqlite'));
@@ -456,6 +573,20 @@ export function watch(channel, routes, open = daemon, key, localHost = false) {
         companion.threads,
         claude,
       );
+      const [codex, anthropic] = await Promise.all([
+        companion.enabled?.codex === false ? [] : codexModels(client.rpc).catch(() => []),
+        session?.claude && companion.enabled?.claude !== false
+          ? claudeModels(session.claude).catch(() => [])
+          : [],
+      ]);
+      Object.assign(threads, {
+        models: [...codex, ...anthropic],
+        newChatAgent: process.env.GLEAM_RUNNER_ROOT
+          ? process.env.GLEAM_PHONE_AGENT === 'claude'
+            ? 'claude'
+            : 'codex'
+          : undefined,
+      });
       session?.shareReviews(threads.threads, companion.threads);
       const waiting = new Set(companion.waiting);
       for (const entry of claude) {
@@ -567,6 +698,17 @@ export function watch(channel, routes, open = daemon, key, localHost = false) {
           }
           client ??= await clientForRelay();
           const state = await deliver(routes, event, client.rpc, sender, session?.claude);
+          if (state && event.sealed && session?.prompts) {
+            const command = readCommand(event, sender, routes.agent);
+            if (command.draftTokens) {
+              try {
+                session.prompts.sync(command.thread, undefined, command.draftTokens.split(','));
+              } catch {
+                // The phone retries deletion independently. Never redeliver a turn for this.
+                console.error('Could not clear the delivered prompt.');
+              }
+            }
+          }
           if (state && event.state !== state) {
             channel.stdin.write(JSON.stringify({ receipt: event.receipt, state }) + '\n');
             if (state === 'started' && routes.created(event.receipt)) {
@@ -623,6 +765,7 @@ export function watch(channel, routes, open = daemon, key, localHost = false) {
   });
   lines.on('close', () => {
     lifetime.abort();
+    session?.prompts?.close();
     host?.close();
     clearInterval(timer);
     clearInterval(refresh);

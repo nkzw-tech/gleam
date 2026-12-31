@@ -740,3 +740,46 @@ void test('paired Claude sessions page, stream and answer only current non-secre
   assert.ok((await run({})).error);
   await assert.rejects(run({ thread: id + ':nested' }), /Expired/);
 });
+
+test('a paired draft survives restart, stale edits and delivery racing a save', async () => {
+  const { PromptDrafts } = await import('../../codex/drafts.ts');
+  const root = mkdtempSync(join(tmpdir(), 'draft-'));
+  const path = join(root, 'prompts.sqlite');
+  const desktop = new PromptDrafts(path);
+  const session = new ChatSession(key, async () => ({}));
+  session.prompts = new PromptDrafts(path);
+  const phone = async (fields = {}, readOnly = false) =>
+    open(
+      await session.handle(
+        seal({ ...query(), action: 'promptDraft', ...fields }),
+        call,
+        key,
+        readOnly,
+      ),
+    );
+  try {
+    const draft = { base: '', revision: randomUUID(), text: '**Hello**' };
+    desktop.sync(thread, draft);
+    assert.equal((await phone()).promptDraft.text, draft.text);
+    assert.ok((await phone({}, true)).error);
+    const change = { base: draft.revision, revision: randomUUID(), text: 'Second' };
+    assert.equal((await phone({ promptChange: change })).promptDraft.text, change.text);
+    assert.equal(desktop.sync(thread).text, change.text);
+    const clear = desktop.sync(thread, { base: change.revision, revision: randomUUID(), text: '' });
+    assert.equal((await phone({ promptChange: change })).promptDraft.text, '');
+    const late = { base: clear.revision, revision: randomUUID(), text: 'Already sent' };
+    await phone({ consumeDraft: [late.revision] });
+    assert.equal((await phone({ promptChange: late })).promptDraft.text, '');
+    const newer = { base: clear.revision, revision: randomUUID(), text: 'New' };
+    desktop.sync(thread, newer);
+    assert.equal((await phone({ consumeDraft: [change.revision] })).promptDraft.text, newer.text);
+    session.prompts.close();
+    session.prompts = new PromptDrafts(path);
+    assert.equal((await phone({ promptChange: draft })).promptDraft.text, newer.text);
+    assert.equal(desktop.sync(randomUUID()).text, '');
+  } finally {
+    desktop.close();
+    session.prompts.close();
+    rmSync(root, { force: true, recursive: true });
+  }
+});

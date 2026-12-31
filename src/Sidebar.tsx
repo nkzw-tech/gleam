@@ -39,7 +39,7 @@ import {
   type KeyboardEvent,
 } from 'react';
 import { Wordmark } from './Brand.tsx';
-import { isClaude, newChatChoices, providerFor, selection } from './models.ts';
+import { isClaude, newChatChoices, newChatModel, providerFor } from './models.ts';
 import { ungrouped } from './projects.ts';
 import { ResizableSidebar } from './ResizableSidebar.tsx';
 import { shortcutLabel } from './shortcuts.ts';
@@ -165,7 +165,7 @@ export function ProjectDialog({
   edit: Edit;
 }) {
   const { models, preferences } = useWorkspace();
-  const choices = newChatChoices(models, preferences.model);
+  const choices = newChatChoices(models, preferences);
   const [model, chooseModel] = useState<string>();
   const [p, update] = useState(edit.project);
   const [error, setError] = useState('');
@@ -254,7 +254,7 @@ export function ProjectDialog({
                 label="First chat"
                 onChange={chooseModel}
                 options={choices}
-                value={model ?? selection(models, preferences.model)!.id}
+                value={model ?? newChatModel(models, preferences) ?? choices[0].value}
               />
             </div>
           )}
@@ -302,6 +302,7 @@ export type Navigation = {
   mockup: (id: string, path?: string) => void;
   newChat: (p: Project, model?: string) => void;
   select: (id: string, origin?: Chat, message?: string) => void;
+  startChat: (project: Project, anchor: DOMRect, forceChoice?: boolean) => void;
   toggle: () => void;
 };
 const actions = [
@@ -520,7 +521,6 @@ export function Sidebar({
   const [expanded, expand] = useState(() => stored<Array<string>>('expandedProjects', []));
   const [menu, open] = useState<{
     anchor: DOMRect;
-    newOnly?: boolean;
     p?: Project;
     t?: Chat;
   } | null>(null);
@@ -637,14 +637,20 @@ export function Sidebar({
     includeThread(chat);
     nav.select(chat.id, undefined, excerpts.get(chat.id)?.itemId);
   }
-  function context(p?: Project, t?: Chat) {
+  function context(p?: Project, t?: Chat, newOnly = false) {
     function display(e: MouseEvent | KeyboardEvent) {
       e.preventDefault();
+      e.stopPropagation();
+      const anchor =
+        'clientX' in e
+          ? new DOMRect(e.clientX, e.clientY)
+          : e.currentTarget.getBoundingClientRect();
+      if (newOnly && p) {
+        nav.startChat(p, anchor, true);
+        return;
+      }
       open({
-        anchor:
-          'clientX' in e
-            ? new DOMRect(e.clientX, e.clientY)
-            : e.currentTarget.getBoundingClientRect(),
+        anchor,
         p,
         t,
       });
@@ -765,21 +771,20 @@ export function Sidebar({
       </div>
     );
   }
-  const choices = newChatChoices(models, preferences.model);
+  const choices = newChatChoices(models, preferences);
   function newButton(p: Project) {
     if (choices) {
       const label = 'New chat in ' + p.name;
       return (
         <Button
+          {...context(p, undefined, true)}
           aria-haspopup="menu"
           aria-label={label}
           className="ic"
           icon={<NotePencilIcon />}
           iconOnly
-          onClick={(event) =>
-            open({ anchor: event.currentTarget.getBoundingClientRect(), newOnly: true, p })
-          }
-          title={label}
+          onClick={(e) => nav.startChat(p, e.currentTarget.getBoundingClientRect())}
+          title={preferences.newChatAgent ? label + ' · Right-click to choose an agent' : label}
           variant="quiet"
         />
       );
@@ -804,24 +809,23 @@ export function Sidebar({
             nav.newChat(project, model);
           }}
         >
-          {!menu?.newOnly && <NotePencilIcon />}
+          <NotePencilIcon />
           {model ? (isClaude(model) ? 'New Claude chat' : 'New Codex chat') : 'New chat'}
         </DropdownMenu.Item>
       ))}
-      {!menu?.newOnly &&
-        actions.map((item) => (
-          <DropdownMenu.Item
-            className={item.tone}
-            key={item.value}
-            onClick={() => {
-              open(null);
-              nav.edit({ kind: item.value as Edit['kind'], project });
-            }}
-          >
-            {item.icon}
-            {item.label}
-          </DropdownMenu.Item>
-        ))}
+      {actions.map((item) => (
+        <DropdownMenu.Item
+          className={item.tone}
+          key={item.value}
+          onClick={() => {
+            open(null);
+            nav.edit({ kind: item.value as Edit['kind'], project });
+          }}
+        >
+          {item.icon}
+          {item.label}
+        </DropdownMenu.Item>
+      ))}
     </>
   );
   return (
@@ -934,9 +938,9 @@ export function Sidebar({
                       {...(p.id === ungrouped ? {} : context(p))}
                       {...(!q && p.id !== ungrouped ? drag('project', p.id) : {})}
                       aria-expanded={!folded}
-                      onClick={() => {
+                      onClick={(e) => {
                         if (!chats.length) {
-                          return nav.newChat(p);
+                          return nav.startChat(p, e.currentTarget.getBoundingClientRect());
                         }
                         const next = folded
                           ? hidden.filter((id) => id !== p.id)

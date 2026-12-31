@@ -348,9 +348,15 @@ createInterface({ input: process.stdin }).on('line', (line) => {
           isDefault: !i,
           model,
           serviceTiers: [{ id: 'priority' }],
-          supportedReasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'].map(
-            (reasoningEffort) => ({ reasoningEffort }),
-          ),
+          supportedReasoningEfforts: [
+            'low',
+            'medium',
+            'high',
+            'xhigh',
+            'max',
+            'ultra',
+            ...(i ? [] : ['persistent']),
+          ].map((reasoningEffort) => ({ reasoningEffort })),
         })),
       });
     case 'project/list':

@@ -131,7 +131,7 @@ export function Architecture() {
             items={{
               edit: <p>Codex reads the fields your app exposes and prepares an edit.</p>,
               install: <p>Codex builds your app and publishes a version to your host.</p>,
-              privacy: <p>The relay connects your paired phone to the right Codex thread.</p>,
+              privacy: <p>The relay connects your paired phone to the right conversation.</p>,
             }}
           />
         </div>
@@ -185,7 +185,9 @@ export function Architecture() {
               edit: <p>Gleam checks the version and applies the edit to the local fate store.</p>,
               install: <p>Gleam downloads the app so you can open it offline.</p>,
               privacy: (
-                <p>Only expose records you want Codex to read. Keep secrets in a separate store.</p>
+                <p>
+                  Only expose records you want your agent to read. Keep secrets in a separate store.
+                </p>
               ),
             }}
           />
@@ -239,7 +241,7 @@ export function Architecture() {
       />
       <div className="gaLinks">
         <a href="#runner">
-          Compare <strong>Codex hosts</strong> →
+          Compare <strong>agent hosts</strong> →
         </a>
         <a href="https://void.cloud">
           Hosting with <strong>Void</strong> <ArrowUpRightIcon weight="bold" />

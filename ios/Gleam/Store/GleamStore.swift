@@ -62,7 +62,13 @@ final class GleamStore {
                 guard let self else { return }
                 self.offline = path.status == .unsatisfied
                 self.canPrefetch = !path.isExpensive && !path.isConstrained && !self.offline
-                if !self.offline { await self.refresh() }
+                if !self.offline {
+                    await self.refresh()
+                    for thread in (self.library.consumingPrompts ?? [:]).keys { await self.consumePrompt(thread) }
+                    for row in self.feedback.values where row.promptDirty == true && row.queued == nil && !row.sent {
+                        await self.syncPrompt(row.item)
+                    }
+                }
             }
         }
         network.start(queue: DispatchQueue(label: "tech.nakazawa.gleam.network"))
@@ -113,6 +119,7 @@ final class GleamStore {
             draft.history = draft.entries.filter { $0.id != receipt }
         } else {
             guard (draft.queued == nil || !sending.contains(draft.id)), entry.modified == draft.modified else { return }
+            if draft.item.direct { retirePrompt(draft) }
             draft.queued = nil
             draft.envelope = nil
             draft.recipient = nil
@@ -313,6 +320,8 @@ final class GleamStore {
                                          using: SymmetricKey(data: key), authenticating: Data("gleam-threads-v1".utf8))
             if let directory = try? JSONDecoder().decode(ChatDirectory.self, from: bytes) {
                 directoryRevision = directory.revision
+                library.models = directory.models
+                library.newChatAgent = directory.newChatAgent
                 library.createdChats = directory.created
                 library.appChats = directory.apps
                 let previousThreads = library.conversations
@@ -336,6 +345,8 @@ final class GleamStore {
                 finish(library.completedChats(directory))
                 #endif
             } else {
+                library.models = nil
+                library.newChatAgent = nil
                 library.conversations = try JSONDecoder().decode([Conversation].self, from: bytes)
             }
             threadError = nil
@@ -612,6 +623,113 @@ final class GleamStore {
         }
     }
 
+    @ObservationIgnored private var syncingPrompts = Set<String>()
+
+    func localPrompt(_ thread: String) -> GleamFeedback? {
+        feedback.values.filter {
+            $0.item.direct && !$0.sent && $0.discarded != true && $0.queued == nil &&
+            ($0.recipient?.id ?? $0.item.threadID) == thread &&
+            (!$0.message.isEmpty || $0.promptDirty == true || $0.promptBase != nil || $0.promptConflict != nil)
+        }.max { $0.modified < $1.modified }
+    }
+
+    private func retirePrompt(_ row: GleamFeedback) {
+        guard let thread = row.item.threadID, !row.promptTokens.isEmpty else { return }
+        if library.consumingPrompts == nil { library.consumingPrompts = [:] }
+        library.consumingPrompts?[thread] = row.promptTokens
+        persist()
+        Task { await consumePrompt(thread) }
+    }
+
+    private func consumePrompt(_ thread: String) async {
+        guard let tokens = library.consumingPrompts?[thread], !offline, !readOnly else { return }
+        let query = ChatQuery(thread: thread, consumeDraft: tokens, action: "promptDraft")
+        if (try? await api.chat(query).promptDraft) != nil, library.consumingPrompts?[thread] == tokens {
+            library.consumingPrompts?[thread] = nil
+            persist()
+        }
+    }
+
+    // Keep one immutable write across timeouts. Later keystrokes remain dirty until
+    // this exact revision is acknowledged, including after a process restart.
+    @discardableResult func syncPrompt(_ item: GleamItem) async -> Bool {
+        guard let thread = item.threadID, item.direct, !thread.hasPrefix("new:"),
+              !readOnly, !offline, Pairing.messagingKey != nil,
+              syncingPrompts.insert(thread).inserted else { return false }
+        defer { syncingPrompts.remove(thread) }
+        var row = feedback[item.key]
+        guard row?.queued == nil, row?.sent != true, row?.discarded != true, row?.recipient == nil else { return false }
+        if var value = row, value.promptDirty == true, value.promptWrite == nil {
+            guard value.message.utf8.count <= 32768 else { return false }
+            value.promptWrite = SyncedPrompt(revision: UUID().uuidString, text: value.message, base: value.promptBase ?? "")
+            guard persist(value) else { return false }
+            row = value
+        }
+        if library.consumingPrompts?[thread] != nil {
+            await consumePrompt(thread)
+            guard library.consumingPrompts?[thread] == nil else { return false }
+        }
+        let query = ChatQuery(thread: thread, version: row?.promptBase,
+                              promptChange: row?.promptWrite, action: "promptDraft")
+        guard let page = try? await api.chat(query) else { return false }
+        if page.unchanged == true { return true }
+        guard let next = page.promptDraft else { return false }
+        reconcilePrompt(item, previous: row, next: next)
+        return true
+    }
+
+    func reconcilePrompt(_ item: GleamItem, previous: GleamFeedback?, next: SyncedPrompt) {
+        var row = feedback[item.key] ?? GleamFeedback(item: item, body: Data())
+        guard !row.sent, row.queued == nil, row.discarded != true,
+              row.promptBase == previous?.promptBase, row.promptWrite?.revision == previous?.promptWrite?.revision else { return }
+        if previous?.promptWrite == nil && row.promptDirty == true {
+            if row.promptBase == nil && next.text.isEmpty {
+                row.promptBase = next.revision
+                _ = persist(row)
+            }
+            return
+        }
+        if row.promptWrite == nil && row.promptBase == next.revision { return }
+        if next.retired != true && row.promptBase == nil && next.revision.isEmpty {
+            if !row.message.isEmpty && row.promptWrite == nil {
+                row.promptDirty = true
+                _ = persist(row)
+            }
+            return
+        }
+        if next.retired != true && row.promptBase == nil && next.text.isEmpty && row.promptDirty == true && row.promptWrite?.revision != next.revision {
+            row.promptBase = next.revision
+            row.promptWrite = nil
+            _ = persist(row)
+            return
+        }
+        if let write = row.promptWrite, next.revision == write.revision {
+            row.promptDirty = row.message != write.text
+        } else {
+            let stale = next.retired == true && row.promptWrite?.text == row.message
+            if !stale && (row.promptDirty == true || row.promptBase == nil) && !row.message.isEmpty && row.message != next.text {
+                row.promptConflict = row.message
+            }
+            guard let bytes = try? JSONEncoder().encode(GleamFeedback.Report(note: next.text)) else { return }
+            row.body = bytes
+            row.promptDirty = false
+        }
+        row.promptWrite = nil
+        row.promptBase = next.revision
+        _ = persist(row)
+    }
+
+    func restorePrompt(_ item: GleamItem) {
+        guard var row = feedback[item.key], let copy = row.promptConflict else { return }
+        let text = [row.message, copy].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        guard let body = try? JSONEncoder().encode(GleamFeedback.Report(note: text)) else { return }
+        row.promptConflict = nil
+        row.body = body
+        row.modified = Date()
+        row.promptDirty = true
+        if persist(row) { Task { await syncPrompt(item) } }
+    }
+
     func editMessage(_ item: GleamItem, text: String) {
         if item.kind == "mockup" {
             let source = feedback[item.key]?.body ?? Data()
@@ -644,9 +762,18 @@ final class GleamStore {
         draft.body = body
         draft.modified = Date()
         draft.discarded = false
+        if item.direct { draft.promptDirty = true }
         draft.dirty = !item.direct
         guard persist(draft) else { return }
-        guard !item.direct else { return }
+        if item.direct {
+            draftTasks[key]?.cancel()
+            draftTasks[key] = Task {
+                do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+                draftTasks[key] = nil
+                await syncPrompt(item)
+            }
+            return
+        }
         draftTasks[key]?.cancel()
         draftTasks[key] = Task {
             do { try await Task.sleep(for: .milliseconds(550)) } catch { return }
@@ -655,7 +782,7 @@ final class GleamStore {
         }
     }
 
-    func send(_ item: GleamItem, from app: GleamItem? = nil) -> Bool {
+    func send(_ item: GleamItem, from app: GleamItem? = nil, choice: ChatChoice? = nil) -> Bool {
         guard !readOnly else {operationError="Allow control in Connections on your Mac to send messages.";return false}
         guard var draft = feedback[item.key], draft.canSend else { return false }
         let submission = UUID()
@@ -668,6 +795,14 @@ final class GleamStore {
                 var payload: [String: String] = item.direct
                     ? ["thread": thread, "text": draft.message]
                     : ["thread": thread, "id": item.id, "revision": item.revision, "submission": submission.uuidString]
+                // Freeze the selection with the text so retries never use a later choice.
+                if item.direct, thread == item.threadID, let choice {
+                    payload["model"] = choice.model
+                    payload["effort"] = choice.effort
+                }
+                if item.direct, thread == item.threadID, !draft.promptTokens.isEmpty {
+                    payload["draftTokens"] = draft.promptTokens.joined(separator: ",")
+                }
                 if let app, app.isApp, item.direct {
                     payload["appRevision"] = app.revision
                 }
@@ -684,6 +819,7 @@ final class GleamStore {
         draft.submission = submission
         draft.modified = Date()
         guard persist(draft) else { return false }
+        if item.direct { retirePrompt(draft) }
         if item.direct, let id = draft.recipient?.id ?? item.threadID, !id.hasPrefix("new:") {
             library.lastChat = id
             persist()

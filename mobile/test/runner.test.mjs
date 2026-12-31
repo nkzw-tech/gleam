@@ -105,3 +105,55 @@ test('runner profiles require a private file and a bare HTTPS origin', (t) => {
     assert.throws(() => readRunner(file));
   }
 });
+
+test('Claude discovery is desktop-only and uses no container', async () => {
+  const both = { ...config, GLEAM_ANTHROPIC_API_KEY: 'test-only' };
+  for (const c of [config, both]) {
+    const res = await gateway(request('/agents', admin), c, () => assert.fail());
+    assert.deepEqual(await res.json(), { claude: c === both });
+  }
+  for (const req of [
+    request('/agents', phone),
+    request('/agents', admin, { origin: 'https://example.org' }),
+    request('/claude', phone, { upgrade: 'websocket' }),
+    request('/claude', admin, { origin: 'https://example.org', upgrade: 'websocket' }),
+    request('/claude', admin),
+  ]) {
+    assert.ok((await gateway(req, both, () => assert.fail())).status >= 400);
+  }
+  const claude = request('/claude', admin, { upgrade: 'websocket' });
+  assert.equal((await gateway(claude, config, () => assert.fail())).status, 404);
+  assert.equal(
+    (await gateway(claude, { ...config, GLEAM_PHONE_AGENT: 'claude' }, () => assert.fail())).status,
+    503,
+  );
+});
+
+test('Claude key goes only to runner startup, never to the socket request', async () => {
+  let started = false;
+  const secret = randomBytes(32).toString('hex');
+  const response = await gateway(
+    request('/claude', admin, { upgrade: 'websocket' }),
+    { ...config, GLEAM_ANTHROPIC_API_KEY: secret, GLEAM_PHONE_AGENT: 'claude' },
+    async () => ({
+      async exec(args, opts) {
+        assert(!JSON.stringify([args, opts.env]).includes(secret));
+        const input = await new Response(opts.stdin).json();
+        assert.equal(input.anthropic, secret);
+        assert.equal(input.phoneAgent, 'claude');
+        started = true;
+      },
+      async fetch(port, req) {
+        if (port === 5751) {
+          return new Response(null, { status: started ? 204 : 503 });
+        }
+        assert.equal(port, 5750);
+        assert.equal(req.url, 'http://runner/claude');
+        assert.equal(req.headers.has('authorization'), false);
+        assert(!JSON.stringify([...req.headers]).includes(secret));
+        return new Response('ok');
+      },
+    }),
+  );
+  assert.equal(await response.text(), 'ok');
+});

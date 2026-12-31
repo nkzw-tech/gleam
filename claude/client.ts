@@ -5,16 +5,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { CodexAPI, CodexEvent, Model } from '../codex/types.ts';
 import { claudeSocket, connectClaude } from '../mobile/claude-channel.mjs';
-
-const models: Array<Model> = ['sonnet', 'opus', 'haiku'].map((name) => ({
-  defaultEffort: name === 'haiku' ? '' : 'high',
-  efforts:
-    name === 'haiku' ? [] : ['low', 'medium', 'high', ...(name === 'opus' ? ['xhigh', 'max'] : [])],
-  fast: false,
-  id: 'claude:' + name,
-  isDefault: false,
-  name: 'Claude ' + name[0].toUpperCase() + name.slice(1),
-}));
+import { discoverModels } from './models.ts';
 
 type Method = keyof CodexAPI;
 type Call = <M extends Method>(
@@ -27,6 +18,7 @@ type Options = {
   dir: string;
   emit: (event: CodexEvent) => void;
   instructions: string;
+  remote?: { token: string; url: string };
 };
 type Link = ReturnType<typeof connectClaude>;
 
@@ -34,6 +26,7 @@ export class ClaudeClient {
   private readonly options: Options;
   private link?: Promise<Link>;
   private stopped = false;
+  private catalog?: Promise<Array<Model>>;
   constructor(options: Options) {
     this.options = options;
   }
@@ -45,28 +38,36 @@ export class ClaudeClient {
     );
   }
   private async open() {
-    const { binary, data, dir, emit, instructions } = this.options;
+    const { binary, data, dir, emit, instructions, remote } = this.options;
     let launched = false;
     for (let i = 0; i < 80 && !this.stopped; i++) {
       let connected = false;
-      const link = connectClaude(data, emit, () => {
-        if (connected) {
-          this.link = undefined;
-          if (!this.stopped) {
-            emit({
-              error: 'Claude Code disconnected. Reopen the chat before sending again.',
-              provider: 'claude',
-              type: 'disconnected',
-            });
+      const link = connectClaude(
+        data,
+        emit,
+        () => {
+          if (connected) {
+            this.link = undefined;
+            if (!this.stopped) {
+              emit({
+                error: 'Claude Code disconnected. Reopen the chat before sending again.',
+                provider: 'claude',
+                type: 'disconnected',
+              });
+            }
           }
-        }
-      });
+        },
+        remote,
+      );
       try {
         await link.ready;
         connected = true;
         return link;
       } catch (error) {
         link.close();
+        if (remote) {
+          throw Error('Could not connect to Claude Code on the runner.', { cause: error });
+        }
         if (!['ENOENT', 'ECONNREFUSED'].includes((error as NodeJS.ErrnoException).code ?? '')) {
           throw error;
         }
@@ -125,6 +126,7 @@ export class ClaudeClient {
         return base<Method>(method, params);
       }
       const tracked =
+        this.options.remote ||
         this.link ||
         existsSync(join(this.options.data, 'Claude', 'state.sqlite')) ||
         existsSync(claudeSocket(this.options.data));
@@ -143,8 +145,17 @@ export class ClaudeClient {
         throw Error('Choose a Codex model for this chat.');
       }
       if (method === 'models') {
-        const other = await base('models', {}).catch(() => []);
-        return [...other, ...models.map((m, i) => ({ ...m, isDefault: !other.length && !i }))];
+        this.catalog ??= this.options.remote
+          ? this.rpc('models', {}).catch((error) => {
+              this.catalog = undefined;
+              throw error;
+            })
+          : discoverModels(this.options.binary);
+        const [other, models] = await Promise.all([
+          base('models', {}).catch(() => []),
+          this.catalog,
+        ]);
+        return [...other, ...models];
       }
       if (method === 'account') {
         return base('account', {}).catch(() => ({ requiresAuth: true, signedIn: false }));

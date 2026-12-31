@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { validID, agentHome, currentAgent } from './registry.mjs';
 
-const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
+const threadId = /^(?:claude:)?[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const hash = /^[0-9a-f]{64}$/;
 export class Routes {
   constructor(dir = process.env.GLEAM_RELAY_HOME || join(homedir(), '.gleam-mobile')) {
@@ -34,7 +34,7 @@ export class Routes {
       !['report', 'mockup'].includes(kind) ||
       !validID.test(id) ||
       !hash.test(revision) ||
-      !uuid.test(thread)
+      !threadId.test(thread)
     ) {
       return false;
     }
@@ -46,7 +46,7 @@ export class Routes {
     return (
       validID.test(id) &&
       hash.test(revision) &&
-      uuid.test(thread) &&
+      threadId.test(thread) &&
       hash.test(receipt) &&
       this.db.prepare('SELECT thread FROM routes WHERE id=? AND revision=?').get(id, revision)
         ?.thread === thread
@@ -82,7 +82,7 @@ export class Routes {
   }
   /** @param {string} receipt @param {string} thread @param {string} [app] */
   bind(receipt, thread, app) {
-    if (!hash.test(receipt) || !uuid.test(thread)) {
+    if (!hash.test(receipt) || !threadId.test(thread)) {
       throw Error('Invalid conversation.');
     }
     if (app !== undefined && !validID.test(app)) {

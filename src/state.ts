@@ -23,7 +23,7 @@ import type { NoteAttachment } from '../notes/types.ts';
 import type { ReviewTarget } from '../review/types.ts';
 import { reviews } from './artifacts.ts';
 import { outstanding, type Submission } from './delivery.ts';
-import { isClaude, newChatModel, providerFor } from './models.ts';
+import { isClaude, migrateModels, newChatModel, providerFor } from './models.ts';
 import { groupProjects, membership, ungrouped, type Project } from './projects.ts';
 export type { Project } from './projects.ts';
 import type { AgentConfig, AgentMode, Artifact } from '../electron/bridge.ts';
@@ -115,12 +115,14 @@ export type Selection = { effort: string; fast: boolean; id: string };
 export type Settings = {
   browser: boolean;
   capturePlacement: import('../notes/capture.ts').Placement;
+  claudeModel?: Selection;
+  codexModel?: Selection;
   delivery: 'queue' | 'steer';
   emoji: boolean;
   extensions: boolean;
   icons: boolean;
-  model?: Selection;
-  modelOverrides: boolean;
+  modelPicker?: boolean;
+  newChatAgent?: 'codex' | 'claude';
   presentation: 'preview' | 'workspace';
   shortcuts: import('./shortcuts.ts').Keymap;
   skillVisibility: import('./skillVisibility.ts').SkillPreferences;
@@ -134,7 +136,6 @@ export const defaults: Settings = {
   emoji: true,
   extensions: false,
   icons: true,
-  modelOverrides: false,
   presentation: 'preview',
   shortcuts: {},
   skillVisibility: {},
@@ -210,7 +211,7 @@ let data: Workspace = {
   loading: true,
   models: [],
   offline: { claude: false, codex: false },
-  preferences: { ...defaults, ...stored('preferences', {}) },
+  preferences: { ...defaults, ...migrateModels(stored('preferences', {})) },
   projects: [],
   requests: [],
   threads: {},
@@ -704,9 +705,8 @@ export async function start(mode = stored<AgentMode>('agents', 'auto')) {
   try {
     patch({ error: undefined, loading: true });
     const agents = await window.gleam.agents(mode);
-    if (!agents.remote) {
-      save('agents', agents.mode);
-    }
+    // Cloud windows already use an isolated profile per origin.
+    save('agents', agents.mode);
     const useCodex = agents.codex && agents.mode !== 'claude';
     const useClaude = agents.claude && agents.mode !== 'codex';
     patch({ agents });
@@ -827,6 +827,7 @@ export async function remove(t: Thread, permanent: boolean) {
   if (permanent) {
     for (const key of [
       'draft',
+      'promptRevision',
       'references',
       'pausedDraft',
       'mentions',
@@ -868,7 +869,7 @@ export async function create(project: Project, origin?: Chat, lastTurnId?: strin
     : await rpc('create', {
         cwd,
         folders,
-        model: model ?? newChatModel(data.models, data.preferences.model),
+        model: model ?? newChatModel(data.models, data.preferences),
         projectId: project.native ? project.id : undefined,
       });
   if (origin) {

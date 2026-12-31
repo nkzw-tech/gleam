@@ -19,6 +19,7 @@ import {
 import { ClaudeClient } from '../claude/client.ts';
 import { blockerInstruction } from '../codex/blocker.ts';
 import { Blockers } from '../codex/blockers.ts';
+import { PromptDrafts, type DraftChange } from '../codex/drafts.ts';
 import { Codex } from '../codex/index.ts';
 import { runner } from '../codex/runner.ts';
 import type { CodexEvent, CodexAPI } from '../codex/types.ts';
@@ -30,7 +31,7 @@ import type { AgentMode } from './bridge.ts';
 import { clipboardImage } from './clipboardImage.ts';
 import { cloudAgents, openCloudWindow } from './cloud.ts';
 import { folderSearch } from './folders.ts';
-import { desktopCompanion, mobileDevices, mobileRelay } from './mobile.ts';
+import { desktopCompanion, draftsEnabled, mobileDevices, mobileRelay } from './mobile.ts';
 import { ThreadSearch } from './search.ts';
 import { Services, type ServiceRequest } from './services.ts';
 import { clearVideos, previewVideo, releaseVideo, streamVideo } from './video.ts';
@@ -125,11 +126,20 @@ let enabledCodex = false;
 let currentBinary: string | undefined;
 function route(server: Codex) {
   const base = enabledCodex ? server.call.bind(server) : disabledCodex;
-  return claude?.with(base) ?? base;
+  const invoke = claude?.with(base) ?? base;
+  // The runner's project registry owns the checkout even without a Codex login.
+  if (runner && !enabledCodex) {
+    const withProject: typeof invoke = (method, params) =>
+      method === 'projects' ? server.call(method, params) : invoke(method, params);
+    return withProject;
+  }
+  return invoke;
 }
+// Preload can issue requests before React has supplied the saved agent choice.
+const configured = Promise.withResolvers<void>();
 let call = route(codex);
-function configure(mode: AgentMode) {
-  const { binary, config } = detectAgents(mode);
+async function configure(mode: AgentMode) {
+  const { binary, config } = await detectAgents(mode);
   const useCodex = config.codex && config.mode !== 'claude';
   if (binary !== currentBinary || enabledCodex !== useCodex) {
     search?.close();
@@ -154,14 +164,20 @@ function configure(mode: AgentMode) {
               'desktop client for Codex',
               'desktop client for Claude Code',
             ),
+            remote: runner,
           })
         : undefined;
     }
     call = route(codex);
   }
+  configured.resolve();
   return config;
 }
-const companion = desktopCompanion((response) => call('respond', response), refreshBlocker);
+const companion = desktopCompanion(
+  (response) => call('respond', response),
+  refreshBlocker,
+  () => ({ claude: !!claude, codex: enabledCodex }),
+);
 protocol.registerSchemesAsPrivileged([
   {
     privileges: { secure: true, standard: true, stream: true, supportFetchAPI: true },
@@ -341,9 +357,10 @@ function register() {
     }
   });
   handle('agents', configure);
-  handle('search', (request: import('./searchIndex.ts').SearchRequest) =>
-    getSearch().find(request),
-  );
+  handle('search', async (request: import('./searchIndex.ts').SearchRequest) => {
+    await configured.promise;
+    return getSearch().find(request);
+  });
   handle(
     'cloudAgents',
     cloudAgents(
@@ -359,12 +376,21 @@ function register() {
       (path) => openCloudWindow(path, app.isPackaged ? [] : [app.getAppPath()]),
     ),
   );
+  let prompts: PromptDrafts | undefined;
+  handle('promptDraft', (thread: string, change?: DraftChange) => {
+    if (runner || (!process.env.GLEAM_TEST_DRAFTS && !draftsEnabled())) {
+      return null;
+    }
+    prompts ??= new PromptDrafts(join(data, 'prompts.sqlite'));
+    return prompts.sync(thread, change);
+  });
   handle('mobileDevices', mobileDevices);
   handle('mobileRelay', mobileRelay);
   handle('mobileProjects', companion.projects);
   handle('mobileThreads', companion.threads);
   handle('artifact', (path: string) => artifacts.load(path));
   handle('codex', async (method: keyof CodexAPI, params: CodexAPI[keyof CodexAPI]['params']) => {
+    await configured.promise;
     if (!runner && method === 'send' && 'threadId' in params && 'cwd' in params && params.cwd) {
       const { cwd, threadId } = params;
       working.set(threadId, cwd);
@@ -384,6 +410,9 @@ function register() {
         'threadId' in params &&
         params.threadId
       ) {
+        if (method === 'delete') {
+          prompts?.clear(params.threadId);
+        }
         search?.refresh(params.threadId, method !== 'assign');
       }
       return response;

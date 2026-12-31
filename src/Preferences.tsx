@@ -9,7 +9,7 @@ import {
   Switch,
   useSearch,
 } from '@nkzw/design';
-import { CaretDownIcon } from '@phosphor-icons/react/CaretDown';
+import { ArrowCounterClockwiseIcon } from '@phosphor-icons/react/ArrowCounterClockwise';
 import { ChatsIcon } from '@phosphor-icons/react/Chats';
 import { CommandIcon } from '@phosphor-icons/react/Command';
 import { CpuIcon } from '@phosphor-icons/react/Cpu';
@@ -23,8 +23,8 @@ import { XIcon } from '@phosphor-icons/react/X';
 import { useEffect, useRef, useState } from 'react';
 import type { Thread } from '../codex/types.ts';
 import { Wordmark } from './Brand.tsx';
-import { Connections } from './Connections.tsx';
-import { chatSelection, isClaude, newChatChoices, selection } from './models.ts';
+import { CloudflareSetup, Connections } from './Connections.tsx';
+import { chatSelection, isClaude, newChatChoices, selection, showModelPicker } from './models.ts';
 import { Shortcuts } from './ShortcutsPanel.tsx';
 import { SkillsPanel } from './SkillsPanel.tsx';
 import {
@@ -56,18 +56,65 @@ const efforts = new Map(
     xhigh: 'Extra high',
   }),
 );
+function EffortSlider({
+  onChange,
+  options,
+  value,
+}: {
+  onChange: (effort: string) => void;
+  options: Array<string>;
+  value: string;
+}) {
+  const index = Math.max(0, options.indexOf(value));
+  const labels = options.map((e) => efforts.get(e) ?? e);
+  return (
+    <label className="effortSlider">
+      <span>Reasoning effort</span>
+      <span
+        className="effortTrack"
+        data-compact={options.length > 4 || labels.some((label) => label.length > 8)}
+        style={{ '--step': index, '--steps': options.length } as React.CSSProperties}
+      >
+        <span aria-hidden className="effortThumb">
+          {labels[index]}
+        </span>
+        {labels.map((label, i) => (
+          <span
+            aria-hidden
+            className="effortStop"
+            key={options[i]}
+            style={{ '--stop': i } as React.CSSProperties}
+          >
+            {label}
+          </span>
+        ))}
+        <input
+          aria-label="Reasoning effort"
+          aria-valuetext={labels[index]}
+          max={options.length - 1}
+          min={0}
+          onChange={(e) => onChange(options[e.currentTarget.valueAsNumber])}
+          step={1}
+          type="range"
+          value={index}
+        />
+      </span>
+    </label>
+  );
+}
+
 function ModelControls({
-  threadId,
+  claude,
+  inline = false,
   update,
   value,
 }: {
-  threadId?: string;
+  claude: boolean;
+  inline?: boolean;
   update: (value: Selection) => void;
   value?: Selection;
 }) {
   const { models: all } = useWorkspace();
-  const claude = isClaude(threadId ?? selection(all, value)?.id ?? '');
-  const choices = newChatChoices(all, value);
   const models = all.filter((m) => isClaude(m.id) === claude);
   const chosen = selection(models, value);
   if (!chosen) {
@@ -91,38 +138,40 @@ function ModelControls({
   );
   return (
     <div className="modelControls">
-      {!threadId && choices && (
-        <div className="modelChoice">
-          <span>New chats</span>
-          <SegmentedControl
-            label="New chats"
-            onChange={(id) => update(selection(all.filter((m) => m.id === id))!)}
-            options={choices}
-            value={chosen.id}
-          />
-        </div>
-      )}
       <div className="modelChoice">
         <span>Model</span>
         <AdaptiveSelect
-          label="Model"
+          className={!inline && claude && models.length > 3 ? 'claudeFamilies' : undefined}
+          label={claude ? 'Claude model' : 'Codex model'}
           onChange={(id) => update(selection(models, { ...chosen, id })!)}
-          options={Array.from(ordered, (m) => ({ label: m.name, value: m.id }))}
+          options={Array.from(ordered, (m) => ({
+            label: claude ? m.name.replace(/^Claude /, '') : m.name,
+            value: m.id,
+          }))}
+          overflow={claude ? 'order' : 'promote'}
           value={model.id}
           wide
         />
       </div>
-      {!!options.length && (
-        <div className="modelChoice">
-          <span>Reasoning effort</span>
-          <AdaptiveSelect
-            label="Reasoning effort"
-            onChange={(effort) => update({ ...chosen, effort })}
-            options={options.map((e) => ({ label: efforts.get(e) ?? e, value: e }))}
-            value={chosen.effort}
-            wide
-          />
-        </div>
+      {inline && model.efforts.length > 1 ? (
+        <EffortSlider
+          onChange={(effort) => update({ ...chosen, effort })}
+          options={model.efforts}
+          value={chosen.effort}
+        />
+      ) : (
+        !!options.length && (
+          <div className="modelChoice">
+            <span>Reasoning effort</span>
+            <AdaptiveSelect
+              label="Reasoning effort"
+              onChange={(effort) => update({ ...chosen, effort })}
+              options={options.map((e) => ({ label: efforts.get(e) ?? e, value: e }))}
+              value={chosen.effort}
+              wide
+            />
+          </div>
+        )
       )}
       {!claude && (
         <Switch
@@ -144,10 +193,14 @@ export function ThreadModel({ chat }: { chat: Chat }) {
   const { models, preferences } = useWorkspace();
   const [open, toggle] = useState(false);
   const value = chatSelection(models, chat, preferences);
-  if (!preferences.modelOverrides || !value) {
+  if (!value || !showModelPicker(models, preferences)) {
     return null;
   }
   const model = models.find((m) => m.id === value.id)!;
+  const claude = isClaude(chat.id);
+  const mark = <span aria-hidden className="agentMark" data-agent={claude ? 'claude' : 'codex'} />;
+  const name = model.name.replace(/^Claude /, '').replace(/^GPT-[\d.]+[- ]/i, '');
+  const effort = efforts.get(value.effort) ?? value.effort;
   return (
     <Popover
       align="start"
@@ -158,48 +211,49 @@ export function ThreadModel({ chat }: { chat: Chat }) {
       side="top"
       trigger={
         <button
-          aria-label="Chat model"
-          className="model flat"
-          title={[model.name, efforts.get(value.effort) ?? value.effort, value.fast ? '1.5×' : '']
+          aria-description={[model.name, effort, value.fast ? '1.5×' : '']
             .filter(Boolean)
             .join(' · ')}
+          aria-label="Chat model"
+          className="model"
+          data-open={open}
           type="button"
         >
-          <span>{model.name}</span>
-          <span className="modelEffort">{efforts.get(value.effort) ?? value.effort}</span>
-          {value.fast && <LightningIcon aria-label="1.5× speed" weight="fill" />}
-          <CaretDownIcon />
+          {mark}
+          <span className="modelInfo">
+            <strong>{name}</strong>
+            {effort && <span className="modelEffort">{effort}</span>}
+            {value.fast && <LightningIcon aria-label="1.5× speed" weight="fill" />}
+          </span>
         </button>
       }
     >
       <div className="row">
-        <strong>This chat</strong>
+        {mark}
+        <strong>{claude ? 'Claude' : 'Codex'}</strong>
         <i />
+        <Icon
+          disabled={!chat.override}
+          icon={<ArrowCounterClockwiseIcon />}
+          label="Use global defaults"
+          onClick={() => updateThread(chat.id, { override: undefined })}
+        />
         <Icon icon={<XIcon />} label="Close picker" onClick={() => toggle(false)} />
       </div>
       <ModelControls
-        threadId={chat.id}
+        claude={claude}
+        inline
         update={(override) => updateThread(chat.id, { override })}
         value={value}
       />
-      <Button
-        disabled={!chat.override}
-        onClick={() => {
-          updateThread(chat.id, { override: undefined });
-          toggle(false);
-        }}
-        variant="quiet"
-      >
-        Use global defaults
-      </Button>
     </Popover>
   );
 }
 const options = [
   { icon: <SparkleIcon />, label: 'Appearance', value: 'appearance' },
-  { icon: <CommandIcon />, label: 'Shortcuts', value: 'shortcuts' },
-  { icon: <ChatsIcon />, label: 'Chat', value: 'chat' },
   { icon: <CpuIcon />, label: 'Agents', value: 'model' },
+  { icon: <ChatsIcon />, label: 'Chat', value: 'chat' },
+  { icon: <CommandIcon />, label: 'Shortcuts', value: 'shortcuts' },
   { icon: <LightningIcon />, label: 'Skill picker', value: 'skills' },
   { icon: <GitDiffIcon />, label: 'Reviews', value: 'review' },
   { icon: <FolderIcon />, label: 'Projects', value: 'projects' },
@@ -576,8 +630,11 @@ function MobileSettings() {
 
 export function Preferences({ close }: { close: () => void }) {
   const { agents, claudeHistory, loading, models, preferences: p } = useWorkspace();
+  const choices = newChatChoices(models, p);
   const onlyClaude = models.length > 0 && models.every((m) => isClaude(m.id));
   const [section, show] = useState('appearance');
+  const setup = section === 'cloudflare';
+  const actions = <Icon icon={<XIcon />} label="Close settings" onClick={close} />;
   return (
     <Dialog
       className="preferences"
@@ -591,12 +648,15 @@ export function Preferences({ close }: { close: () => void }) {
       title="Settings"
     >
       <Settings
-        actions={<Icon icon={<XIcon />} label="Close settings" onClick={close} />}
+        actions={actions}
+        heading={setup ? null : undefined}
         onChange={show}
         sections={onlyClaude ? options.filter((option) => option.value !== 'skills') : options}
-        value={section}
+        value={setup ? 'connections' : section}
       >
-        {section === 'skills' ? (
+        {setup ? (
+          <CloudflareSetup actions={actions} back={() => show('connections')} />
+        ) : section === 'skills' ? (
           <SkillsPanel />
         ) : section === 'projects' ? (
           <>
@@ -612,7 +672,7 @@ export function Preferences({ close }: { close: () => void }) {
             {section === 'shortcuts' ? (
               <Shortcuts map={p.shortcuts} />
             ) : section === 'connections' ? (
-              <Connections>
+              <Connections onSetup={() => show('cloudflare')}>
                 <MobileSettings />
               </Connections>
             ) : section === 'appearance' ? (
@@ -644,13 +704,13 @@ export function Preferences({ close }: { close: () => void }) {
               </>
             ) : section === 'model' ? (
               <>
-                {agents && !agents.remote && (
+                {agents && (!agents.remote || agents.claude) && (
                   <div className="overrideOption">
                     <div className="modelChoice">
-                      <span>Use on this Mac</span>
+                      <span>{agents.remote ? 'Use on this runner' : 'Use on this Mac'}</span>
                       <SegmentedControl
                         disabled={loading}
-                        label="Agents on this Mac"
+                        label={agents.remote ? 'Agents on this runner' : 'Agents on this Mac'}
                         onChange={(mode) =>
                           void chooseAgents(
                             mode === 'codex' || mode === 'claude' ? mode : 'auto',
@@ -666,27 +726,72 @@ export function Preferences({ close }: { close: () => void }) {
                     </div>
                     <p>
                       {agents.mode === 'auto'
-                        ? 'Automatic uses all installed agents.'
+                        ? agents.remote
+                          ? 'Automatic uses all configured agents.'
+                          : 'Automatic uses all installed agents.'
                         : 'Chats from the other agent stay saved and hidden.'}
                     </p>
                   </div>
                 )}
-                <ModelControls update={(model) => settings({ model })} value={p.model} />
+                {choices && (
+                  <div className="agentChoice">
+                    <div className="modelChoice">
+                      <span>New chat default</span>
+                      <SegmentedControl<'ask' | 'codex' | 'claude'>
+                        label="New chat default"
+                        onChange={(agent) =>
+                          settings({ newChatAgent: agent === 'ask' ? undefined : agent })
+                        }
+                        options={[
+                          { label: 'Ask each time', value: 'ask' },
+                          { label: 'Codex', value: 'codex' },
+                          { label: 'Claude Code', value: 'claude' },
+                        ]}
+                        value={p.newChatAgent ?? 'ask'}
+                      />
+                    </div>
+                    <p>
+                      {p.newChatAgent
+                        ? 'Right-click the new chat icon next to a project to choose another agent.'
+                        : 'Choose an agent when you start a new chat.'}
+                    </p>
+                  </div>
+                )}
+                {models.some((m) => !isClaude(m.id)) && (
+                  <section aria-label="Codex settings" className="agentDefaults">
+                    <h3>Codex settings</h3>
+                    <ModelControls
+                      claude={false}
+                      update={(codexModel) => settings({ codexModel })}
+                      value={p.codexModel}
+                    />
+                  </section>
+                )}
+                {models.some((m) => isClaude(m.id)) && (
+                  <section aria-label="Claude settings" className="agentDefaults">
+                    <h3>Claude settings</h3>
+                    <ModelControls
+                      claude
+                      update={(claudeModel) => settings({ claudeModel })}
+                      value={p.claudeModel}
+                    />
+                    {!agents?.remote && claudeHistory !== undefined && (
+                      <Switch
+                        action={(enabled) => setClaudeHistory(enabled).catch(reportError)}
+                        checked={claudeHistory}
+                        label="Show Claude Code chats started outside Gleam"
+                      />
+                    )}
+                  </section>
+                )}
                 <div className="overrideOption">
                   <Switch
-                    checked={p.modelOverrides}
+                    checked={showModelPicker(models, p)}
                     label="Allow per-chat overrides"
-                    onChange={(modelOverrides) => settings({ modelOverrides })}
+                    onChange={(modelPicker) => settings({ modelPicker })}
                   />
                   <p>Show the model picker in the composer.</p>
                 </div>
-                {claudeHistory !== undefined && (
-                  <Switch
-                    action={(enabled) => setClaudeHistory(enabled).catch(reportError)}
-                    checked={claudeHistory}
-                    label="Show Claude Code chats started outside Gleam"
-                  />
-                )}
               </>
             ) : section === 'review' ? (
               <>

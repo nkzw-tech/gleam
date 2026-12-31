@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createCipheriv, randomBytes } from 'node:crypto';
 import { on, once } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -69,18 +69,42 @@ trust_level = "trusted"
 `,
 );
 let threadId = '';
-const host = spawn(process.execPath, [runtime + '/host.mjs'], {
-  cwd: import.meta.dirname,
-  detached: true,
-  env: { HOME: home, PATH: process.env.PATH },
-  stdio: ['pipe', 'ignore', 'inherit'],
-});
-host.stdin.end(JSON.stringify({ key, PHONE: token }));
-try {
+const claudeTest = process.env.GLEAM_TEST_CLAUDE === '1';
+const model = claudeTest
+  ? await (
+      await import(runtime === '.' ? './claude-fixture.mjs' : '../../scripts/claude-fixture.mjs')
+    ).fixture(home)
+  : null;
+function start() {
+  const host = spawn(process.execPath, [runtime + '/host.mjs'], {
+    cwd: import.meta.dirname,
+    detached: true,
+    env: {
+      ANTHROPIC_BASE_URL: model?.origin,
+      CLAUDE_CONFIG_DIR: home + '/.claude',
+      HOME: home,
+      PATH: process.env.PATH,
+    },
+    stdio: ['pipe', 'ignore', 'inherit'],
+  });
+  host.stdin.end(
+    JSON.stringify({
+      key,
+      PHONE: token,
+      ...(model && { anthropic: 'local-test', phoneAgent: 'claude' }),
+    }),
+  );
+  return host;
+}
+let host = start();
+async function ready() {
   for (let i = 0; !(await fetch('http://127.0.0.1:5751/ready').catch(() => null))?.ok; i++) {
     assert.ok(i < 300 && host.exitCode === null, 'host startup');
     await wait(100);
   }
+}
+/** @param {string} id @param {string} [thread] */
+function publish(id, thread) {
   writeFileSync(home + '/demo.html', '<!DOCTYPE html><p>Test</p>');
   execFileSync(
     process.execPath,
@@ -91,12 +115,23 @@ try {
       '--kind',
       'report',
       '--id',
-      'demo',
+      id,
       '--title',
       'Demo',
     ],
-    { cwd: import.meta.dirname, env: { HOME: home, PATH: process.env.PATH } },
+    {
+      cwd: import.meta.dirname,
+      env: {
+        HOME: home,
+        PATH: process.env.PATH,
+        ...(thread && { GLEAM_CLAUDE_THREAD_ID: thread, GLEAM_RUNNER_ROOT: home + '/project' }),
+      },
+    },
   );
+}
+try {
+  await ready();
+  publish('demo');
   const catalog = await fetch('http://127.0.0.1:5746/v1/catalog', {
     headers: { authorization: 'Bearer ' + token },
   });
@@ -167,8 +202,122 @@ try {
     assert.ok(i < 25, 'missing sealed phone directory');
     await wait(100);
   }
+  if (model) {
+    /** @type {typeof import('../claude-channel.mjs')} */
+    const { connectClaude } = await import('./' + runtime + '/mobile/claude-channel.mjs');
+    /** @type {import('../../codex/types.ts').CodexEvent[]} */
+    const events = [];
+    const connect = () =>
+      connectClaude(
+        '',
+        (event) => events.push(event),
+        () => {},
+        { token: 'local-test', url: 'ws://127.0.0.1:5750' },
+      );
+    let client = connect();
+    try {
+      assert.ok(
+        (await client.call('models', {})).some(
+          /** @param {import('../../codex/types.ts').Model} m */ (m) => m.id === 'claude:sonnet',
+        ),
+      );
+      const chat = await client.call('create', {
+        cwd: '/not-a-local-path',
+        model: 'claude:sonnet',
+      });
+      assert.equal(chat.cwd, home + '/project');
+      const params = { threadId: chat.id };
+      await client.call('send', { ...params, text: 'Check hosted Claude.' });
+      client.close();
+      client = connect();
+      /** @param {string} id @param {number} count */
+      const read = async (id, count) => {
+        for (let i = 0; i < 200; i++) {
+          const result = await client.call('read', { threadId: id });
+          if (
+            !result.active &&
+            result.items.filter(
+              /** @param {import('../../codex/types.ts').Item} row */ (row) =>
+                row.type === 'assistant' && row.text === 'Fixture',
+            ).length === count
+          ) {
+            return;
+          }
+          await wait(100);
+        }
+        assert.fail('Missing hosted Claude reply');
+      };
+      await read(chat.id, 1);
+      publish('cloud-review', chat.id);
+      /** @type {typeof import('../routes.mjs')} */
+      const { Routes } = await import('./' + runtime + '/mobile/routes.mjs');
+      const routes = new Routes(home + '/.gleam-mobile');
+      try {
+        assert.ok(Object.values(routes.origins()).includes(chat.id), 'Claude review route');
+      } finally {
+        routes.close();
+      }
+      /** @param {string} thread */
+      const post = async (thread) => {
+        const nonce = randomBytes(12);
+        const cipher = createCipheriv('aes-256-gcm', Buffer.from(key, 'base64'), nonce);
+        cipher.setAAD(Buffer.from('gleam-message-v1'));
+        const sealed = Buffer.concat([
+          nonce,
+          cipher.update(JSON.stringify({ text: 'Check phone', thread })),
+          cipher.final(),
+          cipher.getAuthTag(),
+        ]).toString('base64');
+        const send = async () =>
+          (
+            await fetch('http://127.0.0.1:5746/v1/messages', {
+              body: JSON.stringify({ sealed }),
+              headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+              method: 'POST',
+            })
+          ).json();
+        const receipt = await send();
+        assert.ok(receipt.receipt);
+        assert.deepEqual(await send(), receipt);
+      };
+      await post(chat.id);
+      await read(chat.id, 2);
+      assert.ok(events.some((event) => event.type === 'delta'));
+      await post('new:unassigned');
+      for (let i = 0; ; i++) {
+        const { threads } = await client.call('list', {});
+        const other = threads.find(
+          /** @param {import('../../codex/types.ts').Thread} t */ (t) => t.id !== chat.id,
+        );
+        if (other) {
+          await read(other.id, 1);
+          break;
+        }
+        assert.ok(i < 100, 'No new Claude phone chat');
+        await wait(100);
+      }
+      client.close();
+      assert.ok(host.pid);
+      const exited = once(host, 'exit');
+      process.kill(-host.pid, 'SIGTERM');
+      await exited;
+      await wait(250);
+      host = start();
+      await ready();
+      client = connect();
+      await read(chat.id, 2);
+      await client.call('send', { ...params, text: 'Check restored session.' });
+      await read(chat.id, 3);
+      process.stdout.write(
+        'Hosted Claude reconnect, streaming, phone retry, new chat and restart passed\n',
+      );
+    } finally {
+      client.close();
+    }
+  }
   process.stdout.write('Isolated Codex and phone relay passed\n');
 } finally {
+  await model?.close();
   finish.resolve(undefined);
   provider.close();
   provider.closeAllConnections();

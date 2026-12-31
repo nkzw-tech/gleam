@@ -8,7 +8,11 @@ struct ChatDetail: View {
 
     @Environment(\.scenePhase) private var phase
     @State private var voice = VoiceInput()
+    @State private var choosingModel = false
+    @State private var selection: ChatChoice?
     @State private var timeline: ChatTimeline
+    @State private var checkedPrompt: String?
+    @State private var promptUnavailable = false
     @State private var draft: GleamItem
     @State private var creatingKey: String?
     @State private var follow = true
@@ -40,9 +44,7 @@ struct ChatDetail: View {
         self.store = store
         self.replace = replace
         _timeline = State(initialValue: ChatTimeline(chat.id, store: store))
-        let previous = store.outbox.first {
-            $0.item.direct && $0.queued == nil && ($0.recipient?.id ?? $0.item.threadID) == chat.id
-        }
+        let previous = store.localPrompt(chat.id)
         _draft = State(initialValue: previous?.item ?? chat.draft)
         if app != nil && chat.id.hasPrefix("new:") {
             let pending = store.feedback.values.filter {
@@ -54,7 +56,11 @@ struct ChatDetail: View {
     }
 
     private var isNew: Bool { chat.id.hasPrefix("new:") }
-    private var value: String { store.feedback[draft.key]?.message ?? "" }
+    private var checkingPrompt: Bool {
+        guard let row = store.feedback[draft.key] else { return false }
+        return checkedPrompt != draft.key && row.promptBase != nil && row.promptDirty != true && !row.message.isEmpty
+    }
+    private var value: String { checkingPrompt ? "" : store.feedback[draft.key]?.message ?? "" }
     private var reviews: [GleamItem] {
         store.library.items.filter { $0.acceptsFeedback && store.library.origins?[$0.key] == chat.id }
     }
@@ -129,6 +135,17 @@ struct ChatDetail: View {
             }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
                 refresh += 1
+            }
+            .task(id: phase == .active ? draft.key : nil) {
+                guard phase == .active, !isNew else { checkedPrompt = nil; return }
+                let current = draft
+                while !Task.isCancelled {
+                    let verified = await store.syncPrompt(current)
+                    if Task.isCancelled { return }
+                    promptUnavailable = !verified
+                    if verified { checkedPrompt = current.key }
+                    do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                }
             }
             .task(id: phase == .active ? refresh : nil) {
                 guard phase == .active else { return }
@@ -381,6 +398,51 @@ struct ChatDetail: View {
         return value + (value.isEmpty || value.last?.isWhitespace == true ? "" : " ") + voice.preview
     }
 
+    private var models: [ChatModel] { store.library.models(for: chat) }
+    private var reportedChoice: ChatChoice? {
+        if isNew { return (models.first(where: \.isDefault) ?? models.first)?.choice() }
+        let current = store.library.conversations?.first { $0.id == chat.id } ?? chat
+        guard let id = current.model else { return nil }
+        return ChatChoice(model: id, effort: current.effort)
+    }
+    private var activeChoice: ChatChoice? { selection ?? reportedChoice }
+
+    @ViewBuilder private var modelButton: some View {
+        let choice = activeChoice
+        let model = models.first { $0.id == choice?.model }
+        let agent = (choice?.model ?? chat.id).hasPrefix("claude:") ? "Claude Code" : "Codex"
+        if !models.isEmpty || choice != nil {
+            Button {
+                choosingModel = true
+            } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: "slider.horizontal.3").foregroundStyle(.secondary)
+                    Text(model?.name ?? choice?.model ?? agent).fontWeight(.medium)
+                    if let effort = choice?.effort {
+                        Text(effortLabel(effort)).foregroundStyle(.secondary)
+                    }
+                }
+                .font(.subheadline)
+                .lineLimit(1)
+                .padding(.horizontal, 10)
+                .frame(minHeight: 40)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(models.isEmpty || creatingKey != nil || store.readOnly)
+            .onChange(of: reportedChoice) { _, choice in
+                // Once the Mac confirms our selection, follow future changes from other clients.
+                if !isNew, choice == selection { selection = nil }
+            }
+            .accessibilityIdentifier("chat-model")
+            .accessibilityHint("Choose model and reasoning effort")
+            .sheet(isPresented: $choosingModel) {
+                ChatModelSheet(models: models, choice: choice) { selection = $0 == reportedChoice ? nil : $0 }
+                    .tint((store.chatAccent(chat, app: app) ?? accent).color)
+            }
+        }
+    }
+
     private var composerAction: some View {
         let stop = timeline.active && value.isEmpty && timeline.turnId != nil && !timeline.offline
         let disabled = stop ? timeline.busy :
@@ -394,7 +456,11 @@ struct ChatDetail: View {
                 return
             }
             let key = draft.key
-            guard store.send(draft, from: app) else { return }
+            if let selection, !models.contains(where: { $0.id == selection.model && $0.choice(selection.effort) == selection }) {
+                store.operationError = "That model or effort is unavailable. Choose another before sending."
+                return
+            }
+            guard store.send(draft, from: app, choice: isNew ? activeChoice : selection) else { return }
             sentHere.insert(key)
             if isNew {
                 creatingKey = key
@@ -414,7 +480,7 @@ struct ChatDetail: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(stop ? "Stop turn" : "Send message")
-        .disabled(disabled)
+        .disabled(disabled || checkingPrompt)
     }
 
     private var composer: some View {
@@ -423,19 +489,28 @@ struct ChatDetail: View {
             if timeline.offline {
                 Button(timeline.issue ?? "Mac offline · Retry") { refresh += 1 }.font(.footnote)
             }
+            if checkingPrompt && promptUnavailable {
+                Button("Use offline draft") { checkedPrompt = draft.key }.font(.footnote)
+            }
+            if store.feedback[draft.key]?.promptConflict != nil {
+                Button("Restore conflicting draft") { store.restorePrompt(draft) }.font(.footnote)
+            }
             if value.utf8.count > 32768 { Text("Keep the message under 32 KB.").font(.footnote) }
-            HStack(alignment: .bottom, spacing: 8) {
-                TextField(
-                    voicePlaceholder,
-                    text: Binding(
-                        get: { composerText }, set: { if !voice.active { store.editMessage(draft, text: $0) } }
-                    ), axis: .vertical
-                )
-                .lineLimit(1...7).padding(.vertical, 9).padding(.leading, 10)
-                .focused($typing).accessibilityIdentifier("chat-input")
-                .disabled(creatingKey != nil || voice.active)
-                microphone
-                composerAction
+            VStack(alignment: .leading, spacing: 0) {
+                modelButton
+                HStack(alignment: .bottom, spacing: 8) {
+                    TextField(
+                        voicePlaceholder,
+                        text: Binding(
+                            get: { composerText }, set: { if !voice.active { store.editMessage(draft, text: $0) } }
+                        ), axis: .vertical
+                    )
+                    .lineLimit(1...7).padding(.vertical, 9).padding(.leading, 10)
+                    .focused($typing).accessibilityIdentifier("chat-input")
+                    .disabled(creatingKey != nil || voice.active || checkingPrompt)
+                    microphone
+                    composerAction
+                }
             }
             .buttonBorderShape(.circle)
             .padding(7)

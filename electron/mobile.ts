@@ -27,6 +27,7 @@ const available = () =>
   (existsSync(join(home, 'phone.key')) || existsSync(join(home, 'cli/platform.local.json'))) &&
   (statSync(home).mode & 0o077) === 0;
 
+export const draftsEnabled = available;
 export async function mobileRelay(enabled?: boolean) {
   if (!available()) {
     return { enabled: false, installed: false };
@@ -61,6 +62,7 @@ type Response = CodexAPI['respond']['params'];
 export function desktopCompanion(
   answer: (response: Response) => Promise<void>,
   refreshBlocker: (threadId: string) => void,
+  enabledAgents: () => { claude: boolean; codex: boolean },
 ) {
   let projects: Array<MobileProject> = [];
   let threads: Array<MobileThread> = [];
@@ -120,7 +122,7 @@ export function desktopCompanion(
           .filter((r) => !r.questions.some((q) => q.secret))
           .map((r) => r.threadId)
           .toArray();
-        res.end(JSON.stringify({ projects, revision, threads, waiting }));
+        res.end(JSON.stringify({ enabled: enabledAgents(), projects, revision, threads, waiting }));
         return;
       }
       const current = [...requests.values()].filter(

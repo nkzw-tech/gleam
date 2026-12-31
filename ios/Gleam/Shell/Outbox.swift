@@ -65,6 +65,12 @@ struct OutboxView: View {
         }
         .background(GleamBackground())
         .refreshable { await store.refresh() }
+        .task {
+            for row in store.outbox where row.item.direct && row.queued == nil {
+                guard !Task.isCancelled else { return }
+                await store.syncPrompt(row.item)
+            }
+        }
         .navigationTitle("Outbox")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
