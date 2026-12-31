@@ -7,7 +7,6 @@ import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { zstdDecompressSync } from 'node:zlib';
@@ -17,7 +16,9 @@ import { connect } from '../mobile/relay.mjs';
 import { launchTestApp } from './test-app.mjs';
 
 const root = resolve(import.meta.dirname, '..');
-const temp = await realpath(await mkdtemp(join(tmpdir(), 'gleam-loopback-')));
+// The shared daemon socket must fit in macOS's 104-byte Unix socket path.
+// Hosted runners can put TMPDIR under a long /private/var/folders path.
+const temp = await realpath(await mkdtemp('/tmp/gleam-loopback-'));
 const cwd = join(temp, 'Project');
 const home = join(temp, 'codex');
 const prompt = 'Check the local transport';
