@@ -14,6 +14,7 @@ import type {
   Item,
   Mention,
   Model,
+  QueuedMessage,
   Request,
   Thread,
   Usage,
@@ -181,6 +182,7 @@ export type Chat = Thread & {
   revision: number;
   sendError?: string;
   sending: Array<Submission>;
+  sharedQueue?: Array<QueuedMessage>;
   streaming?: boolean;
   visibleCount?: number;
 };
@@ -259,9 +261,11 @@ export function updateThread(id: string, fields: Partial<Chat>) {
   if (!thread) {
     return;
   }
-  if (fields.items && (thread.recover.length || thread.sending.length)) {
+  if ((fields.items || fields.sharedQueue) && (thread.recover.length || thread.sending.length)) {
     const receipts = [...thread.sending, ...thread.recover];
-    const remaining = outstanding(receipts, fields.items);
+    const remaining = outstanding(receipts, fields.items ?? thread.items).filter(
+      (m) => !m.clientId || !fields.sharedQueue?.some((q) => q.clientId === m.clientId),
+    );
     if (remaining.length !== receipts.length) {
       const sending = new Set(thread.sending.map((m) => m.key));
       fields.recover = remaining.filter((m) => !sending.has(m.key));
@@ -283,8 +287,10 @@ export function updateThread(id: string, fields: Partial<Chat>) {
   if ('changeCard' in fields) {
     save('changeCard:' + id, fields.changeCard ?? null);
   }
-  if (fields.queue) {
+  if (fields.queue?.length) {
     save('queue:' + id, fields.queue);
+  } else if (fields.queue) {
+    localStorage.removeItem('gleam:queue:' + id);
   }
   if (fields.sending || fields.recover) {
     save('outbox:' + id, [
@@ -513,7 +519,9 @@ export function fromThread(t: Thread): Chat {
     paused: !!queue.length,
     queue,
     recover: stored<Array<Submission>>('outbox:' + t.id, []).filter(
-      (m) => !queue.some((q) => q.key === m.key) && m.text !== stored('draft:' + t.id, ''),
+      (m) =>
+        !queue.some((q) => q.key === m.key) &&
+        (m.clientId || m.text !== stored('draft:' + t.id, '')),
     ),
     references: stored<References | undefined>('references:' + t.id, undefined),
     resolvedMockups: stored<Array<PendingMockup>>('resolvedMockups:' + t.id, []),
@@ -691,7 +699,7 @@ export async function chooseAgents(mode: AgentMode) {
           t.pending ||
           t.sending.length ||
           t.attaching ||
-          data.requests.some((r) => r.threadId === t.id)),
+          data.requests.some((r) => (r.rootThreadId ?? r.threadId) === t.id)),
     )
   ) {
     throw Error('Finish the active chats before turning their agent off.');
@@ -701,7 +709,56 @@ export async function chooseAgents(mode: AgentMode) {
   }
   await start(mode);
 }
+let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+let retries = 0;
+let generation = 0;
+function reconnect() {
+  if (reconnectTimer || retries >= 6 || stored<AgentMode>('agents', 'auto') === 'claude') {
+    return;
+  }
+  const attemptId = ++generation;
+  reconnectTimer = setTimeout(
+    async () => {
+      reconnectTimer = undefined;
+      if (!data.offline.codex || data.loading) {
+        return;
+      }
+      try {
+        // Use a Codex-only read to establish the connection. Combined reads
+        // can succeed with Claude alone, even while Codex is unreachable.
+        const native = await rpc('projects', {});
+        const [page, requests] = await Promise.all([
+          rpc('list', { limit: 100 }),
+          rpc('requests', {}),
+        ]);
+        if (attemptId !== generation) {
+          return;
+        }
+        const threads = merge(page.threads);
+        retries = 0;
+        patch({
+          error: undefined,
+          offline: { ...data.offline, codex: false },
+          projects: projects(native, Object.values(threads)),
+          requests,
+          threads,
+        });
+        attempt(rpc('usage', {}));
+      } catch {
+        if (attemptId === generation) {
+          reconnect();
+        }
+      }
+    },
+    Math.min(1000 * 2 ** retries++, 30_000),
+  );
+}
+
 export async function start(mode = stored<AgentMode>('agents', 'auto')) {
+  clearTimeout(reconnectTimer);
+  reconnectTimer = undefined;
+  generation++;
+  retries = 0;
   try {
     patch({ error: undefined, loading: true });
     const agents = await window.gleam.agents(mode);
@@ -770,6 +827,9 @@ export async function start(mode = stored<AgentMode>('agents', 'auto')) {
   } catch (error) {
     patch({ loading: false, offline: { claude: true, codex: true } });
     reportError(error);
+    if (data.agents?.codex && mode !== 'claude') {
+      reconnect();
+    }
   }
 }
 export function includeThread(chat: Chat) {
@@ -912,14 +972,109 @@ function mergeItems(history: Array<Item>, live: Array<Item>) {
   }
   return [...items.values()];
 }
+// Look past the visible page only for an unacknowledged write. Stop at
+// the previous prompt and never insert old pages into the visible chat.
+async function reconcile(id: string, result: Thread) {
+  const pending = data.threads[id]?.recover.filter((m) => m.clientId) ?? [];
+  let missing = outstanding(pending, result.items);
+  const seen = new Set<string>();
+  let cursor = result.cursor;
+  let items = result.items;
+  while (
+    cursor &&
+    !seen.has(cursor) &&
+    missing.some((m) => !m.after || !items.some((i) => i.id === m.after))
+  ) {
+    seen.add(cursor);
+    const page = await rpc('history', { cursor, threadId: id });
+    missing = outstanding(missing, page.items);
+    items = page.items;
+    cursor = page.cursor;
+  }
+  const matched = new Set(pending.filter((m) => !missing.includes(m)).map((m) => m.key));
+  if (matched.size && data.threads[id]) {
+    updateThread(id, { recover: data.threads[id].recover.filter((m) => !matched.has(m.key)) });
+  }
+}
+
+const queueReads = new Map<string, symbol>();
+export async function refreshQueue(id: string) {
+  if (isClaude(id) || !data.threads[id] || data.offline.codex || id in emptyChats) {
+    return;
+  }
+  const token = Symbol();
+  queueReads.set(id, token);
+  try {
+    const sharedQueue = await rpc('queue', { threadId: id });
+    if (queueReads.get(id) === token) {
+      const current = data.threads[id];
+      updateThread(id, { sharedQueue: sharedQueue ?? [] });
+      // Consumption races the next turn/start. Confirm the writer is
+      // idle before draining any context-bearing messages behind it.
+      if (
+        current?.sharedQueue?.length &&
+        !sharedQueue?.length &&
+        current.queue.length &&
+        !current.active &&
+        !current.paused &&
+        !current.loading
+      ) {
+        attempt(load(id, true));
+      }
+    }
+  } finally {
+    if (queueReads.get(id) === token) {
+      queueReads.delete(id);
+    }
+  }
+}
+export async function resumeQueue(id: string) {
+  const t = data.threads[id];
+  if (!t || t.pending || t.active) {
+    return;
+  }
+  if (t.sharedQueue?.length) {
+    try {
+      await rpc('resumeQueue', { queuedSubmissionId: t.sharedQueue[0].queuedId, threadId: id });
+    } finally {
+      attempt(load(id, true));
+    }
+  } else {
+    updateThread(id, { paused: false });
+    drain(id);
+  }
+}
+export async function removeQueued(id: string, message: Message & { queuedId?: string }) {
+  if (message.queuedId) {
+    const deleted = await rpc('dequeue', { queuedSubmissionId: message.queuedId, threadId: id });
+    attempt(refreshQueue(id));
+    if (!deleted) {
+      throw Error('This message already started or was removed.');
+    }
+    updateThread(id, {
+      sharedQueue: data.threads[id]?.sharedQueue?.filter((q) => q.queuedId !== message.queuedId),
+    });
+  } else {
+    updateThread(id, { queue: data.threads[id].queue.filter((q) => q.key !== message.key) });
+  }
+}
 export async function load(id: string, force = false) {
   const t = data.threads[id];
-  if (!t || t.loading || (!force && t.loaded)) {
+  if (t && !t.loading && !t.recover.length) {
+    attempt(refreshQueue(id));
+  }
+  if (!t || t.loading || (!force && t.loaded && !t.recover.length)) {
     return;
   }
   updateThread(id, { error: undefined, loading: true });
   try {
+    if (t.recover.length) {
+      await refreshQueue(id);
+    }
     const result = await rpc('read', { threadId: id });
+    if (!isClaude(id) && t.recover.length) {
+      await reconcile(id, result);
+    }
     const current = data.threads[id];
     if (!current) {
       return;
@@ -977,10 +1132,16 @@ export async function history(t: Chat, until?: string, beforeInsert?: () => void
   updateThread(t.id, { cursor: seen.has(cursor ?? '') ? undefined : cursor, items });
   return items;
 }
-export async function send(id: string, msg: Message, steer = false) {
+export async function send(id: string, msg: Message, steer = false, queued = false) {
   const t = data.threads[id];
   if (!t || t.pending) {
     throw Error('Wait for the current message to be accepted.');
+  }
+  const claude = isClaude(id);
+  const clientId = claude ? undefined : 'gleam-desktop-' + msg.key;
+  if (queued && (claude || t.queue.length)) {
+    updateThread(id, { queue: [...t.queue, msg] });
+    return true;
   }
   const notes = getPinnedNotes(id);
   const context = [
@@ -1016,6 +1177,8 @@ export async function send(id: string, msg: Message, steer = false) {
       {
         ...msg,
         after: t.items.findLast((item) => item.type === 'user')?.id ?? null,
+        clientId,
+        queued,
       },
     ],
   });
@@ -1023,9 +1186,9 @@ export async function send(id: string, msg: Message, steer = false) {
     if (!(await flushNotes())) {
       throw Error('Resolve the note conflict before sending.');
     }
-    const claude = isClaude(id);
     const model = msg.model && isClaude(msg.model.id) === claude ? msg.model : undefined;
-    const { turnId } = await rpc(steer ? 'steer' : 'send', {
+    const params = {
+      clientUserMessageId: clientId,
       context,
       cwd: t.cwd,
       effort: model?.effort || undefined,
@@ -1044,7 +1207,31 @@ export async function send(id: string, msg: Message, steer = false) {
       text: msg.text,
       threadId: id,
       turnId: steer ? t.turnId : undefined,
-    });
+    };
+    if (queued && clientId) {
+      const shared = await rpc('enqueue', {
+        ...params,
+        clientUserMessageId: clientId,
+        inherit: !t.override && !data.preferences.codexModel,
+      });
+      const current = data.threads[id];
+      if (!current) {
+        return true;
+      }
+      updateThread(id, {
+        pending: false,
+        ...(!shared && { queue: [...current.queue, msg] }),
+        recover: current.recover.filter((m) => m.key !== msg.key),
+        sending: current.sending.filter((m) => m.key !== msg.key),
+      });
+      if (shared) {
+        attempt(refreshQueue(id));
+      } else {
+        drain(id);
+      }
+      return true;
+    }
+    const { turnId } = await rpc(steer ? 'steer' : 'send', params);
     const current = data.threads[id];
     if (!current) {
       return false;
@@ -1079,7 +1266,12 @@ export async function send(id: string, msg: Message, steer = false) {
         updateThread(id, { pending: false });
         return !current.recover.some((m) => m.key === msg.key);
       }
+      const uncertain = clientId && /timed out|disconnect|connection closed/i.test(message);
       updateThread(id, {
+        ...(uncertain && {
+          queue: current.queue.filter((m) => m.key !== msg.key),
+          recover: [...current.recover, ...current.sending.filter((m) => m.key === msg.key)],
+        }),
         locked,
         paused: true,
         pending: false,
@@ -1088,6 +1280,9 @@ export async function send(id: string, msg: Message, steer = false) {
           : message,
         sending: current.sending.filter((m) => m.key !== msg.key),
       });
+      if (uncertain && !data.offline.codex) {
+        attempt(load(id, true));
+      }
     }
     return false;
   }
@@ -1103,7 +1298,11 @@ export function recoverFailed(id: string, msg: Message, canRestore: boolean) {
     updateThread(id, {
       recover: [
         ...t.recover,
-        { ...msg, after: t.items.findLast((item) => item.type === 'user')?.id ?? null },
+        {
+          ...msg,
+          after: t.items.findLast((item) => item.type === 'user')?.id ?? null,
+          clientId: isClaude(id) ? undefined : 'gleam-desktop-' + msg.key,
+        },
       ],
     });
     return false;
@@ -1112,7 +1311,15 @@ export function recoverFailed(id: string, msg: Message, canRestore: boolean) {
 }
 export function drain(id: string) {
   const t = data.threads[id];
-  if (!t || t.pending || t.active || !t.queue.length || t.paused || data.offline[providerFor(id)]) {
+  if (
+    !t ||
+    t.pending ||
+    t.active ||
+    t.sharedQueue?.length ||
+    !t.queue.length ||
+    t.paused ||
+    data.offline[providerFor(id)]
+  ) {
     return;
   }
   void send(id, t.queue[0]).catch((error) => updateThread(id, { error: String(error) }));
@@ -1201,6 +1408,16 @@ function applyEvent(event: CodexEvent) {
     patch({ usage: event.usage });
     return;
   }
+  if (event.type === 'queue') {
+    if (data.threads[event.threadId]?.loaded || event.threadId === stored('active', '')) {
+      attempt(refreshQueue(event.threadId));
+    }
+    return;
+  }
+  if (event.type === 'compatibility') {
+    reportError(event.warning);
+    return;
+  }
   if (event.type === 'disconnected') {
     const provider = event.provider ?? 'codex';
     const affected = (id: string) => providerFor(id) === provider;
@@ -1232,6 +1449,7 @@ function applyEvent(event: CodexEvent) {
                 active: false,
                 agents: [],
                 loaded: false,
+                loading: false,
                 paused: true,
                 pending: false,
                 recover: [
@@ -1240,7 +1458,7 @@ function applyEvent(event: CodexEvent) {
                     (m) =>
                       !m.turnId &&
                       !t.queue.some((q) => q.key === m.key) &&
-                      stored('draft:' + t.id, '') !== m.text,
+                      (m.clientId || stored('draft:' + t.id, '') !== m.text),
                   ),
                 ],
                 sending: [],
@@ -1252,6 +1470,10 @@ function applyEvent(event: CodexEvent) {
       usage: provider === 'claude' ? data.usage : undefined,
     });
     reportError(event.error);
+    if (provider === 'codex') {
+      queueReads.clear();
+      reconnect();
+    }
     return;
   }
   if (event.type === 'connected') {
@@ -1348,7 +1570,9 @@ function applyEvent(event: CodexEvent) {
         recover: paused
           ? [
               ...t.recover,
-              ...t.sending.filter((m) => !m.turnId && !t.queue.some((q) => q.key === m.key)),
+              ...t.sending.filter(
+                (m) => !m.queued && !m.turnId && !t.queue.some((q) => q.key === m.key),
+              ),
             ]
           : t.recover,
         revision: t.revision + 1,
@@ -1360,7 +1584,8 @@ function applyEvent(event: CodexEvent) {
                 ? 'Claude Code did not complete the turn.'
                 : 'Codex did not complete the turn.')
           : undefined,
-        sending: [],
+        // The previous turn can finish while a steer is still in flight.
+        sending: t.sending.filter((m) => m.queued || (!paused && !m.turnId)),
         streaming: false,
         turnId: undefined,
         ...(!t.readState && !visible ? { localUnread: true } : null),

@@ -14,6 +14,7 @@ export type PreviewHint = { folder?: string; port: string; script: string };
 export type Item = {
   agents?: Array<Agent>;
   browser?: boolean;
+  clientId?: string;
   command?: string; // Single-line display preview only.
   exitCode?: number;
   id: string;
@@ -67,12 +68,15 @@ export type Request = {
   kind: 'approval' | 'questions';
   nonBlocking?: boolean;
   questions: Array<Question>;
+  rootThreadId?: string;
   text: string;
   threadId: string;
 };
 export type UsageWindow = { minutes: number | null; remaining: number; reset: number | null };
 export type Usage = { primary?: UsageWindow; secondary?: UsageWindow };
 export type CodexEvent =
+  | { type: 'compatibility'; warning: string }
+  | { threadId: string; type: 'queue' }
   | { blockerID?: string; reason?: string; threadId: string; type: 'blocker' }
   | { type: 'usage'; usage: Usage }
   | { active: boolean; threadId: string; type: 'status' }
@@ -107,6 +111,7 @@ export type Skill = {
 };
 export type Send = ID &
   Folders & {
+    clientUserMessageId?: string;
     context?: string;
     effort?: string;
     fast?: boolean;
@@ -117,6 +122,12 @@ export type Send = ID &
     text: string;
     turnId?: string;
   };
+export type QueuedMessage = {
+  clientId: string;
+  editable: boolean;
+  queuedId: string;
+  text: string;
+};
 type RPC<P, R> = { params: P; result: R };
 export type CodexAPI = {
   account: RPC<Record<string, never>, { requiresAuth: boolean; signedIn: boolean }>;
@@ -126,6 +137,8 @@ export type CodexAPI = {
   claudeHistory: RPC<{ enabled?: boolean }, boolean>;
   create: RPC<Folders & { cwd: string; model?: string; projectId?: string }, Thread>;
   delete: RPC<ID, void>;
+  dequeue: RPC<ID & { queuedSubmissionId: string }, boolean>;
+  enqueue: RPC<Send & { clientUserMessageId: string; inherit?: boolean }, boolean>;
   findFiles: RPC<{ query: string; roots: Array<string> }, Array<string>>;
   history: RPC<
     ID & { cursor?: string; promptsOnly?: boolean; summary?: boolean },
@@ -148,6 +161,7 @@ export type CodexAPI = {
   models: RPC<Record<string, never>, Array<Model>>;
   prefetch: RPC<ID, void>;
   projects: RPC<Record<string, never>, Array<{ folders: Array<string>; id: string; name: string }>>;
+  queue: RPC<ID, Array<QueuedMessage> | null>;
   read: RPC<ID, Thread>;
   rename: RPC<ID & { title: string }, void>;
   requests: RPC<Record<string, never>, Array<Request>>;
@@ -162,6 +176,7 @@ export type CodexAPI = {
   >;
   restore: RPC<ID, void>;
   resume: RPC<ID & Folders, Thread>;
+  resumeQueue: RPC<ID & { queuedSubmissionId: string }, void>;
   send: RPC<Send, { turnId: string }>;
   skills: RPC<{ cwd: string }, Array<Skill>>;
   steer: RPC<Send, { turnId: string }>;

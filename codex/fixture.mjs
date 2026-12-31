@@ -62,6 +62,7 @@ if (process.env.GLEAM_TEST_ARCHIVE) {
     turns: [{ id: 'review', items: [user('Apollo design')], status: 'completed' }],
   });
 }
+const queues = new Map();
 const waiting = new Map();
 function complete(thread, turn, text, stop = false) {
   if (turn.status !== 'inProgress') {
@@ -81,11 +82,20 @@ function complete(thread, turn, text, stop = false) {
   thread.status = { type: 'idle' };
   turn.status = stop ? 'interrupted' : 'completed';
   notify('turn/completed', { threadId: thread.id, turn: { ...turn, items: [] } });
+  const next = !stop && queues.get(thread.id)?.shift();
+  if (next) {
+    notify('thread/queue/changed', { threadId: thread.id });
+    const queued = { id: randomUUID(), items: [], status: 'inProgress' };
+    thread.status = { type: 'active' };
+    thread.turns.push(queued);
+    notify('turn/started', { threadId: thread.id, turn: queued });
+    start(thread, queued, next);
+  }
 }
 function start(thread, turn, params) {
   const text = params.input[0].text;
   const p = { threadId: thread.id, turnId: turn.id };
-  const item = user(text);
+  const item = { ...user(text), clientId: params.clientUserMessageId, content: params.input };
   turn.items.push(item);
   notify('item/completed', { ...p, item });
   if (text === 'Reject after acceptance') {
@@ -420,6 +430,23 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     case 'thread/metadata/update':
       t.projectId = p.projectId || null;
       return ok({ thread: t });
+    case 'thread/queue/list':
+      return ok({ data: queues.get(p.threadId) ?? [], nextCursor: null });
+    case 'thread/queue/add': {
+      const queuedSubmission = { ...p, id: randomUUID() };
+      queues.set(p.threadId, [...(queues.get(p.threadId) ?? []), queuedSubmission]);
+      ok({ queuedSubmission });
+      notify('thread/queue/changed', { threadId: p.threadId });
+      return;
+    }
+    case 'thread/queue/delete': {
+      const entries = queues.get(p.threadId) ?? [];
+      const filtered = entries.filter((m) => m.id !== p.queuedSubmissionId);
+      queues.set(p.threadId, filtered);
+      ok({ deleted: entries.length !== filtered.length });
+      notify('thread/queue/changed', { threadId: p.threadId });
+      return;
+    }
     case 'turn/start': {
       if (p.input[0].text === 'Reject before acceptance') {
         setTimeout(() => fail('Submission refused'), 750);

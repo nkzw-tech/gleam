@@ -11,6 +11,7 @@ import { blockerInstruction } from '../codex/blocker.ts';
 import { Blockers } from '../codex/blockers.ts';
 import { PromptDrafts } from '../codex/drafts.ts';
 import { toModel } from '../codex/protocol.ts';
+import { compatibility } from '../codex/reliability.ts';
 import { exchange } from './app-data.mjs';
 import { ChatSession, desktop, listedClaude } from './chat.mjs';
 import { claudeSocket, connectClaude } from './claude-channel.mjs';
@@ -32,6 +33,8 @@ export async function connect(path, session) {
   const socket = new WebSocket('ws+unix://' + path + ':/', { handshakeTimeout: 5000 });
   const pending = new Map();
   let id = 0;
+  /** @type {string | undefined} */
+  let warning;
   function close() {
     for (const request of pending.values()) {
       request.reject(Error('Codex disconnected.'));
@@ -50,6 +53,21 @@ export async function connect(path, session) {
       session?.receive(msg, (result, error) =>
         socket.send(JSON.stringify({ error, id: msg.id, result })),
       );
+      if (session && msg.id != null && msg.params?.threadId) {
+        const lineage = session.ancestry;
+        void lineage
+          .discover(
+            msg.params.threadId,
+            async (threadId) =>
+              (await rpc('thread/read', { includeTurns: false, threadId })).thread,
+          )
+          .then(() => {
+            if (lineage === session.ancestry) {
+              session.reroute();
+            }
+          })
+          .catch(() => {});
+      }
       return;
     }
     const request = pending.get(msg.id);
@@ -58,24 +76,34 @@ export async function connect(path, session) {
     }
     pending.delete(msg.id);
     if (msg.error) {
-      request.reject(Error(msg.error.message));
+      request.reject(Error(msg.error.message, { cause: 'rpc-rejected' }));
     } else {
       request.resolve(msg.result);
     }
   });
-  /** @param {string} method @param {object} params */
-  async function rpc(method, params) {
+  /** @param {string} method @param {object} params @param {number} [timeout] */
+  async function rpc(method, params, timeout = 30_000) {
     if (socket.readyState !== WebSocket.OPEN) {
-      throw Error('Codex unavailable.');
+      throw Error('Codex unavailable.', { cause: 'rpc-rejected' });
+    }
+    if (warning && method.startsWith('thread/queue/')) {
+      throw Error(warning, { cause: 'rpc-rejected' });
     }
     const key = ++id;
-    const timer = setTimeout(close, 30_000);
+    const timer = setTimeout(() => {
+      const job = pending.get(key);
+      if (job) {
+        pending.delete(key);
+        job.reject(Error('Codex timed out during ' + method + '.'));
+      }
+    }, timeout);
     try {
       return await new Promise((resolve, reject) => {
         pending.set(key, { reject, resolve });
         socket.send(JSON.stringify({ id: key, method, params }));
       });
     } finally {
+      pending.delete(key);
       clearTimeout(timer);
     }
   }
@@ -84,10 +112,14 @@ export async function connect(path, session) {
       socket.once('open', ok);
       socket.once('error', fail);
     });
-    await rpc('initialize', {
+    const info = await rpc('initialize', {
       capabilities: { experimentalApi: true },
       clientInfo: { name: 'gleam', title: 'Gleam', version: '1' },
     });
+    warning = compatibility(info?.userAgent);
+    if (warning) {
+      console.warn(warning);
+    }
     socket.send(JSON.stringify({ method: 'initialized' }));
     return {
       close,
@@ -278,7 +310,17 @@ export async function deliver(routes, event, rpc, key, claude) {
       });
       routes.bind(receipt, thread.id, creatingApp);
       routes.record(receipt, 'sending');
-      await rpc('turn/start', { ...choice, clientUserMessageId, input, threadId: thread.id });
+      await rpc('turn/start', {
+        ...choice,
+        clientUserMessageId,
+        input,
+        threadId: thread.id,
+      }).catch((error) => {
+        if (Error.isError(error) && error.cause === 'rpc-rejected') {
+          routes.record(receipt, 'rejected');
+        }
+        throw error;
+      });
       routes.record(receipt, 'started');
       if (!thread.name) {
         const title =
@@ -322,28 +364,50 @@ export async function deliver(routes, event, rpc, key, claude) {
     // cannot make us miss a submission that just started.
     /** @type {string | undefined} */
     let cursor;
+    const cursors = new Set();
     do {
+      if (cursors.has(cursor)) {
+        throw Error('Repeated queue cursor.');
+      }
+      cursors.add(cursor);
       const page = await rpc('thread/queue/list', { cursor, limit: 100, threadId });
       otherQueued ||= page.data.length > 0;
       queued = page.data.some((item) => item.clientUserMessageId === clientUserMessageId);
       cursor = page.nextCursor;
     } while (!queued && cursor);
     if (!queued) {
-      const page = await rpc('thread/turns/list', {
-        deferImages: true,
-        itemsView: 'summary',
-        limit: 32,
-        threadId,
-      });
-      if (
-        page.data.some((turn) =>
-          turn.items.some(
-            (item) => item.type === 'userMessage' && item.clientId === clientUserMessageId,
-          ),
-        )
-      ) {
-        routes.record(receipt, 'started');
-        return 'started';
+      // An uncertain steer may be absent from a turn summary. Only walk
+      // older history when checking a prior write, never for a fresh send.
+      const retry = state === 'sending' || state === 'queued' || event.state === 'queued';
+      const historyCursors = new Set();
+      do {
+        const page = await rpc('thread/turns/list', {
+          cursor,
+          deferImages: true,
+          itemsView: retry ? 'full' : 'summary',
+          limit: 32,
+          threadId,
+        });
+        if (
+          page.data.some((turn) =>
+            turn.items.some(
+              (item) => item.type === 'userMessage' && item.clientId === clientUserMessageId,
+            ),
+          )
+        ) {
+          routes.record(receipt, 'started');
+          return 'started';
+        }
+        cursor = page.nextCursor ?? undefined;
+        if (cursor && historyCursors.has(cursor)) {
+          throw Error('Repeated history cursor.');
+        }
+        historyCursors.add(cursor);
+      } while (retry && cursor);
+      if (state === 'sending') {
+        // The writer may still accept a timed-out add. Codex doesn't
+        // deduplicate client IDs, so never replay an ambiguous mutation.
+        throw Error('Waiting for Codex to confirm delivery.');
       }
       // An acknowledged message may have been removed from the queue by the user.
       if (state === 'queued' || event.state === 'queued') {
@@ -366,11 +430,14 @@ export async function deliver(routes, event, rpc, key, claude) {
       await rpc('thread/settings/update', { ...choice, threadId });
     }
     routes.record(receipt, 'sending');
-    await rpc('thread/queue/add', {
-      clientUserMessageId,
-      input,
-      threadId,
-    });
+    try {
+      await rpc('thread/queue/add', { clientUserMessageId, input, threadId });
+    } catch (error) {
+      if (Error.isError(error) && error.cause === 'rpc-rejected') {
+        routes.record(receipt, 'rejected');
+      }
+      throw error;
+    }
   }
   routes.record(receipt, 'queued');
   if (!resumed && thread.status.type === 'notLoaded') {
@@ -594,16 +661,16 @@ export function watch(channel, routes, open = daemon, key, localHost = false) {
           waiting.add(entry.id);
         }
       }
-      for (const id of previousWaiting.symmetricDifference(waiting)) {
-        session?.updates.signal(id);
-      }
-      previousWaiting = new Set(waiting);
       for (const { request } of session?.requests.values() ?? []) {
         const prompt = /** @type {import('../codex/types.ts').Request} */ (request);
         if (!prompt.questions.some((q) => q.secret)) {
-          waiting.add(prompt.threadId);
+          waiting.add(prompt.rootThreadId ?? prompt.threadId);
         }
       }
+      for (const id of previousWaiting.symmetricDifference(waiting)) {
+        session?.updates.signal(id);
+      }
+      previousWaiting = waiting;
       const workingThreads = new Set(
         companion.threads?.filter((row) => row.working).map((row) => row.id),
       );

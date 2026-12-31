@@ -6,6 +6,7 @@ import { delimiter, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import WebSocket from 'ws';
 import manifest from '../package.json' with { type: 'json' };
+import { compatibility } from './reliability.ts';
 import { runner } from './runner.ts';
 
 export type ID = string | number;
@@ -44,6 +45,7 @@ export class AppServer {
   private socket?: WebSocket;
   private pending = new Map<number, Pending>();
   private sequence = 0;
+  warning?: string;
   private readonly options: Options;
   constructor(options: Options) {
     this.options = options;
@@ -155,7 +157,7 @@ export class AppServer {
       this.startPrivate(binary ?? 'codex');
     }
     try {
-      await this.request('initialize', {
+      const info = await this.request<{ userAgent?: string }>('initialize', {
         capabilities: {
           experimentalApi: true,
           optOutNotificationMethods: [
@@ -168,6 +170,7 @@ export class AppServer {
         },
         clientInfo: { name: 'gleam', title: 'Gleam', version: manifest.version },
       });
+      this.warning = compatibility(info?.userAgent);
       this.write({ method: 'initialized' });
       // Extra roots apply to every client connected to the server.
       if (!this.shared && skillRoots?.length) {

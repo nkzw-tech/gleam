@@ -55,7 +55,9 @@ Gleam caches user messages and final replies in a local SQLite search index, inc
 
 When Codex Desktop’s local server is running at launch, Gleam connects to it and follows thread activity across both apps. Opening a thread reads its history without resuming it. If the server is unavailable or you set `GLEAM_CODEX_BIN`, Gleam starts a private server. Private servers share saved history but only report their own live activity.
 
-Enter queues a message while a turn runs. ⌘Enter steers it immediately. Change the default in Settings. Queued messages recovered after a restart wait for you to resume. Drafts and the queue live in the local profile.
+Enter queues a message while a turn runs. ⌘Enter steers it immediately. Change the default in Settings. Gleam uses the shared Codex queue for compatible follow-ups. Use Codex 0.180.0 or newer and run `codex app-server daemon start` before opening Gleam if you want queued work to continue after you quit. A stopped writer can resume from the chat.
+
+Claude follow-ups and messages that need extra context or different settings stay on the Mac. After restarting Gleam, choose **Resume queue** to continue those messages.
 
 Open Markdown files with the notes toggle. Right-click a tab to pin it. Drag tabs within either group or use Option+Shift+Left or Right. Closing a tab preserves its pin for reopening. Only paths for open pinned tabs are included automatically, even when the panel is hidden. Use the editor to attach a file or selection explicitly. The instruction to keep notes read-only is a convention for the agent. Full access still permits writes.
 

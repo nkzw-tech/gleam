@@ -21,7 +21,15 @@ Keep these states distinct in the UI and in tests. A retry after a lost connecti
 
 ## Prompt handoff
 
-For existing Codex and Claude threads, the primary Mac relay and desktop share `prompts.sqlite` in the Gleam profile. The phone uses the sealed chat channel. A draft edit never starts a turn. The row holds only the latest Markdown text and an opaque revision. Attachments, queued messages and local reference objects stay on their originating device.
+For existing Codex and Claude threads, the primary Mac relay and desktop share `prompts.sqlite` in the Gleam profile. The phone uses the sealed chat channel. A draft edit never starts a turn. The row holds only the latest Markdown text and an opaque revision. Attachments and local reference objects stay on their originating device.
+
+## Delivery and recovery
+
+Codex owns compatible follow-ups through `thread/queue`. A queue entry inherits the current writer’s settings. Keep follow-ups that require separate context or changed settings local, along with later messages behind them. Preserve Claude’s separate delivery path. Only show previews of desktop submissions on iPhone. The phone retains its own offline receipts.
+
+The desktop assigns a client ID before sending. On reconnect, check the shared queue first and then full turns, including steers. A client ID correlates a receipt but does not make a write safe to repeat. Never retry a timed-out mutation automatically. Only remove a queued message for editing or steering after Codex confirms its deletion.
+
+Resolve a nested approval to the root conversation for display. The original request, agent thread and connection still own the reply. A timeout expires one RPC. Only a disconnected owner invalidates all its outstanding approvals.
 
 Writes compare against the revision the editor saw. The editor keeps its pending write ID across retries. A send retires the base and in-flight IDs, including when delivery races a final save. An empty row still has a revision. Keep retired IDs across restarts so late receipts cannot erase newer text and disconnected clients cannot replay consumed writes. A conflicting edit stays recoverable locally.
 

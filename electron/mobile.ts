@@ -120,13 +120,13 @@ export function desktopCompanion(
         const waiting = requests
           .values()
           .filter((r) => !r.questions.some((q) => q.secret))
-          .map((r) => r.threadId)
+          .map((r) => r.rootThreadId ?? r.threadId)
           .toArray();
         res.end(JSON.stringify({ enabled: enabledAgents(), projects, revision, threads, waiting }));
         return;
       }
       const current = [...requests.values()].filter(
-        (r) => r.threadId === threadId && !r.questions.some((q) => q.secret),
+        (r) => (r.rootThreadId ?? r.threadId) === threadId && !r.questions.some((q) => q.secret),
       );
       if (!response) {
         res.end(JSON.stringify({ requests: current }));
@@ -212,7 +212,11 @@ export function desktopCompanion(
         changed();
       }
       if (event.type === 'disconnected') {
-        requests.clear();
+        for (const [id, request] of requests) {
+          if (request.threadId.startsWith('claude:') === (event.provider === 'claude')) {
+            requests.delete(id);
+          }
+        }
         changed();
       }
     },

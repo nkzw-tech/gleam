@@ -338,9 +338,38 @@ trust_level = "trusted"
     await spinner.waitFor({ state: 'detached' });
     await observer.locator('.prose').nth(before).waitFor();
     assert(requests.at(-1).includes('mockup/SKILL.md'));
+    await run(threadId, 'Queue test');
+    await observer.locator('.mine').filter({ hasText: 'Queue test' }).waitFor();
+    const enqueue = (key) =>
+      writer.evaluate((params) => window.gleam.codex('enqueue', params), {
+        clientUserMessageId: 'gleam-desktop-' + key,
+        text: 'Follow up',
+        threadId,
+      });
+    assert(await enqueue('first'));
+    assert(await enqueue('first'));
+    const listQueue = () =>
+      observer.evaluate((threadId) => window.gleam.codex('queue', { threadId }), threadId);
+    const entries = await listQueue();
+    assert.equal(entries.length, 1);
+    await observer.locator('.queuedCard').filter({ hasText: 'Follow up' }).waitFor();
+    assert(
+      await observer.evaluate((params) => window.gleam.codex('dequeue', params), {
+        queuedSubmissionId: entries[0].queuedId,
+        threadId,
+      }),
+    );
+    assert.equal((await listQueue()).length, 0);
+    assert(await enqueue('second'));
+    hold.resolve();
+    await observer.locator('.mine').filter({ hasText: 'Follow up' }).waitFor();
+    await observer.locator('.queuedCard').waitFor({ state: 'detached' });
+    await spinner.waitFor({ state: 'detached' });
+    assert.equal((await listQueue()).length, 0);
+    const replyCount = await observer.locator('.prose').count();
     await run(await create(), 'New background chat');
     await spinner.waitFor({ state: 'attached' });
-    assert.equal(await observer.locator('.prose').count(), before + 1);
+    assert.equal(await observer.locator('.prose').count(), replyCount);
     hold.resolve();
     await spinner.waitFor({ state: 'detached' });
     await observer.locator('.navButton[title="New background chat"]').click();

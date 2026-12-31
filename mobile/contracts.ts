@@ -81,7 +81,11 @@ type Replies = {
   'thread/list': Page<Conversation> & {
     readStates?: Record<string, import('../codex/types.ts').ReadState>;
   };
-  'thread/queue/list': Page<{ clientUserMessageId?: string }>;
+  'thread/queue/list': Page<{
+    clientUserMessageId?: string;
+    id: string;
+    input: Array<{ text: string; text_elements: Array<never>; type: string }>;
+  }>;
   'thread/read': { readState?: import('../codex/types.ts').ReadState; thread: Conversation };
   'thread/readState/update': { readState: import('../codex/types.ts').ReadState };
   'thread/start': { thread: Conversation };
@@ -101,6 +105,7 @@ export type RPC = <M extends string>(
     limit?: number;
     threadId?: string;
   },
+  timeout?: number,
 ) => Promise<M extends keyof Replies ? Replies[M] : void>;
 export type Device = {
   connectionProperties: { pairingState: string; tunnelState: string };

@@ -783,3 +783,69 @@ test('a paired draft survives restart, stale edits and delivery racing a save', 
     rmSync(root, { force: true, recursive: true });
   }
 });
+
+void test('grandchild approvals arrive at the root and are answered on the owning connection', async () => {
+  const session = new ChatSession(key, async () => ({}));
+  const answers = [];
+  const child = randomUUID(),
+    grandchild = randomUUID();
+  for (const id of [1, 2]) {
+    session.receive(
+      {
+        id,
+        method: 'item/commandExecution/requestApproval',
+        params: { command: 'pnpm test', threadId: grandchild },
+      },
+      (response) => answers.push([id, response]),
+    );
+  }
+  for (const [id, parentThreadId] of [
+    [grandchild, child],
+    [child, thread],
+  ]) {
+    session.receive(
+      { method: 'thread/started', params: { thread: { id, parentThreadId } } },
+      assert.fail,
+    );
+  }
+  const run = async (data) => open(await session.handle(seal({ ...query(), ...data }), call));
+  const { requests } = await run({});
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0].threadId, grandchild);
+  session.receive({ method: 'serverRequest/resolved', params: { requestId: 1 } }, assert.fail);
+  assert.equal((await run({})).requests.length, 1);
+  const answer = { action: 'respond', approve: true, requestID: requests[1].id };
+  assert((await run(answer)).accepted);
+  assert((await run(answer)).error);
+  assert.deepEqual(answers, [[2, { decision: 'accept' }]]);
+  session.disconnected();
+  assert.equal((await run({})).requests.length, 0);
+});
+
+void test('phone queue previews omit phone receipts, skill paths and history pages', async () => {
+  const session = new ChatSession(key, async () => ({}));
+  let reads = 0;
+  const rpc = async (method, params) => {
+    if (method !== 'thread/queue/list') {
+      return call(method, params);
+    }
+    reads++;
+    return {
+      data: ['gleam-desktop-1', 'gleam-mobile'].map((id) => ({
+        clientUserMessageId: id,
+        id,
+        input: [
+          { text: 'Next', type: 'text' },
+          { path: 'hidden', type: 'skill' },
+        ],
+      })),
+    };
+  };
+  const read = async (options) => open(await session.handle(seal({ ...query(), ...options }), rpc));
+  assert.deepEqual((await read({ showQueue: true })).sharedQueue, [
+    { id: 'gleam-desktop-1', text: 'Next' },
+  ]);
+  assert.equal((await read({})).sharedQueue, undefined);
+  assert.equal((await read({ cursor: 'older', showQueue: true })).sharedQueue, undefined);
+  assert.equal(reads, 1);
+});

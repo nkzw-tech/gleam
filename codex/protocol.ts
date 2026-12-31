@@ -228,15 +228,21 @@ export function toItem(
   const base = { id: item.id, status: item.status, turnId };
   switch (item.type) {
     case 'userMessage': {
+      const body = item.content
+        ?.filter((c) => c.type === 'text')
+        .map((c) => c.text)
+        .join('\n');
       const text = item.content
-        ?.map((c) =>
-          c.type === 'text' ? c.text : c.type === 'skill' ? '$' + c.name : c.name || '',
+        ?.filter(
+          (c) => c.type !== 'skill' || !body?.split(/[^a-zA-Z0-9_$:-]+/).includes('$' + c.name),
         )
+        .map((c) => (c.type === 'text' ? c.text : c.type === 'skill' ? '$' + c.name : c.name || ''))
         .filter(Boolean)
         .join('\n');
       if (text) {
         return {
           ...base,
+          ...(item.clientId && { clientId: item.clientId }),
           text: replyText(visiblePrompt(text, item.clientId)),
           type: 'user',
         };

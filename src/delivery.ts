@@ -3,7 +3,12 @@ import type { Message } from './state.ts';
 
 // A prompt can legitimately repeat. Only receipts after this send's starting
 // point count, and each user item can acknowledge at most one submission.
-export type Submission = Message & { after?: string | null; turnId?: string };
+export type Submission = Message & {
+  after?: string | null;
+  clientId?: string;
+  queued?: boolean;
+  turnId?: string;
+};
 
 export function outstanding(messages: Array<Submission>, items: Array<Item>) {
   if (!messages.length) {
@@ -15,6 +20,12 @@ export function outstanding(messages: Array<Submission>, items: Array<Item>) {
   const remaining: Array<Submission> = [];
   for (const message of messages) {
     const { after, text, turnId } = message;
+    if (message.clientId) {
+      if (!items.some((item) => item.type === 'user' && item.clientId === message.clientId)) {
+        remaining.push(message);
+      }
+      continue;
+    }
     const start = after ? items.findIndex((item) => item.id === after) : -1;
     if (after && start < 0 && !turnId) {
       remaining.push(message);
@@ -24,6 +35,7 @@ export function outstanding(messages: Array<Submission>, items: Array<Item>) {
       (item, index) =>
         index > start &&
         item.type === 'user' &&
+        !item.clientId &&
         (!turnId || turnId === item.turnId) &&
         item.text === text &&
         !consumed.has(item.id),

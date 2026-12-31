@@ -235,12 +235,14 @@ export function Conversation({
   const items: Array<Item> = chat.sending.length
     ? [
         ...chat.items,
-        ...chat.sending.map((m) => ({
-          id: m.key,
-          text: m.text,
-          turnId: m.turnId ?? m.key,
-          type: 'user' as const,
-        })),
+        ...chat.sending
+          .filter((m) => !m.queued)
+          .map((m) => ({
+            id: m.key,
+            text: m.text,
+            turnId: m.turnId ?? m.key,
+            type: 'user' as const,
+          })),
       ]
     : chat.items;
   const repo = useRepo(chat.cwd, id, chat.revision);
@@ -276,7 +278,9 @@ export function Conversation({
   for (const agent of chat.agents) {
     agents.set(agent.id, agent);
   }
-  const question = requests.find((r) => r.threadId === id || agents.has(r.threadId));
+  const question = requests.find((r) =>
+    r.rootThreadId ? r.rootThreadId === id : r.threadId === id || agents.has(r.threadId),
+  );
   const lastPrompt = groups.findLastIndex(({ item }) => item.type === 'user');
   const prompt = groups[lastPrompt]?.item.text ?? '';
   const work = /\b(mock[ -]?ups?|design variants)\b/i.test(prompt)
@@ -802,7 +806,10 @@ export function Conversation({
         >
           {question && (
             <Questions
-              agent={agents.get(question.threadId)?.name}
+              agent={
+                agents.get(question.threadId)?.name ??
+                (question.threadId !== id ? 'Subagent' : undefined)
+              }
               key={question.id}
               request={question}
             />

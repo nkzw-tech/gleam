@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { answerText } from '../codex/blocker.ts';
 import { toItem } from '../codex/protocol.ts';
+import { Ancestry } from '../codex/reliability.ts';
 import { question, sideQuestion, sideReply } from '../codex/requests.ts';
 import { LiveUpdates } from './live.mjs';
 import { isClaude, listThreads } from './messages.mjs';
@@ -226,6 +227,7 @@ export class ChatSession {
   blockers;
   /** @type {import('../codex/drafts.ts').PromptDrafts|undefined} */
   prompts;
+  ancestry = new Ancestry();
   requests = new Map();
   streaming = new Map();
   updates = new LiveUpdates();
@@ -269,8 +271,17 @@ export class ChatSession {
       }
     }
   }
+  reroute() {
+    for (const { request } of this.requests.values()) {
+      if (this.ancestry.route(request)) {
+        this.updates.signal(request.rootThreadId);
+        this.changed?.();
+      }
+    }
+  }
   disconnected() {
     this.updates.signal();
+    this.ancestry = new Ancestry();
     this.requests.clear();
     this.streaming.clear();
     this.blockers?.disconnect();
@@ -278,13 +289,30 @@ export class ChatSession {
   /** @param {Record<string,any>} message @param {(result?:unknown,error?:unknown)=>void} reply */
   receive(message, reply) {
     const { id, method, params: p = {} } = message;
+    const children =
+      method === 'thread/started' && p.thread?.parentThreadId
+        ? [p.thread.id]
+        : method === 'item/started' || method === 'item/completed'
+          ? p.item?.tool === 'spawnAgent'
+            ? (p.item.receiverThreadIds ?? [])
+            : p.item?.kind === 'started' && p.item.agentThreadId
+              ? [p.item.agentThreadId]
+              : []
+          : [];
+    for (const child of children) {
+      this.ancestry.remember(child, p.thread?.parentThreadId ?? p.threadId);
+    }
+    if (children.length) {
+      this.reroute();
+    }
     if (id != null) {
       const pending = question(method, id, p);
       if (!pending) {
         reply(undefined, { code: -32_601, message: 'Unsupported request' });
         return;
       }
-      this.updates.signal(pending.request.threadId);
+      this.ancestry.route(pending.request);
+      this.updates.signal(pending.request.rootThreadId ?? pending.request.threadId);
       this.requests.set(pending.request.id, { ...pending, reply });
       this.changed?.();
       return;
@@ -298,6 +326,7 @@ export class ChatSession {
         'turn/started',
         'turn/completed',
         'thread/status/changed',
+        'thread/queue/changed',
         'thread/closed',
         'thread/archived',
         'thread/unarchived',
@@ -330,6 +359,7 @@ export class ChatSession {
     if (method === 'serverRequest/resolved') {
       for (const [k, v] of this.requests) {
         if (v.wireId === p.requestId) {
+          this.updates.signal(v.request.rootThreadId ?? v.request.threadId);
           this.requests.delete(k);
         }
       }
@@ -351,6 +381,7 @@ export class ChatSession {
       this.streaming.delete(p.threadId);
       for (const [k, v] of this.requests) {
         if (v.request.threadId === p.threadId) {
+          this.updates.signal(v.request.rootThreadId ?? v.request.threadId);
           this.requests.delete(k);
         }
       }
@@ -597,7 +628,7 @@ export class ChatSession {
         unread: source.readState ? !!source.readState.firstUnread : undefined,
       });
     }
-    const [{ readState, thread }, page, local] = await Promise.all([
+    const [{ readState, thread }, page, local, queue] = await Promise.all([
       rpc('thread/read', { includeTurns: false, threadId }),
       rpc('thread/items/list', {
         cursor,
@@ -607,6 +638,11 @@ export class ChatSession {
         threadId,
       }),
       cursor ? { requests: [] } : this.companion({ threadId }),
+      // Older phones use only their own delivery receipts. Keep queue
+      // previews separate from transcript rows and off historical pages.
+      input.showQueue && !cursor && !action
+        ? rpc('thread/queue/list', { limit: 100, threadId }, 1500).catch(() => undefined)
+        : undefined,
     ]);
     if (thread.id !== threadId || thread.path?.includes('/archived_sessions/')) {
       throw Error('Unavailable');
@@ -644,7 +680,7 @@ export class ChatSession {
     const pending = cursor
       ? []
       : [...this.requests.values()].flatMap(({ request }) =>
-          request.threadId === threadId ? [request] : [],
+          (request.rootThreadId ?? request.threadId) === threadId ? [request] : [],
         );
     const prompts = pending.concat(local.requests ?? []);
     if (!cursor && side && !prompts.some((r) => r.id === side.id)) {
@@ -659,7 +695,7 @@ export class ChatSession {
     }
     const requests = prompts.filter(
       (r) =>
-        r.threadId === threadId &&
+        (r.rootThreadId ?? r.threadId) === threadId &&
         !r.questions.some((/** @type {{secret?:boolean}} */ q) => q.secret),
     );
     const turnId = active ? (live?.turnId ?? page.data[0]?.turnId) : undefined;
@@ -714,12 +750,23 @@ export class ChatSession {
       }
       return { accepted: true };
     }
+    const sharedQueue = queue?.data.flatMap(({ clientUserMessageId, id, input }) => {
+      if (
+        !clientUserMessageId?.startsWith('gleam-desktop-') ||
+        page.data.some(({ item }) => item.clientId === clientUserMessageId)
+      ) {
+        return [];
+      }
+      const text = input.find((part) => part.type === 'text')?.text?.slice(0, 2000);
+      return text ? [{ id, text }] : [];
+    });
     const result = {
       active,
       cursor: page.nextCursor ?? undefined,
       items,
       readRevision: readState?.revision,
       requests,
+      sharedQueue,
       turnId,
       unread: readState ? !!readState.firstUnread : undefined,
     };

@@ -34,3 +34,14 @@ test('older outboxes reconcile every recorded prompt even after follow-ups', () 
   assert.deepEqual(outstanding([first, second, missing], history), [missing]);
   assert.deepEqual(outstanding([first], [{ ...prompt, type: 'assistant' }]), [first]);
 });
+
+test('Codex receipts survive prompt transformations and identical messages', () => {
+  const first = { ...send, clientId: 'first' };
+  const second = { ...send, clientId: 'second', key: 'second' };
+  assert.deepEqual(
+    outstanding([first, second], [{ ...echo, clientId: 'first', text: 'Use $mockup\n$mockup' }]),
+    [second],
+  );
+  assert.deepEqual(outstanding([first], [prompt, { ...echo, clientId: 'second' }]), [first]);
+  assert.deepEqual(outstanding([first], [prompt, echo]), [first]);
+});

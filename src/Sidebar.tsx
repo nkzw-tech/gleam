@@ -574,7 +574,7 @@ export function Sidebar({
       }
     }
   }
-  const questions = new Set(requests.map((r) => r.threadId));
+  const questions = new Set(requests.map((r) => r.rootThreadId ?? r.threadId));
   const q = state.query.trim();
   const search = useThreadSearch(q);
   const candidates = Object.values(threads).flatMap((chat) => {

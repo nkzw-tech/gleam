@@ -268,6 +268,12 @@ struct ChatDetail: View {
                             }
                         } : nil)
                     }
+                    ForEach(timeline.sharedQueue) { entry in
+                        VStack(alignment: .trailing, spacing: 6) {
+                            UserBubble(text: entry.text)
+                            Text("Queued").font(.caption).foregroundStyle(.secondary)
+                        }.frame(maxWidth: .infinity, alignment: .trailing)
+                    }
                     ForEach(pending) { row in
                         VStack(alignment: .trailing, spacing: 6) {
                             UserBubble(text: row.message)
@@ -330,6 +336,7 @@ struct ChatDetail: View {
             .onChange(of: timeline.items.last) { _, _ in
                 if !earlier && follow && !scrolling { scroll.scrollTo("last", anchor: .bottom) }
             }
+            .onChange(of: timeline.sharedQueue.count) { if follow { scroll.scrollTo("last", anchor: .bottom) } }
             .onChange(of: pending.count) { if follow { scroll.scrollTo("last", anchor: .bottom) } }
             .onChange(of: timeline.requests.first?.id) {
                 if follow { scroll.scrollTo("last", anchor: .bottom) }

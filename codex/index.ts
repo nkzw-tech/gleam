@@ -13,6 +13,7 @@ import {
   type WireThread,
   type WireTurn,
 } from './protocol.ts';
+import { Ancestry } from './reliability.ts';
 import { question, sideQuestion, sideReply, type PendingQuestion } from './requests.ts';
 import { runner } from './runner.ts';
 import { AppServer, type ID } from './transport.ts';
@@ -22,6 +23,7 @@ import type {
   CodexEvent,
   Item,
   Model,
+  QueuedMessage,
   ReadState,
   Request,
   Send,
@@ -93,7 +95,20 @@ export class Codex {
   private readonly turns = new Map<string, string>();
   private readonly sending = new Set<string>();
   private readonly agents = new Map<string, Agent>();
-  private readonly parents = new Map<string, string>();
+  private readonly settings = new Map<string, string>();
+  private readonly adding = new Set<string>();
+  private readonly ancestry = new Ancestry();
+  private relate(id: string, parent: string) {
+    this.ancestry.remember(id, parent);
+    this.reroute();
+  }
+  private reroute() {
+    for (const { request } of this.questions.values()) {
+      if (this.ancestry.route(request)) {
+        this.emit({ request, threadId: request.threadId, type: 'request' });
+      }
+    }
+  }
   private readonly questions = new Map<
     string,
     PendingQuestion | { request: Request; turnId: string; wireId?: undefined }
@@ -137,7 +152,23 @@ export class Codex {
             return;
           }
           const { request } = pending;
+          this.ancestry.route(request);
           this.questions.set(request.id, pending);
+          if (!this.loaded.has(request.threadId)) {
+            void this.ancestry
+              .discover(request.threadId, async (threadId) => {
+                const { thread } = await server.request<{ thread: WireThread }>('thread/read', {
+                  includeTurns: false,
+                  threadId,
+                });
+                if (this.process !== server) {
+                  throw Error('Disconnected');
+                }
+                return thread;
+              })
+              .then(() => this.reroute())
+              .catch(() => {});
+          }
           this.emit({ request, threadId: request.threadId, type: 'request' });
         } else {
           this.notify(method, data);
@@ -150,6 +181,9 @@ export class Codex {
       .then(() => {
         if (this.process === server) {
           this.emit({ type: 'connected' });
+          if (server.warning) {
+            this.emit({ type: 'compatibility', warning: server.warning });
+          }
         }
       })
       .catch((error: Error) => {
@@ -176,7 +210,8 @@ export class Codex {
     this.pendingMoves.clear();
     this.turns.clear();
     this.options.blockers?.disconnect();
-    this.parents.clear();
+    this.settings.clear();
+    this.ancestry.clear();
     this.agents.clear();
     this.questions.clear();
     if (error) {
@@ -230,6 +265,7 @@ export class Codex {
     ) {
       return;
     }
+    this.ancestry.route(request);
     this.questions.set(request.id, { request, turnId: item.turnId });
     this.emit({ request, threadId, type: 'request' });
   }
@@ -289,6 +325,12 @@ export class Codex {
           this.emit({ type: 'usage', usage: this.usage });
         }
         break;
+      case 'thread/settings/updated':
+        this.settings.delete(threadId);
+        break;
+      case 'thread/queue/changed':
+        this.emit({ threadId, type: 'queue' });
+        break;
       case 'serverRequest/resolved':
         for (const [id, pending] of this.questions) {
           if (pending.wireId === p.requestId) {
@@ -299,7 +341,7 @@ export class Codex {
       case 'thread/started': {
         const t = p.thread;
         if (t.parentThreadId) {
-          this.parents.set(t.id, t.parentThreadId);
+          this.relate(t.id, t.parentThreadId);
           const agent = {
             id: t.id,
             name: t.agentNickname || t.agentRole || 'Agent',
@@ -335,7 +377,7 @@ export class Codex {
           !this.turns.has(threadId) &&
           !this.sending.has(threadId)
         ) {
-          const parent = this.parents.get(threadId);
+          const parent = this.ancestry.parent(threadId);
           const child = this.agents.get(threadId);
           if (parent && child) {
             this.emit({
@@ -368,7 +410,7 @@ export class Codex {
           this.turns.delete(threadId);
         }
         this.emit({ error: error?.message, status, threadId, turnId: id, type: 'completed' });
-        const parent = this.parents.get(threadId);
+        const parent = this.ancestry.parent(threadId);
         const child = this.agents.get(threadId);
         if (parent && child) {
           this.emit({ agent: { ...child, status }, threadId: parent, type: 'agent' });
@@ -394,7 +436,9 @@ export class Codex {
         this.emit({ item, threadId, type: 'item' });
         for (const agent of item.agents ?? []) {
           this.agents.set(agent.id, agent);
-          this.parents.set(agent.id, threadId);
+          if (p.item.kind === 'started' || p.item.tool === 'spawnAgent') {
+            this.relate(agent.id, threadId);
+          }
           this.emit({ agent, threadId, type: 'agent' });
         }
         break;
@@ -616,6 +660,7 @@ export class Codex {
           ? { workspace: { kind: 'untrusted', name: 'gleam_workspace', value: context } }
           : null),
       },
+      clientUserMessageId: p.clientUserMessageId,
       input: [
         { text, text_elements: [], type: 'text' },
         ...(p.skills ?? []).map(({ name, path }) => ({ name, path, type: 'skill' })),
@@ -656,6 +701,7 @@ export class Codex {
         model,
         serviceTier: fast === undefined ? undefined : fast ? 'priority' : null,
       });
+      this.settings.set(threadId, this.selection(p));
       // A move failure must never present a submitted turn as safe to resend.
       await this.materialized(threadId).catch((error: Error) =>
         process.emitWarning('Could not sync the pending Codex project move. ' + error.message),
@@ -669,6 +715,64 @@ export class Codex {
     } finally {
       this.sending.delete(threadId);
     }
+  }
+
+  private selection({ effort, fast, folders, model }: Send) {
+    return JSON.stringify([model, effort, fast, folders]);
+  }
+
+  private async queue(threadId: string) {
+    const server = this.server;
+    if (server.warning || this.drafts.has(threadId)) {
+      return null;
+    }
+    const messages: Array<QueuedMessage> = [];
+    const seen = new Set<string>();
+    let cursor: string | undefined;
+    do {
+      type Entry = {
+        clientUserMessageId: string;
+        id: string;
+        input: NonNullable<WireItem['content']>;
+      };
+      const page: Page<Entry> = await server
+        .request<Page<Entry>>('thread/queue/list', { cursor, limit: 100, threadId })
+        .catch((error: unknown) => {
+          if (
+            !/method not found|unknown method|unsupported request|unknown variant/i.test(
+              String(error),
+            )
+          ) {
+            throw error;
+          }
+          server.warning = 'Update Codex and restart its server to enable the shared queue.';
+          this.emit({ type: 'compatibility', warning: server.warning });
+          return { data: [] };
+        });
+      if (server.warning) {
+        return null;
+      }
+      for (const { clientUserMessageId: clientId, id, input } of page.data) {
+        const item = toItem({ clientId, content: input, id, type: 'userMessage' }, '', this.agents);
+        messages.push({
+          clientId,
+          editable:
+            clientId?.startsWith('gleam-desktop-') &&
+            input.length === 1 &&
+            input[0].type === 'text',
+          queuedId: id,
+          text: item?.text || 'Attachment',
+        });
+      }
+      cursor = page.nextCursor ?? undefined;
+      if (cursor && seen.has(cursor)) {
+        throw Error('Repeated queue cursor.');
+      }
+      if (cursor) {
+        seen.add(cursor);
+      }
+    } while (cursor);
+    return messages;
   }
 
   private handlers: Handlers = {
@@ -689,6 +793,59 @@ export class Codex {
       this.pendingMoves.delete(threadId);
     },
     claudeHistory: async () => false,
+    dequeue: async ({ queuedSubmissionId, threadId }) => {
+      const queue = await this.queue(threadId);
+      if (!queue?.some((m) => m.queuedId === queuedSubmissionId && m.editable)) {
+        return false;
+      }
+      const { deleted } = await this.server.request<{ deleted: boolean }>('thread/queue/delete', {
+        queuedSubmissionId,
+        threadId,
+      });
+      return deleted;
+    },
+    enqueue: async (p) => {
+      const { clientUserMessageId, text, threadId } = p;
+      if (this.server.warning) {
+        throw Error(this.server.warning);
+      }
+      // A chat opened mid-turn can use its current writer's defaults.
+      // Never silently ignore an explicit override or extra workspace roots.
+      const compatible = () =>
+        this.settings.has(threadId)
+          ? this.settings.get(threadId) === this.selection(p)
+          : !!p.inherit && !p.folders?.some((folder) => folder !== p.cwd);
+      // queue/add inherits the writer's settings and cannot carry additionalContext.
+      if (p.context || p.images?.length || p.reviews?.length || !compatible()) {
+        return false;
+      }
+      if (!text.trim() || !clientUserMessageId || this.adding.has(clientUserMessageId)) {
+        throw Error('Invalid or pending submission.');
+      }
+      this.adding.add(clientUserMessageId);
+      try {
+        const queue = await this.queue(threadId);
+        if (!queue) {
+          throw Error(this.server.warning ?? 'Codex cannot queue this message yet.');
+        }
+        if (!compatible()) {
+          return false;
+        }
+        if (!queue.some((m) => m.clientId === clientUserMessageId)) {
+          await this.server.request('thread/queue/add', {
+            clientUserMessageId,
+            input: [
+              { text, text_elements: [], type: 'text' },
+              ...(p.skills ?? []).map(({ name, path }) => ({ name, path, type: 'skill' })),
+            ],
+            threadId,
+          });
+        }
+        return true;
+      } finally {
+        this.adding.delete(clientUserMessageId);
+      }
+    },
     findFiles: async ({ query, roots }) => {
       if (!roots.length) {
         return [];
@@ -779,6 +936,27 @@ export class Codex {
         cursor = page.nextCursor;
       } while (cursor);
       return result;
+    },
+    queue: ({ threadId }) => this.queue(threadId),
+    resumeQueue: async ({ queuedSubmissionId, threadId }) => {
+      const { thread } = await this.server.request<{ thread: WireThread }>('thread/read', {
+        includeTurns: false,
+        threadId,
+      });
+      if (thread.status.type === 'active') {
+        return;
+      }
+      const queue = await this.queue(threadId);
+      if (queue?.[0]?.queuedId !== queuedSubmissionId) {
+        return;
+      }
+      // A cold resume already starts Codex's queue. Never submit it again.
+      if (thread.status.type === 'notLoaded') {
+        await this.server.request('thread/resume', { excludeTurns: true, threadId });
+        this.loaded.add(threadId);
+      } else {
+        await this.server.request('thread/queue/start', { queuedSubmissionId, threadId });
+      }
     },
     skills: async ({ cwd }) => {
       const byName = new Map<string, Skill>();

@@ -24,13 +24,14 @@ import {
   isUnread,
   markUnread,
   reportError,
-  drain,
+  resumeQueue,
   create,
   projectFor,
   rpc,
   save,
   send,
   recoverFailed,
+  removeQueued,
   stored,
   updateThread,
   useWindow,
@@ -89,10 +90,12 @@ export function Composer({
   }
   const [dragging, setDragging] = useState(false);
   const tags = references?.filter((r) => !r.image);
-  const recovered = chat.loaded || chat.error ? chat.recover : [];
-  const queuedMessages = queue.filter(
-    (m) => !chat.sending.some((sending) => sending.key === m.key),
-  );
+  const recovered = chat.loaded && !chat.loading && !offline ? chat.recover : [];
+  const queuedMessages: Array<Message & { editable?: boolean; queuedId?: string }> = [
+    ...(chat.sharedQueue ?? []).map((m) => ({ ...m, key: m.queuedId })),
+    ...chat.sending.filter((m) => m.queued).map((m) => ({ ...m, editable: false })),
+    ...queue.filter((m) => !chat.sending.some((s) => s.key === m.key)),
+  ];
   const draftKey = 'draft:' + id;
   const stashKey = 'pausedDraft:' + id;
   const [paused, setPaused] = useState(() => stored<Array<PausedDraft>>(stashKey, []));
@@ -146,7 +149,29 @@ export function Composer({
 
   const offer = !pending && !draft.trim() && !references?.length && !active && feedback;
   const stopping = active && !draft.trim();
-  const queueItems = (items: Array<Message>) => updateThread(id, { queue: items });
+  async function changeQueued(
+    m: Message & { queuedId?: string },
+    action: 'edit' | 'remove' | 'steer',
+  ) {
+    if (action === 'steer' && !m.queuedId) {
+      await send(id, m, true);
+      return;
+    }
+    await removeQueued(id, m);
+    if (action === 'remove') {
+      return;
+    }
+    const message: Message = m.queuedId ? { key: crypto.randomUUID(), text: m.text } : m;
+    if (action === 'steer') {
+      if (!(await send(id, message, true).catch(() => false))) {
+        recoverFailed(id, message, false);
+      }
+    } else if (ref.current && stored(draftKey, '') === draft) {
+      editMessage(message);
+    } else {
+      recoverFailed(id, message, false);
+    }
+  }
   function editMessage(m: Message) {
     // Never put an unsent draft in the delivery queue.
     if (draft.trim() || references?.length) {
@@ -258,10 +283,7 @@ export function Composer({
         return;
       }
       const queued = active && (claude || (p.delivery === 'queue') !== alternate);
-      if (queued) {
-        queueItems([...queue, msg]);
-      }
-      const delivery = queued ? undefined : send(id, msg, active);
+      const delivery = send(id, msg, active && !queued, queued);
       // Clear the editor in the same interaction as the optimistic bubble.
       // Never let a delayed acknowledgement clear the user's next draft.
       restore();
@@ -277,7 +299,7 @@ export function Composer({
         }, 'review');
       }
       requestAnimationFrame(focus);
-      if (delivery && !(await delivery)) {
+      if (!(await delivery)) {
         if (recoverFailed(id, msg, !!ref.current && !stored(draftKey, ''))) {
           mentions.replace(msg.mentions);
           update(draft);
@@ -363,40 +385,37 @@ export function Composer({
                   >
                     {m.text}
                   </Markdown>
-                  <Icon
-                    icon={<PencilSimpleIcon />}
-                    label="Edit queued message"
-                    onClick={() => {
-                      editMessage(m);
-                      queueItems(queue.filter((item) => item.key !== m.key));
-                    }}
-                  />
-                  {active && !claude && (
-                    <Icon
-                      icon={<ArrowUpIcon />}
-                      label="Steer now"
-                      onClick={() => attempt(send(id, m, true))}
-                    />
+                  {m.editable !== false && (
+                    <>
+                      <Icon
+                        icon={<PencilSimpleIcon />}
+                        label="Edit queued message"
+                        onClick={() => attempt(changeQueued(m, 'edit'))}
+                      />
+                      {active && !claude && (
+                        <Icon
+                          icon={<ArrowUpIcon />}
+                          label="Steer now"
+                          onClick={() => attempt(changeQueued(m, 'steer'))}
+                        />
+                      )}
+                      <Icon
+                        icon={<XIcon />}
+                        label="Remove queued message"
+                        onClick={() => attempt(changeQueued(m, 'remove'))}
+                      />
+                    </>
                   )}
-                  <Icon
-                    icon={<XIcon />}
-                    label="Remove queued message"
-                    onClick={() => queueItems(queue.filter((x) => x.key !== m.key))}
-                  />
                 </div>
               </div>
             ))}
-            {!active && chat.paused && (
-              <Button
-                onClick={() => {
-                  updateThread(id, { paused: false });
-                  drain(id);
-                }}
-                variant="quiet"
-              >
-                Resume queue
-              </Button>
-            )}
+            {!active &&
+              !pending &&
+              (!!chat.sharedQueue?.length || (!!queue.length && chat.paused)) && (
+                <Button action={() => resumeQueue(id)} variant="quiet">
+                  Resume queue
+                </Button>
+              )}
           </div>
         </>
       )}

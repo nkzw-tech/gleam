@@ -53,7 +53,12 @@ struct SyncedPrompt: Codable, Sendable {
     var retired: Bool?
 }
 
+struct QueuedPrompt: Decodable, Identifiable {
+    let id, text: String
+}
+
 struct ChatPage: Decodable {
+    let sharedQueue: [QueuedPrompt]?
     var promptDraft: SyncedPrompt?
     let branchID: String?
     let readRevision: String?
@@ -95,6 +100,7 @@ struct ChatQuery: Encodable {
     var preview: String?
     var previewOffset: Int?
     var largeHTML: Bool?
+    var showQueue = true
     var inlineImages = true
     var app: String?
     var reply: LiveReply?
@@ -219,6 +225,7 @@ final class ChatTimeline {
     private(set) var unreadRevision: String?
     private(set) var turnId: String?
     private(set) var requests = [ChatRequest]()
+    private(set) var sharedQueue = [QueuedPrompt]()
     private(set) var cursor: String?
     private(set) var loading = false
     private(set) var loaded = false
@@ -315,6 +322,7 @@ final class ChatTimeline {
                 active = page.active ?? false
                 turnId = page.turnId
                 requests = page.requests ?? []
+                sharedQueue = page.sharedQueue ?? []
                 version = page.version
             }
             // A cursor is only valid for a complete page, never an arbitrary suffix.

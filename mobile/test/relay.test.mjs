@@ -642,3 +642,109 @@ void test('new Claude phone chats use trusted project roots and keep the agent a
   );
   assert.equal(sends, 2);
 });
+
+void test('an ambiguous add is never replayed while its receipt is still missing', async (t) => {
+  const { db, item, routes, thread } = fixture(t);
+  routes.register(item, thread);
+  const key = randomBytes(32);
+  db.save(item, { note: 'test' }, true, 'one', reviewTarget(item, thread, 'one', key));
+  const [event] = db.pending();
+  let adds = 0,
+    visible = false;
+  const rpc = async (method, params) => {
+    if (method === 'thread/list') {
+      return { data: [{ id: thread }] };
+    }
+    if (method === 'thread/read') {
+      return { thread: { id: thread, status: { type: 'active' } } };
+    }
+    if (method === 'thread/queue/list') {
+      return { data: [] };
+    }
+    if (method === 'thread/turns/list') {
+      if (!visible) {
+        return { data: [] };
+      }
+      assert.equal(params.itemsView, 'full');
+      if (!params.cursor) {
+        return { data: [], nextCursor: 'older' };
+      }
+      return { data: [{ items: [{ clientId: 'gleam-' + event.receipt, type: 'userMessage' }] }] };
+    }
+    if (method === 'thread/queue/add') {
+      adds++;
+      throw Error('Codex disconnected');
+    }
+    assert.fail(method);
+  };
+  await assert.rejects(deliver(routes, event, rpc, key), /disconnected/);
+  await assert.rejects(deliver(routes, event, rpc, key), /confirm delivery/);
+  visible = true;
+  assert.equal(await deliver(routes, event, rpc, key), 'started');
+  assert.equal(adds, 1);
+});
+
+void test(
+  'a slow RPC leaves another read and its approval connection intact',
+  { skip: process.platform === 'win32' },
+  async (t) => {
+    const { createServer } = await import('node:http');
+    const { once } = await import('node:events');
+    const { WebSocketServer } = await import('ws');
+    const { connect } = await import('../relay.mjs');
+    const { ChatSession } = await import('../chat.mjs');
+    const root = mkdtempSync(join(tmpdir(), 'gleam-'));
+    const path = join(root, 's');
+    const server = createServer();
+    const sockets = new WebSocketServer({ server });
+    const received = Promise.withResolvers();
+    sockets.on('connection', (socket) => {
+      socket.on('message', (raw) => {
+        const { id, method } = JSON.parse(raw.toString());
+        const respond = (result) => socket.send(JSON.stringify({ id, result }));
+        if (method === 'initialize') {
+          respond({ userAgent: 'gleam/0.180.0' });
+        }
+        if (method === 'thread/read') {
+          respond({ thread: { id: 'chat' } });
+        }
+        if (method === 'slow') {
+          socket.send(
+            JSON.stringify({
+              id: 42,
+              method: 'item/commandExecution/requestApproval',
+              params: { command: 'pwd', threadId: 'chat' },
+            }),
+          );
+        }
+        if (method === 'second') {
+          received.resolve(respond);
+        }
+      });
+    });
+    server.listen(path);
+    await once(server, 'listening');
+    t.after(() => {
+      sockets.close();
+      server.close();
+      rmSync(root, { force: true, recursive: true });
+    });
+    const session = new ChatSession(randomBytes(32), async () => ({}));
+    const client = await connect(path, session);
+    t.after(() => client.close());
+    const approval = Promise.withResolvers();
+    session.changed = () => approval.resolve();
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const timedOut = assert.rejects(client.rpc('slow', {}), /timed out/);
+    await approval.promise;
+    t.mock.timers.tick(29_000);
+    const second = client.rpc('second', {});
+    const respond = await received.promise;
+    t.mock.timers.tick(1000);
+    await timedOut;
+    respond({ ok: true });
+    assert.deepEqual(await second, { ok: true });
+    assert.equal(session.requests.size, 1);
+    assert.equal(client.closed, false);
+  },
+);

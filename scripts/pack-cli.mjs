@@ -39,6 +39,7 @@ try {
     'ios/GleamUITests',
     'ios/Gleam.xcodeproj',
     'codex/requests.ts',
+    'codex/reliability.ts',
     'codex/protocol.ts',
     'codex/browser.ts',
     'codex/blocker.ts',
