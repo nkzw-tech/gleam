@@ -9,15 +9,27 @@ export type Feedback = {
   total: number;
   version: number;
 };
+export type MobileThread = {
+  agents?: Array<string>;
+  id: string;
+  mockups: Array<{ label: string; path: string; revision: string }>;
+  projectID?: string;
+  working?: boolean;
+};
 export type MobileProject = {
   artwork?: string;
   id: string;
+  local?: boolean;
   name: string;
+  removed?: boolean;
   template: boolean;
   tint?: string;
 };
 export type CloudAction = { type: 'list' | 'add' } | { host: string; type: 'forget' | 'open' };
+export type AgentMode = 'auto' | 'codex' | 'claude';
+export type AgentConfig = { claude: boolean; codex: boolean; mode: AgentMode; remote: boolean };
 export type Gleam = {
+  agents: (mode: AgentMode) => Promise<AgentConfig>;
   artifact: (path: string) => Promise<Artifact>;
   attachmentPath: (file: File) => Promise<string>;
   cloudAgents: (action: CloudAction) => Promise<{ current?: string; hosts: Array<string> }>;
@@ -47,6 +59,7 @@ export type Gleam = {
   }>;
   mobileProjects: (projects?: Array<MobileProject>) => Promise<boolean>;
   mobileRelay: (enabled?: boolean) => Promise<{ enabled: boolean; installed: boolean }>;
+  mobileThreads: (threads: Array<MobileThread>) => Promise<void>;
   notes: <M extends keyof NoteMethods>(
     method: M,
     ...args: NoteMethods[M][0]

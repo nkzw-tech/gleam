@@ -167,7 +167,11 @@ function start(thread, turn, params) {
       complete(
         thread,
         turn,
-        ask ? 'Answer: ' + result.answers.choice.answers[0] : 'Decision: ' + result.decision,
+        ask
+          ? result.answers.choice.answers.length
+            ? 'Answer: ' + result.answers.choice.answers[0]
+            : 'Question skipped'
+          : 'Decision: ' + result.decision,
       ),
     );
     rpc({

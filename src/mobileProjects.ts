@@ -1,4 +1,4 @@
-import type { Project } from './projects.ts';
+import { type Project, ungrouped } from './projects.ts';
 
 const cache = new Map<string, Promise<{ artwork: string; template: boolean } | undefined>>();
 
@@ -45,7 +45,11 @@ export async function shareProjects(
     if (signal.aborted) {
       return;
     }
-    if (!project.native || project.removed) {
+    if (project.id === ungrouped) {
+      continue;
+    }
+    if (project.removed) {
+      output.push({ id: project.id, name: project.name, removed: true, template: true });
       continue;
     }
     const { icon, id, name, tint } = project;
@@ -57,7 +61,14 @@ export async function shareProjects(
       );
     }
     const rendered = await cache.get(key);
-    output.push({ ...rendered, id, name, template: rendered?.template ?? true, tint });
+    output.push({
+      ...rendered,
+      id,
+      local: !project.native,
+      name,
+      template: rendered?.template ?? true,
+      tint,
+    });
   }
   if (!signal.aborted) {
     await window.gleam.mobileProjects(output);

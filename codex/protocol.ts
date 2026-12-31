@@ -32,6 +32,7 @@ export type WireItem = {
   agentsStates?: Record<string, { message?: string; status: string }>;
   agentThreadId?: string;
   changes?: Array<{ path: string }>;
+  clientId?: string;
   command?: string;
   commandActions?: Array<{ command?: string; name?: string; type: string }>;
   content?: Array<{ name?: string; text?: string; type: string }>;
@@ -75,8 +76,32 @@ export function toModel(m: WireModel): Model {
     name: m.displayName.replace(/-(Astra|Sol|Terra|Luna)$/, ' $1'),
   };
 }
+
+// Older transcripts and thread previews can omit the relay's client ID.
+// Match only a leading instruction block, never quoted text or later examples.
+function visiblePrompt(text: string, clientId?: string) {
+  if (text.startsWith('[Gleam iPhone — ')) {
+    return text.replace(
+      /^\[Gleam iPhone — (?:use standalone HTML|follow the Gleam skill)[^\n]*\]\r?\n\r?\n/,
+      '',
+    );
+  }
+  if (text.startsWith('[Gleam app ')) {
+    const header =
+      /^\[Gleam app [a-z0-9][a-z0-9_-]{0,63}(?: at revision [a-f0-9]{64})?\]\r?\n(For local data edits,[^\n]*\n)?\r?\n/.exec(
+        text,
+      );
+    if (header && (header[1] || /^gleam-[a-f0-9]{64}$/.test(clientId ?? ''))) {
+      return text.slice(header[0].length);
+    }
+  }
+  return text.startsWith('I sent feedback from Gleam on “')
+    ? text.replace(' ' + blockerInstruction, '')
+    : text;
+}
+
 export function previewTitle(text: string) {
-  return text
+  return visiblePrompt(text)
     .trim()
     .split('\n', 1)[0]
     .replaceAll(/<((?:https?|file):\/\/[^\s<>]+)>?/gi, '$1')
@@ -212,11 +237,7 @@ export function toItem(
       if (text) {
         return {
           ...base,
-          text: replyText(
-            text.startsWith('[Gleam ') || text.startsWith('I sent feedback from Gleam on “')
-              ? text.replace(' ' + blockerInstruction, '')
-              : text,
-          ),
+          text: replyText(visiblePrompt(text, item.clientId)),
           type: 'user',
         };
       }

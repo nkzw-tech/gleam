@@ -330,6 +330,19 @@ async function checkChatClipboard() {
   }
   assert.deepEqual(await page.evaluate(() => window.copies.slice(3)), [body, body]);
   const actions = page.locator('.replyMenu').last();
+  const pinned = await actions.evaluate((button) => {
+    const scroll = button.closest('.scroll');
+    const prose = button.parentElement.querySelector('.prose');
+    const before = scroll.scrollTop;
+    const top = scroll.getBoundingClientRect().top;
+    prose.style.minHeight = scroll.clientHeight * 2 + 'px';
+    scroll.scrollTop += prose.getBoundingClientRect().top - top + 120;
+    const offset = button.getBoundingClientRect().top - top;
+    prose.style.removeProperty('min-height');
+    scroll.scrollTop = before;
+    return offset;
+  });
+  assert(Math.abs(pinned - 8) < 1, 'Reply actions stay visible while reading a long reply');
   const trigger = await actions.elementHandle();
   await page.mouse.move(0, 0);
   await page.waitForFunction((el) => getComputedStyle(el).opacity === '0', trigger);
@@ -437,7 +450,7 @@ try {
   await page.keyboard.press('Escape');
   await page.locator('.groupEntry .navButton').filter({ hasText: 'Example' }).click();
   await btn('Settings').click();
-  await page.locator('.nkzw-settings nav').getByText('Model').click();
+  await page.locator('.nkzw-settings nav').getByText('Agents').click();
   await page.getByText('Allow per-chat overrides', { exact: true }).click();
   await page.getByText('1.5× speed', { exact: true }).click();
   await shot('models');
@@ -451,7 +464,7 @@ try {
   await searchArchive.fill('');
   await btn('Restore Archived example').click();
   await page.getByText('No archived chats').waitFor();
-  await page.locator('.nkzw-settings nav').getByText('Model').click();
+  await page.locator('.nkzw-settings nav').getByText('Agents').click();
   await page.locator('.nkzw-settings nav').getByText('Projects').click();
   await page.getByText('No archived chats').waitFor();
   await btn('Close settings').click();
@@ -576,6 +589,10 @@ try {
   await btn('Send answer').click();
   await page.getByText('Answer: Yes', { exact: true }).waitFor();
   await badge.waitFor({ state: 'detached' });
+  await send('ask');
+  await btn('Dismiss question').click();
+  await page.getByText('Question skipped', { exact: true }).waitFor();
+  await badge.waitFor({ state: 'detached' });
   await send('side questions');
   const panel = page.locator('.dock .questionPanel');
   await panel.getByText('1 of 2').waitFor();
@@ -675,7 +692,9 @@ try {
   await sections.getByText('Chat', { exact: true }).click();
   await page.getByRole('radio', { name: 'Append' }).click();
   await btn('Close settings').click();
-  await btn('Hide notes').click();
+  await btn('Hide notes').waitFor();
+  await page.keyboard.press('Meta+Alt+n');
+  await btn('Open notes').waitFor();
   await prompt().click();
   await page.keyboard.insertText('Review the ending.');
   await page.keyboard.press('Meta+Alt+g');
@@ -838,7 +857,9 @@ try {
     };
     // A branch can reopen an inherited dismissal without changing its parent.
     await page.locator('.chatTitle').click();
-    await page.getByRole('menuitem', { exact: true, name: 'Branch chat' }).click();
+    const branch = page.getByRole('menuitem', { name: /^Branch chat/ });
+    assert.equal(await branch.locator('kbd').innerText(), '⌘⌥B');
+    await branch.click();
     await page.locator('.threadNameEdit:focus').waitFor();
     await page.keyboard.insertText('Review branch');
     await page.keyboard.press('Enter');

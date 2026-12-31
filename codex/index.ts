@@ -98,6 +98,7 @@ export class Codex {
     string,
     PendingQuestion | { request: Request; turnId: string; wireId?: undefined }
   >();
+  private readonly dismissed = new Set<string>();
   private readonly answering = new Set<string>();
   private closed = false;
   private usage: Usage = {};
@@ -182,6 +183,11 @@ export class Codex {
       this.emit({ error: error.message, type: 'disconnected' });
     }
   }
+  suspend() {
+    if (this.process) {
+      this.disconnect();
+    }
+  }
   close() {
     this.closed = true;
     this.disconnect();
@@ -192,6 +198,18 @@ export class Codex {
   async call<M extends Method>(method: M, params: Input<M>): Promise<CodexAPI[M]['result']> {
     if (!Object.hasOwn(this.handlers, method)) {
       throw new Error('Unknown Codex operation.');
+    }
+    if (method === 'claudeHistory') {
+      return this.handlers[method](params);
+    }
+    if (
+      ('threadId' in params && params.threadId?.startsWith('claude:')) ||
+      ('model' in params && params.model?.startsWith('claude:')) ||
+      ('id' in params && params.id?.startsWith('claude:')) ||
+      ('parentId' in params && params.parentId?.startsWith('claude:')) ||
+      ('claudeOnly' in params && params.claudeOnly)
+    ) {
+      throw Error('Install Claude Code and reopen Gleam to continue this chat.');
     }
     await this.connect();
     return this.handlers[method](params);
@@ -204,7 +222,12 @@ export class Codex {
   }
   private ask(threadId: string, item: Item) {
     const request = sideQuestion(threadId, item);
-    if (!request || this.questions.has(request.id)) {
+    if (
+      !request ||
+      this.questions.has(request.id) ||
+      this.dismissed.has(request.id) ||
+      this.options.blockers?.questionDismissed(request.id)
+    ) {
       return;
     }
     this.questions.set(request.id, { request, turnId: item.turnId });
@@ -665,6 +688,7 @@ export class Codex {
       await this.server.request('thread/metadata/update', { projectId: projectId ?? '', threadId });
       this.pendingMoves.delete(threadId);
     },
+    claudeHistory: async () => false,
     findFiles: async ({ query, roots }) => {
       if (!roots.length) {
         return [];
@@ -952,6 +976,19 @@ export class Codex {
       const { request } = pending;
       if (this.answering.has(p.id)) {
         throw new Error('The answers are already being sent.');
+      }
+      if (p.dismiss) {
+        if (request.kind !== 'questions') {
+          throw new Error('An approval needs an explicit decision.');
+        }
+        if (pending.wireId !== undefined) {
+          this.server.answer(pending.wireId, pending.answer({ id: request.id }));
+        } else {
+          this.dismissed.add(request.id);
+          this.options.blockers?.dismissQuestion(request.id);
+        }
+        this.resolve(request.id);
+        return;
       }
       if (request.questions.some((q) => !p.answers?.[q.id]?.trim())) {
         throw new Error('Answer each question before sending.');

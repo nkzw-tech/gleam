@@ -1,13 +1,20 @@
-import { Button, RadioGroup, TextField } from '@nkzw/design';
+import { Button, Checkbox, RadioGroup, TextField } from '@nkzw/design';
 import { ArrowLeftIcon } from '@phosphor-icons/react/ArrowLeft';
 import { ArrowRightIcon } from '@phosphor-icons/react/ArrowRight';
+import { XIcon } from '@phosphor-icons/react/X';
 import { useRef, useState, type FormEvent } from 'react';
 import type { Request } from '../codex/types.ts';
+import { isClaude } from './models.ts';
 import { rpc } from './state.ts';
 import { Icon } from './UI.tsx';
 import './questions.css';
 
-type Answer = { choice?: string; typed: string };
+type Answer = { checked?: Array<string>; choice?: string; typed: string };
+
+function answerText({ checked, choice, typed }: Answer, secret = false) {
+  const text = secret ? typed : typed.trim();
+  return choice ?? (checked?.length ? [...checked, text].filter(Boolean).join(', ') : text);
+}
 type Draft = { answers: Record<string, Answer>; step: number };
 // Retain incomplete answers when switching chats without persisting private input.
 const drafts = new WeakMap<Request, Draft>();
@@ -22,7 +29,7 @@ export function Questions({ agent, request }: { agent?: string; request: Request
           request.questions.map(({ id, options }) => [
             id,
             {
-              choice: request.itemId ? options[0] : undefined,
+              choice: request.itemId && !isClaude(request.threadId) ? options[0] : undefined,
               typed: '',
             },
           ]),
@@ -59,7 +66,7 @@ export function Questions({ agent, request }: { agent?: string; request: Request
       field?.focus({ preventScroll: true });
     });
   }
-  async function send(approve?: boolean | 'session') {
+  async function send(approve?: boolean | 'session', dismiss = false) {
     if (busy) {
       return;
     }
@@ -67,13 +74,13 @@ export function Questions({ agent, request }: { agent?: string; request: Request
     setError('');
     try {
       await rpc('respond', {
-        answers: Object.fromEntries(
-          questions.map(({ id, secret }) => {
-            const { choice, typed } = answers[id];
-            return [id, choice ?? (secret ? typed : typed.trim())];
-          }),
-        ),
+        answers: dismiss
+          ? undefined
+          : Object.fromEntries(
+              questions.map(({ id, secret }) => [id, answerText(answers[id], secret)]),
+            ),
         approve,
+        dismiss,
         id: request.id,
       });
       drafts.delete(request);
@@ -84,7 +91,7 @@ export function Questions({ agent, request }: { agent?: string; request: Request
   }
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (busy || !(answer.choice ?? answer.typed).trim()) {
+    if (busy || !answerText(answer)) {
       return;
     }
     if (!last) {
@@ -124,19 +131,53 @@ export function Questions({ agent, request }: { agent?: string; request: Request
                     {step + 1} of {questions.length}
                   </span>
                 )}
-              </div>
-              {q.options.length > 0 && (
-                <RadioGroup
+                <Icon
                   disabled={busy}
-                  label={q.text}
-                  onChange={(choice) => change({ choice, typed: '' })}
-                  options={q.options.map((label, i) => ({
-                    description: q.descriptions?.[i],
-                    label,
-                    value: label,
-                  }))}
-                  value={answer.choice ?? ''}
+                  icon={<XIcon />}
+                  label={many ? 'Dismiss questions' : 'Dismiss question'}
+                  onClick={() => void send(undefined, true)}
                 />
+              </div>
+              {q.multiSelect ? (
+                <div aria-label={q.text} className="questionChecks" role="group">
+                  {q.options.map((label, i) => (
+                    <Checkbox
+                      checked={!!answer.checked?.includes(label)}
+                      disabled={busy}
+                      key={label}
+                      label={
+                        <>
+                          {label}
+                          {q.descriptions?.[i] && (
+                            <span className="questionSource">{q.descriptions[i]}</span>
+                          )}
+                        </>
+                      }
+                      onChange={(checked) =>
+                        change({
+                          ...answer,
+                          checked: q.options.filter((option) =>
+                            option === label ? checked : answer.checked?.includes(option),
+                          ),
+                        })
+                      }
+                    />
+                  ))}
+                </div>
+              ) : (
+                q.options.length > 0 && (
+                  <RadioGroup
+                    disabled={busy}
+                    label={q.text}
+                    onChange={(choice) => change({ choice, typed: '' })}
+                    options={q.options.map((label, i) => ({
+                      description: q.descriptions?.[i],
+                      label,
+                      value: label,
+                    }))}
+                    value={answer.choice ?? ''}
+                  />
+                )
               )}
             </div>
             <div className="answerBar">
@@ -153,13 +194,19 @@ export function Questions({ agent, request }: { agent?: string; request: Request
                 autoComplete="off"
                 disabled={busy}
                 key={q.id}
-                onChange={(e) => change({ typed: e.target.value })}
-                placeholder={q.options.length ? 'Or type your own answer' : 'Your answer'}
+                onChange={(e) => change({ checked: answer.checked, typed: e.target.value })}
+                placeholder={
+                  q.multiSelect
+                    ? 'Add another answer'
+                    : q.options.length
+                      ? 'Or type your own answer'
+                      : 'Your answer'
+                }
                 type={q.secret ? 'password' : 'text'}
                 value={answer.typed}
               />
               <Button
-                disabled={busy || !(answer.choice ?? answer.typed).trim()}
+                disabled={busy || !answerText(answer)}
                 icon={last ? undefined : <ArrowRightIcon />}
                 iconPosition="end"
                 type="submit"

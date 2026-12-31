@@ -16,6 +16,7 @@ import {
   session,
   shell,
 } from 'electron';
+import { ClaudeClient } from '../claude/client.ts';
 import { blockerInstruction } from '../codex/blocker.ts';
 import { Blockers } from '../codex/blockers.ts';
 import { Codex } from '../codex/index.ts';
@@ -23,7 +24,9 @@ import { runner } from '../codex/runner.ts';
 import type { CodexEvent, CodexAPI } from '../codex/types.ts';
 import { handleNotes } from '../notes/main.ts';
 import { review } from '../review/main.ts';
+import { detectAgents, disabledCodex } from './agents.ts';
 import { appOrigin, artifactPolicy, Artifacts, inside } from './artifacts.ts';
+import type { AgentMode } from './bridge.ts';
 import { clipboardImage } from './clipboardImage.ts';
 import { cloudAgents, openCloudWindow } from './cloud.ts';
 import { folderSearch } from './folders.ts';
@@ -117,7 +120,48 @@ function refreshBlocker(threadId: string) {
   const { blocker: reason, blockerID } = blockers.visible(threadId);
   update({ blockerID, reason, threadId, type: 'blocker' });
 }
-const companion = desktopCompanion((response) => codex.call('respond', response), refreshBlocker);
+let claude: ClaudeClient | undefined;
+let enabledCodex = false;
+let currentBinary: string | undefined;
+function route(server: Codex) {
+  const base = enabledCodex ? server.call.bind(server) : disabledCodex;
+  return claude?.with(base) ?? base;
+}
+let call = route(codex);
+function configure(mode: AgentMode) {
+  const { binary, config } = detectAgents(mode);
+  const useCodex = config.codex && config.mode !== 'claude';
+  if (binary !== currentBinary || enabledCodex !== useCodex) {
+    search?.close();
+    search = undefined;
+    if (!useCodex) {
+      codex.suspend();
+      if (reader !== codex) {
+        reader.suspend();
+      }
+    }
+    enabledCodex = useCodex;
+    if (binary !== currentBinary) {
+      claude?.close();
+      currentBinary = binary;
+      claude = binary
+        ? new ClaudeClient({
+            binary,
+            data,
+            dir,
+            emit: handleEvent,
+            instructions: instructions.replace(
+              'desktop client for Codex',
+              'desktop client for Claude Code',
+            ),
+          })
+        : undefined;
+    }
+    call = route(codex);
+  }
+  return config;
+}
+const companion = desktopCompanion((response) => call('respond', response), refreshBlocker);
 protocol.registerSchemesAsPrivileged([
   {
     privileges: { secure: true, standard: true, stream: true, supportFetchAPI: true },
@@ -250,6 +294,7 @@ function handle<Args extends Array<unknown>, Result>(
         'mobileRelay',
         'mobileDevices',
         'mobileProjects',
+        'mobileThreads',
       ].includes(name)
     ) {
       throw Error('This action needs a local workspace.');
@@ -262,7 +307,7 @@ function handle<Args extends Array<unknown>, Result>(
 }
 function getSearch() {
   if (!search) {
-    search = new ThreadSearch(reader.call.bind(reader), data, visualizations, dir);
+    search = new ThreadSearch(route(reader), data, visualizations, dir);
   }
   return search;
 }
@@ -295,6 +340,7 @@ function register() {
       themeReview(frame);
     }
   });
+  handle('agents', configure);
   handle('search', (request: import('./searchIndex.ts').SearchRequest) =>
     getSearch().find(request),
   );
@@ -316,6 +362,7 @@ function register() {
   handle('mobileDevices', mobileDevices);
   handle('mobileRelay', mobileRelay);
   handle('mobileProjects', companion.projects);
+  handle('mobileThreads', companion.threads);
   handle('artifact', (path: string) => artifacts.load(path));
   handle('codex', async (method: keyof CodexAPI, params: CodexAPI[keyof CodexAPI]['params']) => {
     if (!runner && method === 'send' && 'threadId' in params && 'cwd' in params && params.cwd) {
@@ -324,7 +371,11 @@ function register() {
       await git('begin', { cwd, threadId }).catch(() => {});
     }
     try {
-      const response = await codex.call(method, params);
+      const response = await call(method, params);
+      if (method === 'claudeHistory' && 'enabled' in params) {
+        search?.close();
+        search = undefined;
+      }
       if (
         (method === 'archive' ||
           method === 'delete' ||
@@ -505,6 +556,7 @@ if (!background && !app.requestSingleInstanceLock()) {
     if (reader !== codex) {
       reader.close();
     }
+    claude?.close();
     codex.close();
     artifacts.close();
   });

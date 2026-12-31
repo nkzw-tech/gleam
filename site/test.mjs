@@ -142,8 +142,9 @@ try {
     assert.equal(await height(), initialHeight);
     await page.getByRole('link', { name: 'Get started' }).click();
     await page.getByRole('heading', { name: 'Install Gleam on your Mac' }).waitFor();
+    await page.getByText('claude auth login', { exact: true }).waitFor();
     await page.getByText('Explore the workspace', { exact: false }).click();
-    await page.getByRole('heading', { name: 'Work with Codex' }).waitFor();
+    await page.getByRole('heading', { name: 'Work with Codex or Claude Code' }).waitFor();
     const header = page.locator('.tour > header');
     const selected = page.locator('.thread[aria-pressed="true"]');
     await prompt.fill('Keep my draft');
@@ -163,7 +164,7 @@ try {
     await page.goBack();
     await diagram.waitFor();
     await page.goForward();
-    await page.getByRole('heading', { name: 'Work with Codex' }).waitFor();
+    await page.getByRole('heading', { name: 'Work with Codex or Claude Code' }).waitFor();
     await prompt.getByText('Keep my draft').waitFor();
     await thread('Forecast designs');
     await preview.waitFor();
@@ -196,14 +197,14 @@ try {
     await page.waitForURL(origin + '/#guide');
     if (width === 390) {
       await page.setViewportSize({ height: 600, width });
-      await page.getByRole('heading', { name: 'Work with Codex' }).waitFor();
+      await page.getByRole('heading', { name: 'Work with Codex or Claude Code' }).waitFor();
       const feed = page.locator('.feed');
       await feed.evaluate((element) => element.scrollTo(0, 100));
       await page.waitForFunction(() => document.querySelector('.feed').scrollTop === 100);
       await header.locator('a[href="#phone"]').click();
       await page.locator('.gsPhone').waitFor();
       await page.goBack();
-      await page.getByRole('heading', { name: 'Work with Codex' }).waitFor();
+      await page.getByRole('heading', { name: 'Work with Codex or Claude Code' }).waitFor();
       assert.equal(await feed.evaluate((element) => element.scrollTop), 100);
     }
     await page.getByRole('link', { name: /Inspect the changes/ }).click();
@@ -273,6 +274,10 @@ try {
     await page.getByText('Void on Cloudflare').waitFor();
     await page.getByRole('radio', { exact: true, name: 'Mac' }).click();
     await page.getByText('Mac relay', { exact: true }).waitFor();
+    await page.getByText('Codex or Claude Code · Local checkout').waitFor();
+    await prompt.fill('Can I use Claude Code?');
+    await prompt.press('Enter');
+    await page.getByRole('heading', { name: 'Work with Codex or Claude Code' }).waitFor();
     assert.deepEqual(errors, []);
     await page.close();
   }

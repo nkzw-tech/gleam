@@ -5,7 +5,9 @@ cd "$tests/../../mobile"
 export GLEAM_TOKEN="$(printf 'test%.0s' {1..12})"
 export GLEAM_HOME="$(mktemp -d /tmp/gleam-ui.XXXXXX)"
 echo "$GLEAM_HOME"
+export GLEAM_STREAM_THREAD=66666666-6666-4666-8666-666666666666
 export GLEAM_RESUME_THREAD=44444444-4444-4444-8444-444444444444
+export GLEAM_REVIEW_THREAD=55555555-5555-4555-8555-555555555555
 export GLEAM_REMOTE=''
 export CODEX_THREAD_ID=11111111-1111-4111-8111-111111111111
 mkdir -p "$GLEAM_HOME/forecast/sheets"
@@ -102,22 +104,29 @@ node cli.mjs publish --local "$GLEAM_HOME/packing.js" --id packing --kind native
 node cli.mjs publish --local "$GLEAM_HOME/forecast" --id happo --title Happo-one --kind web --subtitle 'Snow forecast' --pinned --icon mountain.2.fill >/dev/null
 node --input-type=module <<'JS'
 import {Registry} from './registry.mjs';
+import {ChatSession} from './chat.mjs';
 import {sealDirectory} from './messages.mjs';
 const db=new Registry(), review=db.item('review-test')
 const projectID=process.env.GLEAM_TEST_PROJECT || '22222222-2222-4222-8222-222222222222'
 const updated=Math.floor(Date.now()/1000)
-db.directory(sealDirectory({
+const directory = {
   projects:[{id:projectID,name:'Snow lab'},{id:'maps',name:'Trail maps'},{id:'journal',name:'Journal'}],
   apps:{packing:process.env.CODEX_THREAD_ID},
   origins:{['review-test:'+review.revision]:process.env.CODEX_THREAD_ID},
   threads:[
     {id:process.env.CODEX_THREAD_ID,title:'Ski conditions',project:'Snow lab',projectID,updated},
     {id:process.env.GLEAM_TEST_THREAD || '33333333-3333-4333-8333-333333333333',title:'Trip planning',project:'Snow lab',projectID,updated},
-    ...['Offline regions','Contour labels','Summit markers','Map styles','Route sharing','Elevation profile'].map((title,i)=>({id:i===0 ? process.env.GLEAM_RESUME_THREAD : crypto.randomUUID(),title,project:'Trail maps',projectID:'maps',updated,active:i===1||i===2,waiting:i===2,unread:i===0||i===2})),
+    ...['Offline regions','Contour labels','Summit markers','Map styles','Route sharing','Elevation profile'].map((title,i)=>({id:i===0 ? process.env.GLEAM_RESUME_THREAD : i===5 ? process.env.GLEAM_REVIEW_THREAD : crypto.randomUUID(),title,project:'Trail maps',projectID:'maps',updated,active:i===1||i===2,waiting:i===2,unread:i===0||i===2})),
     {id:crypto.randomUUID(),title:'Import field notes',blocker:'Please grant access to the notes folder.',unread:true,project:'Journal',projectID:'journal',updated},
-    {id:crypto.randomUUID(),title:'Packing list',project:'',updated}
+    {id:process.env.GLEAM_STREAM_THREAD,title:'Packing list',project:'',updated}
   ]
-},Buffer.alloc(32,7)));
+};
+const gallery = directory.threads.find(t => t.id === process.env.GLEAM_REVIEW_THREAD);
+gallery.unread = true;
+new ChatSession(Buffer.alloc(32,7)).shareReviews(directory.threads, [{
+  id: gallery.id, mockups: [{label: 'Compare routes', revision: 'v1', path: process.env.GLEAM_HOME + '/Library/Application Support/Gleam/reviews/gallery.html'}]
+}]);
+db.directory(sealDirectory(directory,Buffer.alloc(32,7)));
 JS
 export GLEAM_PORT=5914
 unset GLEAM_TOKEN_FILE
@@ -128,7 +137,20 @@ cp "$tests/../Gleam/Assets.xcassets/AppIcon.appiconset/Gleam.png" "$reviews/inbo
 cp "$reviews/inbox.png" "$reviews/app.png"
 # Split a multi-byte character across the first preview chunk.
 node -e 'process.stdout.write("<!--" + "雪".repeat(800000) + "-->")' > "$reviews/gallery.html"
-echo '<button aria-pressed="false" onclick="this.ariaPressed=true">Error</button>' >> "$reviews/gallery.html"
+# Apollo initializes its Markdown renderer before mounting any controls.
+cat >> "$reviews/gallery.html" <<'HTML'
+<body><script>
+new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0]));
+const button = document.createElement('button');
+button.textContent = 'Error';
+button.ariaPressed = 'false';
+button.onclick = () => {
+  localStorage.setItem('choice', 'true');
+  button.ariaPressed = localStorage.getItem('choice');
+};
+document.body.append(button);
+</script></body>
+HTML
 HOME="$GLEAM_HOME" node "$tests/chat.mjs" &
 chat=$!
 trap 'kill "$chat" 2>/dev/null || true' EXIT

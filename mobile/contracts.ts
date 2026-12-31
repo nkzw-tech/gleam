@@ -39,11 +39,20 @@ export type Job = {
   };
 };
 export type Project = { id: string; name: string; roots: Array<{ path: string }> };
+export type DesktopThread = {
+  agents?: Array<string>;
+  id: string;
+  mockups: Array<{ label: string; path: string; revision: string }>;
+  projectID?: string;
+  working?: boolean;
+};
 export type Metadata = {
   artwork?: string;
   id: string;
+  local?: boolean;
   name?: string;
-  template?: string;
+  removed?: boolean;
+  template?: boolean;
   tint?: string;
 };
 type Conversation = {
@@ -53,6 +62,7 @@ type Conversation = {
   name?: string;
   parentThreadId?: string;
   path?: string;
+  preview?: string;
   projectId?: string;
   status: { type: string };
   updatedAt: number;
@@ -121,4 +131,9 @@ export type Delivery = {
   state?: string;
   target?: string;
   thread: string;
+};
+
+export type ClaudeThread = Omit<import('../codex/types.ts').Thread, 'items'> & {
+  items: Array<import('../codex/types.ts').Item & { receipt?: string }>;
+  requests: Array<import('../codex/types.ts').Request>;
 };

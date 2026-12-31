@@ -59,7 +59,7 @@ struct ConversationPicker: View {
                         Text("All projects").tag(nil as ChatProject?)
                         ForEach(projects) { project in Text(project.name).tag(Optional(project)) }
                     }
-                    if let project {
+                    if let project, project.local != true {
                         Button("New chat", systemImage: "square.and.pencil") { choose(project.newChat) }
                     } else {
                         NavigationLink {
@@ -122,7 +122,7 @@ struct ProjectPicker: View {
             if search.isEmpty || "No project".localizedStandardContains(search) {
                 Button("No project", systemImage: "bubble.left.and.bubble.right") { choose(.withoutProject) }
             }
-            ForEach(projects.filter { search.isEmpty || $0.name.localizedStandardContains(search) }) { project in
+            ForEach(projects.filter { $0.local != true && (search.isEmpty || $0.name.localizedStandardContains(search)) }) { project in
                 Button(project.name, systemImage: "folder") { choose(project.newChat) }
             }
         }

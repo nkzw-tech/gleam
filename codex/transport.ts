@@ -24,7 +24,7 @@ type Options = {
 
 // Desktop broadcasts thread status to clients of its daemon. A private stdio
 // server sees saved history but has a separate set of running threads.
-function controlSocket() {
+export function controlSocket() {
   if (process.platform === 'win32') {
     return;
   }

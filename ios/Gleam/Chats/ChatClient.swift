@@ -11,7 +11,7 @@ struct ChatLine: Codable, Identifiable, Equatable {
     let id: String
     let turnId: String
     let type: String
-    let text: String
+    var text: String
     let status: String?
     let phase: String?
     let paths: [String]?
@@ -66,6 +66,10 @@ struct ChatPage: Decodable {
     let error: String?
     let accepted: Bool?
     let unchanged: Bool?
+    let live: String?
+    let append: String?
+    let item: String?
+    let directory: String?
 }
 
 struct ChatQuery: Encodable {
@@ -80,11 +84,16 @@ struct ChatQuery: Encodable {
     var unread: Bool?
     var preview: String?
     var previewOffset: Int?
+    var largeHTML: Bool?
     var inlineImages = true
     var app: String?
     var reply: LiveReply?
     var turnId: String?
+    var subscribe: Bool?
+    var listen: String?
+    var directory: String?
     var requestID: String?
+    var dismiss: Bool?
     var approve: Bool?
     var answers: [String: String]?
 }
@@ -100,26 +109,72 @@ enum ChatAttachment {
     case link(URL)
 }
 
+// Store only complete HTML. A cache hit still needs the Mac to authorize
+// the handle and confirm the revision before anything reaches the web view.
+private actor PreviewCache {
+    static let shared = PreviewCache()
+    private let root = URL.cachesDirectory.appending(path: "GleamPreviews")
+    private let files = FileManager.default
+
+    func lookup(_ name: String) -> (String, URL)? {
+        let folder = root.appending(path: name)
+        guard let stamp = try? files.contentsOfDirectory(atPath: folder.path).first else { return nil }
+        return (stamp, folder.appending(path: stamp))
+    }
+
+    func read(_ file: URL) -> String? {
+        try? String(contentsOf: file, encoding: .utf8)
+    }
+
+    func save(_ data: Data, version: String, name: String) {
+        guard data.count <= 16 * 1024 * 1024, version.count == 64,
+              version.allSatisfy(\.isHexDigit) else { return }
+        let folder = root.appending(path: name)
+        do {
+            if files.fileExists(atPath: folder.path) { try files.removeItem(at: folder) }
+            try files.createDirectory(at: folder, withIntermediateDirectories: true)
+            try data.write(to: folder.appending(path: version), options: [.atomic, .completeFileProtection])
+            let entries = try files.contentsOfDirectory(at: root, includingPropertiesForKeys: [.contentModificationDateKey])
+            func date(_ url: URL) -> Date {
+                (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            }
+            for old in entries.sorted(by: { date($0) > date($1) }).dropFirst(4) {
+                try? files.removeItem(at: old)
+            }
+        } catch { /* A cache miss just downloads the next preview normally. */ }
+    }
+}
+
 extension GleamServer {
     func attachment(thread: String, id: String) async throws -> ChatAttachment {
+        let identity = [origin?.absoluteString ?? "", token, thread, id].joined(separator: "\0")
+        let name = SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
+        let previews = PreviewCache.shared
+        var cached = await previews.lookup(name)
         var data = Data()
         var version: String?
         while true {
             try Task.checkCancellation()
-            let page = try await chat(ChatQuery(thread: thread, version: version, action: "preview",
-                                                preview: id, previewOffset: data.count))
+            let page = try await chat(ChatQuery(thread: thread, version: version ?? cached?.0, action: "preview",
+                                                preview: id, previewOffset: data.count, largeHTML: true))
             if let link = page.link, link.scheme == "https", link.host?.hasSuffix(".ts.net") == true {
                 return .link(link)
             }
+            if page.unchanged == true, data.isEmpty, let (stamp, file) = cached, stamp == page.version {
+                if let html = await previews.read(file) { return .html(html) }
+                cached = nil
+                continue
+            }
             if let html = page.html { return .html(html) } // Older relays
             guard let chunk = page.chunk, !chunk.isEmpty, let total = page.total,
-                  total <= 8 * 1024 * 1024, data.count + chunk.count <= total,
+                  total <= (page.picture == true ? 8 : 80) * 1024 * 1024, data.count + chunk.count <= total,
                   let stamp = page.version, version == nil || stamp == version else { throw GleamError.invalid }
             version = stamp
             data.append(chunk)
             if data.count == total {
                 if page.picture == true { return .picture(data) }
                 guard let html = String(data: data, encoding: .utf8) else { throw GleamError.invalid }
+                await previews.save(data, version: stamp, name: name)
                 return .html(html)
             }
         }
@@ -161,6 +216,7 @@ final class ChatTimeline {
     private(set) var offline = false
     private(set) var issue: String?
     var error: String?
+    private var live: String?
     private var version: String?
     private var olderLoaded = false
     private var epoch = 0
@@ -174,14 +230,25 @@ final class ChatTimeline {
         let name = SHA256.hash(data: Data(id.utf8)).map { String(format: "%02x", $0) }.joined()
         cache = store.disk.root.appending(path: "chats/" + name)
         if let bytes = try? Data(contentsOf: cache),
-            let local = try? JSONDecoder().decode([ChatLine].self, from: bytes)
+            let local = try? JSONDecoder().decode(CachedPage.self, from: bytes)
         {
-            items = local
+            items = local.lines
+            cursor = local.cursor
+            olderLoaded = !items.isEmpty
+        } else if let bytes = try? Data(contentsOf: cache),
+                  let lines = try? JSONDecoder().decode([ChatLine].self, from: bytes) {
+            items = lines
         }
     }
 
     private static let cacheWriter = DispatchQueue(label: "tech.nakazawa.gleam.chats", qos: .utility)
-    private func save(_ lines: [ChatLine]) {
+    private struct CachedPage: Codable {
+        let lines: [ChatLine]
+        let cursor: String?
+    }
+
+    private func save(_ lines: [ChatLine], cursor: String?) {
+        let page = CachedPage(lines: lines, cursor: cursor)
         let path = cache
         Self.cacheWriter.async {
             do {
@@ -190,7 +257,9 @@ final class ChatTimeline {
                 var values = URLResourceValues()
                 values.isExcludedFromBackup = true
                 try folder.setResourceValues(values)
-                try JSONEncoder().encode(lines).write(to: path, options: [.atomic, .completeFileProtection])
+                let bytes = try JSONEncoder().encode(page)
+                guard bytes.count <= 8 * 1024 * 1024 else { return }
+                try bytes.write(to: path, options: [.atomic, .completeFileProtection])
             } catch { /* The cache is optional while device storage is locked. */  }
         }
     }
@@ -204,11 +273,12 @@ final class ChatTimeline {
             let page = try await api.chat(
                 ChatQuery(
                     thread: id, cursor: earlier ? cursor : nil,
-                    version: earlier ? nil : version))
+                    version: earlier ? nil : version, subscribe: !earlier))
             guard current == epoch, !Task.isCancelled else { return }
             issue = nil
             offline = false
             loaded = true
+            if !earlier { live = page.live }
             if page.unchanged == true { return }
             if !earlier { unreadRevision = page.unread == true ? page.readRevision : nil }
             guard let lines = page.items else { throw GleamError.invalid }
@@ -216,13 +286,17 @@ final class ChatTimeline {
                 let known = Set(items.map(\.key))
                 items.insert(contentsOf: lines.filter { !known.contains($0.key) }, at: 0)
                 olderLoaded = true
-                cursor = page.cursor
+                cursor = page.cursor == cursor ? nil : page.cursor
             } else {
                 let incoming = Set(lines.map(\.key))
                 if olderLoaded, let first = lines.first,
                     let index = items.firstIndex(where: { $0.key == first.key })
                 {
                     items = items.prefix(index).filter { !incoming.contains($0.key) } + lines
+                    if index == 0 {
+                        olderLoaded = false
+                        cursor = page.cursor
+                    }
                 } else {
                     items = lines
                     olderLoaded = false
@@ -232,13 +306,43 @@ final class ChatTimeline {
                 turnId = page.turnId
                 requests = page.requests ?? []
                 version = page.version
-                save(lines)
+            }
+            // A cursor is only valid for a complete page, never an arbitrary suffix.
+            if items.count <= 400 {
+                save(items, cursor: cursor)
+            } else if !earlier {
+                save(lines, cursor: page.cursor)
             }
         } catch {
             if Task.isCancelled || current != epoch { return }
             offline = true
             loaded = true
             issue = (error as? ChatFailure)?.message
+        }
+    }
+
+    // Waiting never owns the loading flag. Scrolling back, stopping a turn
+    // and responding to a question must work while the connection is idle.
+    func listenForChanges() async -> Bool {
+        guard !offline, !busy, live != nil else { return false }
+        let current = epoch
+        do {
+            while let ticket = live, current == epoch, !Task.isCancelled {
+                let event = try await api.chat(ChatQuery(thread: id, listen: ticket))
+                guard !Task.isCancelled, current == epoch, live == ticket else { return true }
+                live = event.live
+                if event.unchanged == true, live != nil { continue }
+                guard let text = event.append, let row = items.last,
+                      row.id == event.item, row.turnId == event.turnId, row.type == "assistant"
+                else { return true }
+                if !text.isEmpty {
+                    items[items.count - 1].text.append(text)
+                    version = nil
+                }
+            }
+            return true
+        } catch {
+            return false
         }
     }
 

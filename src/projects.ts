@@ -64,3 +64,37 @@ export function groupProjects(
   }
   return result;
 }
+
+// Keep sidebar order even when projects are collapsed or the sidebar is hidden.
+export function adjacentChat<T extends { id: string }>(
+  chats: Array<T>,
+  projects: Array<Project>,
+  projectFor: (chat: T) => Project | undefined,
+  current: string,
+  direction: -1 | 1,
+  accept?: (chat: T) => boolean,
+) {
+  const groups = new Map<string, Array<T>>();
+  for (const project of projects) {
+    if (!project.removed) {
+      groups.set(project.id, []);
+    }
+  }
+  for (const chat of chats) {
+    const project = projectFor(chat);
+    if (project) {
+      groups.get(project.id)?.push(chat);
+    }
+  }
+  const ordered = [...groups.values()].flat();
+  const start = ordered.findIndex((chat) => chat.id === current);
+  if (start < 0) {
+    return;
+  }
+  for (let step = 1; step < ordered.length; step++) {
+    const chat = ordered[(start + step * direction + ordered.length) % ordered.length];
+    if (!accept || accept(chat)) {
+      return chat;
+    }
+  }
+}

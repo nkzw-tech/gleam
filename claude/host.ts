@@ -1,0 +1,94 @@
+import { lstatSync, mkdirSync, unlinkSync } from 'node:fs';
+import { createServer, type Socket } from 'node:net';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { DatabaseSync } from 'node:sqlite';
+import { claudeSocket } from '../mobile/claude-channel.mjs';
+import { ClaudeService } from './service.ts';
+
+const [data, binary] = process.argv.slice(2);
+const root = join(data, 'Claude');
+process.umask(0o077);
+mkdirSync(root, { mode: 0o700, recursive: true });
+const folder = lstatSync(root);
+if (!folder.isDirectory() || folder.uid !== process.getuid?.() || folder.mode & 0o077) {
+  throw Error('Claude Code requires a private Gleam profile.');
+}
+// This process owns the socket until exit. A competing launch cannot unlink
+// a live endpoint. SQLite releases the lease even if the host was killed.
+const lease = new DatabaseSync(join(root, 'host.sqlite'));
+lease.exec('BEGIN EXCLUSIVE');
+const path = claudeSocket(data);
+if (lstatSync(path, { throwIfNoEntry: false })?.isSocket()) {
+  unlinkSync(path);
+}
+const clients = new Set<Socket>();
+const service = new ClaudeService(new DatabaseSync(join(root, 'state.sqlite')), {
+  binary,
+  emit(event) {
+    const line = JSON.stringify({ event }) + '\n';
+    for (const client of clients) {
+      client.write(line);
+    }
+  },
+  instructions: process.env.GLEAM_CLAUDE_INSTRUCTIONS ?? '',
+  skillRoot: join(import.meta.dirname, 'claude-plugin'),
+});
+let idle = Date.now();
+let pending = 0;
+const server = createServer((socket) => {
+  clients.add(socket);
+  const lines = createInterface({ input: socket });
+  socket.on('error', () => socket.destroy());
+  lines.on('error', () => socket.destroy());
+  socket.once('close', () => {
+    clients.delete(socket);
+    idle = Date.now();
+  });
+  lines.on('line', (line) => {
+    try {
+      const { id, method, params } = JSON.parse(line);
+      if (!Number.isSafeInteger(id) || typeof method !== 'string' || !params) {
+        throw Error();
+      }
+      pending++;
+      void service
+        .call(method as Parameters<ClaudeService['call']>[0], params)
+        .then(
+          (result) => socket.write(JSON.stringify({ id, result }) + '\n'),
+          (error) =>
+            socket.write(
+              JSON.stringify({
+                error: error instanceof Error ? error.message : 'Claude Code request failed.',
+                id,
+              }) + '\n',
+            ),
+        )
+        .finally(() => {
+          pending--;
+        });
+    } catch {
+      socket.destroy();
+    }
+  });
+});
+server.listen(path);
+function stop() {
+  clearInterval(timer);
+  server.close();
+  for (const client of clients) {
+    client.destroy();
+  }
+  service.close();
+  lease.close();
+}
+const timer = setInterval(() => {
+  const exiting =
+    !clients.size &&
+    !pending &&
+    Date.now() - idle >= (process.env.GLEAM_TEST === '1' ? 3000 : 60_000);
+  if (!service.prune(exiting ? 0 : 300_000) && exiting) {
+    stop();
+  }
+}, 1000);
+process.once('SIGTERM', stop);

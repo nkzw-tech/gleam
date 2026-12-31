@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'vite-plus/test';
-import { groupProjects, membership, ungrouped } from '../src/projects.ts';
+import { adjacentChat, groupProjects, membership, ungrouped } from '../src/projects.ts';
 
 const home = '/home/user';
 const a = { folders: ['/first', home], id: 'a', name: 'First' };
@@ -61,4 +61,30 @@ test('a fork without server metadata reopens in its saved project', () => {
     membership(thread, groupProjects([b], [], [thread], moves, home), moves)?.id,
     ungrouped,
   );
+});
+
+test('keyboard navigation follows project order, skips removed projects and wraps unread jumps', () => {
+  const removed = { ...a, id: 'removed', removed: true };
+  const chats = [
+    { id: 'first', project: a, unread: false },
+    { id: 'hidden', project: removed, unread: true },
+    { id: 'second', project: b, unread: true },
+    { id: 'third', project: a, unread: true },
+  ];
+  const find = (id: string, direction: 1 | -1, unread = false) =>
+    adjacentChat(
+      chats,
+      [b, removed, a],
+      (t) => t.project,
+      id,
+      direction,
+      (t) => !unread || t.unread,
+    )?.id;
+  assert.equal(find('second', 1), 'first');
+  assert.equal(find('first', -1), 'second');
+  assert.equal(find('third', 1, true), 'second');
+  assert.equal(find('second', -1, true), 'third');
+  assert.equal(find('second', 1, true), 'third');
+  chats[3].unread = false;
+  assert.equal(find('second', 1, true), undefined);
 });

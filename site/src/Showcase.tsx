@@ -398,7 +398,7 @@ const threads = {
   changes: ['Offline forecast', 'Let me check the forecast offline.'],
   compare: ['Compare designs', 'Can I compare the forecast headers?'],
   demo: ['Forecast designs', 'Show me two layouts for my ski forecast.'],
-  guide: ['Workspace guide', 'How do I work with Codex in Gleam?'],
+  guide: ['Workspace guide', 'How do I work with Codex or Claude Code in Gleam?'],
   ideas: ['Trip ideas', 'How do I save an idea without sending it?'],
   iphone: ['Pair an iPhone', 'How do I pair my iPhone?'],
   launch: ['Launch video', 'Can you show me Gleam in a minute?'],
@@ -455,7 +455,9 @@ const prompts: Array<[Thread, RegExp]> = [
   ['guide', /guide|workspace|notes/i],
   ['iphone', /pair|set up.*iphone/i],
   ['setup', /set ?up|install|start/i],
+  ['iphone', /claude.*(?:phone|ios|mobile)|(?:phone|ios|mobile).*claude/i],
   ['phone', /phone|ios|mobile|store/i],
+  ['guide', /claude|codex/i],
   ['demo', /design|mock|layout/i],
   ['changes', /offline|code|changes|diff/i],
   ['review', /review/i],
@@ -601,8 +603,8 @@ function Reply({ go, id, metric }: { go: Go; id: Exclude<Thread, 'changes'>; met
         <>
           <h2>Think, Explore, Review.</h2>
           <p>
-            Compare designs, explore a forecast and restart a preview right in your Codex
-            conversation. Take the apps you make with you on iPhone.
+            Work with Codex or Claude Code on your Mac. Compare designs, explore reports and review
+            code in the chat. Pick up the conversation on your iPhone.
           </p>
           <div className="cover">
             <img alt="" src="/launch.jpg" />
@@ -672,14 +674,18 @@ function Reply({ go, id, metric }: { go: Go; id: Exclude<Thread, 'changes'>; met
     case 'guide':
       return (
         <article className="instructions">
-          <h2>Work with Codex</h2>
+          <h2>Work with Codex or Claude Code</h2>
+          <p>
+            Click the new chat icon beside a project. If you use both agents, choose one for this
+            conversation. You can change the default in <b>Settings → Model</b>.
+          </p>
           <h3>
             <a href="#ideas">Keep a plan beside your chat →</a>
           </h3>
           <p>
             Open a Markdown file from Notes and right-click its tab to pin it to the thread. Gleam
-            shares the path with Codex even when you hide Notes. Ask explicitly if you want Codex to
-            edit the file.
+            shares the path with your agent even when you hide Notes. Ask explicitly if you want it
+            to edit the file.
           </p>
           <h3>
             <a href="#demo">Review a design →</a>
@@ -723,9 +729,22 @@ function Reply({ go, id, metric }: { go: Go; id: Exclude<Thread, 'changes'>; met
             drag Gleam to Applications.
           </p>
           <p>
-            Gleam uses the <a href="https://developers.openai.com/codex/cli/">Codex CLI</a>. Run{' '}
-            <code>codex login</code> if you haven’t signed in, then open Gleam from Applications.
-            Your Codex conversations, models and settings are already there.
+            Gleam uses the agents you already have on your Mac. Sign in to either one in Terminal,
+            then open Gleam.
+          </p>
+          <ul>
+            <li>
+              <a href="https://developers.openai.com/codex/cli/">Codex</a> —{' '}
+              <code>codex login</code>
+            </li>
+            <li>
+              <a href="https://code.claude.com/docs/en/overview">Claude Code</a> —{' '}
+              <code>claude auth login</code>
+            </li>
+          </ul>
+          <p>
+            Your Codex chats appear automatically. To include existing Claude Code chats, turn on{' '}
+            <b>Show Claude Code chats started outside Gleam</b> in <b>Settings → Model</b>.
           </p>
           <a href="#guide">Explore the workspace →</a>
           <h3>Set up iPhone, hosting or Codex skills</h3>
@@ -742,7 +761,7 @@ function Reply({ go, id, metric }: { go: Go; id: Exclude<Thread, 'changes'>; met
           </p>
           <p>
             Enter your Void platform URL, choose a dedicated project and confirm the Gleam app URL.
-            Setup deploys your catalog to that project. Codex and the relay stay on your Mac.
+            Setup deploys your catalog to that project. Your agents and the relay stay on your Mac.
           </p>
           <p>
             You can also{' '}
@@ -775,8 +794,11 @@ function Reply({ go, id, metric }: { go: Go; id: Exclude<Thread, 'changes'>; met
           </p>
           <p>
             Choose an existing Void project or keep the catalog on your Mac behind a private HTTPS
-            gateway. Run <code>codex login</code> if needed. Keep the Mac awake and the relay
-            running for new requests.
+            gateway. Keep the Mac awake and the relay running for new requests.
+          </p>
+          <p>
+            New chats on iPhone use Codex. For Claude Code, start a chat in Gleam on your Mac, then
+            open the same chat on your phone.
           </p>
           <h3>Hosting on Linux</h3>
           <p>
@@ -791,7 +813,7 @@ function Reply({ go, id, metric }: { go: Go; id: Exclude<Thread, 'changes'>; met
           <p>
             For another device, open Settings → Connections → Pair device on your Mac, scan the QR
             code and compare the codes. Each device has its own permissions. Only pair a device you
-            trust. The relay can start Codex tasks and respond to approvals.
+            trust. The relay can send messages and respond to approvals.
           </p>
 
           <a href="#guide">Read the workspace guide →</a>
@@ -1120,7 +1142,7 @@ export function Home({ initial = 'welcome' }: { initial?: Thread } = {}) {
                       <h2>Keep a thought for later</h2>
                       <p>
                         In Gleam for Mac, one shortcut moves your draft to the top of your pinned
-                        note without sending it to Codex.
+                        note without sending it to your agent.
                       </p>
                       <div className="tryShortcut">
                         <button

@@ -26,14 +26,30 @@
 }
 .questionTitle {
   justify-content: space-between;
-  align-items: baseline;
+  align-items: flex-start;
   font-size: 14px;
+}
+.questionTitle strong {
+  flex: 1;
+  line-height: 22px;
+  padding-block: 4px;
+}
+.questionTitle .questionStep {
+  line-height: 30px;
 }
 .questionStep,
 .questionSource {
   flex: none;
   color: var(--mut);
   font-size: 12px;
+}
+.questionChecks {
+  display: grid;
+  gap: 12px;
+  padding: 8px;
+}
+.questionChecks .questionSource {
+  display: block;
 }
 .questionBody .nkzw-choices {
   margin-top: 8px;

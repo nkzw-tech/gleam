@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer as ipc, webUtils } from 'electron';
 import type { Gleam } from './bridge.ts';
 if (process.isMainFrame) {
   const bridge: Gleam = {
+    agents: (mode) => ipc.invoke('agents', mode),
     artifact: (path) => ipc.invoke('artifact', path),
     attachmentPath: async (file) => {
       const path = webUtils.getPathForFile(file);
@@ -35,6 +36,7 @@ if (process.isMainFrame) {
     mobileDevices: (action, value, mode) => ipc.invoke('mobileDevices', action, value, mode),
     mobileProjects: (projects) => ipc.invoke('mobileProjects', projects),
     mobileRelay: (enabled) => ipc.invoke('mobileRelay', enabled),
+    mobileThreads: (threads) => ipc.invoke('mobileThreads', threads),
     notes: (method, ...args) => ipc.invoke('notes', method, ...args),
     onClose: (handle) => {
       const flush = async () => ipc.send('close-ready', await handle().catch(() => false));

@@ -1,9 +1,17 @@
 export const bindings = {
+  branch: ['Branch chat', 'Mod+Alt+B'],
   capture: ['Move draft to pinned note', 'Mod+Alt+ArrowRight'],
   newChat: ['New chat', 'Mod+N'],
+  nextChat: ['Next chat', 'Mod+Alt+ArrowDown'],
+  nextUnread: ['Next unread chat', 'Mod+Alt+Shift+ArrowDown'],
+  notes: ['Toggle notes', 'Mod+Alt+N'],
+  previousChat: ['Previous chat', 'Mod+Alt+ArrowUp'],
+  previousUnread: ['Previous unread chat', 'Mod+Alt+Shift+ArrowUp'],
+  prompt: ['Focus prompt', 'Mod+L'],
   rename: ['Rename chat', 'Mod+Alt+R'],
   search: ['Search threads', 'Mod+P'],
   settings: ['Open settings', 'Mod+Comma'],
+  sidebar: ['Toggle project sidebar', 'Mod+\\'],
 } as const;
 export type Shortcut = keyof typeof bindings;
 export type Keymap = Partial<Record<Shortcut, string>>;
@@ -56,8 +64,16 @@ export function recordKeyCombo(e: Keys) {
   return [formatActiveModifiers(e), name].filter(Boolean).join('+');
 }
 export function binding(map: Keymap, key: Shortcut) {
-  return map[key] ?? bindings[key][1];
+  // A saved customization wins over a default added in a later release.
+  const fallback = bindings[key][1];
+  return map[key] ?? (Object.values(map).includes(fallback) ? '' : fallback);
 }
+const actions = Object.keys(bindings) as Array<Shortcut>;
+export function shortcutFor(e: Keys, map: Keymap) {
+  const combo = recordKeyCombo(e);
+  return combo ? actions.find((key) => binding(map, key) === combo) : undefined;
+}
+
 export function matches(e: Keys, map: Keymap, key: Shortcut) {
   const combo = binding(map, key);
   return !!combo && combo === recordKeyCombo(e);
@@ -135,7 +151,7 @@ export function parseBinding(raw: string, key: Shortcut, map: Keymap) {
   ) {
     return { error: 'This shortcut is reserved.' };
   }
-  for (const other of Object.keys(bindings) as Array<Shortcut>) {
+  for (const other of actions) {
     if (other !== key && binding(map, other) === value) {
       return { error: 'Already assigned to “' + bindings[other][0] + '”.' };
     }

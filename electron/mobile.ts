@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { CodexEvent, Request, CodexAPI } from '../codex/types.ts';
-import type { MobileProject } from './bridge.ts';
+import type { MobileProject, MobileThread } from './bridge.ts';
 
 const home = join(homedir(), '.gleam-mobile');
 const label = 'tech.nakazawa.gleam.relay';
@@ -63,7 +63,18 @@ export function desktopCompanion(
   refreshBlocker: (threadId: string) => void,
 ) {
   let projects: Array<MobileProject> = [];
+  let threads: Array<MobileThread> = [];
   const requests = new Map<string, Request>();
+  // Wake the paired relay for desktop-only changes, including local mockups.
+  // The notification carries no message content.
+  let revision = 0;
+  const watchers = new Set<() => void>();
+  function changed() {
+    revision++;
+    for (const wake of watchers) {
+      wake();
+    }
+  }
   const server = createServer(async (req, res) => {
     try {
       if (req.method !== 'POST') {
@@ -76,7 +87,27 @@ export function desktopCompanion(
           throw Error();
         }
       }
-      const { answer: response, blockerChanged, directory, threadId } = JSON.parse(body);
+      const { answer: response, blockerChanged, directory, threadId, watch } = JSON.parse(body);
+      if (typeof watch === 'number') {
+        if (watchers.size >= 8) {
+          res.end('{}');
+          return;
+        }
+        if (watch === revision) {
+          await new Promise<void>((resolve) => {
+            const wake = () => {
+              clearTimeout(timer);
+              watchers.delete(wake);
+              resolve();
+            };
+            const timer = setTimeout(wake, 25_000);
+            res.once('close', wake);
+            watchers.add(wake);
+          });
+        }
+        res.end(JSON.stringify({ revision }));
+        return;
+      }
       // Read from our local cache. The relay never supplies display text here.
       if (blockerChanged === true && typeof threadId === 'string') {
         refreshBlocker(threadId);
@@ -89,7 +120,7 @@ export function desktopCompanion(
           .filter((r) => !r.questions.some((q) => q.secret))
           .map((r) => r.threadId)
           .toArray();
-        res.end(JSON.stringify({ projects, waiting }));
+        res.end(JSON.stringify({ projects, revision, threads, waiting }));
         return;
       }
       const current = [...requests.values()].filter(
@@ -108,6 +139,8 @@ export function desktopCompanion(
           throw Error();
         }
         await answer({ approve: response.approve, id: request.id });
+      } else if (response.dismiss === true) {
+        await answer({ dismiss: true, id: request.id });
       } else {
         const entries = request.questions.map((q) => {
           const value = response.answers?.[q.id];
@@ -126,6 +159,7 @@ export function desktopCompanion(
   return {
     close() {
       if (server.listening) {
+        changed();
         server.close();
       }
     },
@@ -135,10 +169,19 @@ export function desktopCompanion(
       }
       if (next) {
         let bytes = 0;
-        projects = next.map(({ artwork, id, name, template, tint }) => {
+        projects = next.map(({ artwork, id, local, name, removed, template, tint }) => {
           bytes += artwork?.length ?? 0;
-          return { artwork: bytes < 320_000 ? artwork : undefined, id, name, template, tint };
+          return {
+            artwork: bytes < 320_000 ? artwork : undefined,
+            id,
+            local,
+            name,
+            removed,
+            template,
+            tint,
+          };
         });
+        changed();
       }
       return true;
     },
@@ -151,15 +194,24 @@ export function desktopCompanion(
       });
       server.listen(join(home, 'desktop-' + process.pid + '.sock'));
     },
+    threads(next: Array<MobileThread>) {
+      if (server.listening) {
+        threads = next;
+        changed();
+      }
+    },
     update(event: CodexEvent) {
       if (event.type === 'request') {
         requests.set(event.request.id, event.request);
+        changed();
       }
       if (event.type === 'resolved') {
         requests.delete(event.id);
+        changed();
       }
       if (event.type === 'disconnected') {
         requests.clear();
+        changed();
       }
     },
   };

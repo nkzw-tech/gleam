@@ -16,6 +16,7 @@ type Signal = {
 // Persist only outstanding reasons, never transcripts or streamed deltas.
 export class Blockers {
   private db?: DatabaseSync;
+  private dismissed = new Set<string>();
   private pending = new Map<string, { id: string; reason?: string }>();
   private fallback = new Map<string, { goal: boolean; reason: string; turn: string }>();
 
@@ -26,12 +27,34 @@ export class Blockers {
         chmodSync(path, 0o600);
       }
       db.exec(`PRAGMA busy_timeout=100;
+        CREATE TABLE IF NOT EXISTS dismissed_questions (id TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS blockers (
           id TEXT PRIMARY KEY, turn TEXT NOT NULL, reason TEXT NOT NULL, goal INTEGER NOT NULL
         )`);
       this.db = db;
     } catch {
       // A profile without a writable cache must still be able to chat.
+    }
+  }
+
+  // The ID contains only the thread and item IDs, never the question or answer.
+  dismissQuestion(id: string) {
+    this.dismissed.add(id);
+    try {
+      this.db?.prepare('INSERT OR IGNORE INTO dismissed_questions VALUES (?)').run(id);
+    } catch {
+      // Keep the dismissal for this session when the cache is unavailable.
+    }
+  }
+
+  questionDismissed(id: string) {
+    if (this.dismissed.has(id)) {
+      return true;
+    }
+    try {
+      return !!this.db?.prepare('SELECT 1 FROM dismissed_questions WHERE id=?').get(id);
+    } catch {
+      return false;
     }
   }
 

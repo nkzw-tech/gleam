@@ -8,6 +8,7 @@ import { GitBranchIcon } from '@phosphor-icons/react/GitBranch';
 import { PencilSimpleIcon } from '@phosphor-icons/react/PencilSimple';
 import { TrashIcon } from '@phosphor-icons/react/Trash';
 import type { ReactElement } from 'react';
+import { shortcutLabel, type Keymap } from './shortcuts.ts';
 export function Icon({
   className = '',
   disabled,
@@ -61,14 +62,24 @@ export function Swatches({
     </div>
   );
 }
-export function chatItems(unread: boolean, shortcut?: string) {
+export function chatItems(unread: boolean, shortcuts?: Keymap) {
   return [
     unread
       ? { icon: <EnvelopeSimpleOpenIcon />, label: 'Mark as read', value: 'read' }
       : { icon: <EnvelopeSimpleIcon />, label: 'Mark as unread', value: 'unread' },
-    { icon: <PencilSimpleIcon />, label: 'Rename chat', shortcut, value: 'rename' },
+    {
+      icon: <PencilSimpleIcon />,
+      label: 'Rename chat',
+      shortcut: shortcuts && shortcutLabel(shortcuts, 'rename'),
+      value: 'rename',
+    },
     { icon: <FoldersIcon />, label: 'Move to project', value: 'move' },
-    { icon: <GitBranchIcon />, label: 'Branch chat', value: 'branch' },
+    {
+      icon: <GitBranchIcon />,
+      label: 'Branch chat',
+      shortcut: shortcuts && shortcutLabel(shortcuts, 'branch'),
+      value: 'branch',
+    },
     { icon: <ArchiveIcon />, label: 'Archive chat', separatorBefore: true, value: 'archive' },
     { icon: <TrashIcon />, label: 'Delete chat', tone: 'danger' as const, value: 'delete' },
   ];
@@ -76,19 +87,19 @@ export function chatItems(unread: boolean, shortcut?: string) {
 export function Title({
   action,
   name,
-  renameShortcut,
+  shortcuts,
   unread,
 }: {
   action: (key: string) => void;
   name: string;
-  renameShortcut: string;
+  shortcuts: Keymap;
   unread: boolean;
 }) {
   return (
     <DropdownMenu
       action={action}
       className="chatActions"
-      items={chatItems(unread, renameShortcut)}
+      items={chatItems(unread, shortcuts)}
       label="Chat actions"
       trigger={
         <button className="chatTitle flat" title={name} type="button">

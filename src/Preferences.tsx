@@ -21,17 +21,20 @@ import { SparkleIcon } from '@phosphor-icons/react/Sparkle';
 import { TrashIcon } from '@phosphor-icons/react/Trash';
 import { XIcon } from '@phosphor-icons/react/X';
 import { useEffect, useRef, useState } from 'react';
-import type { Model, Thread } from '../codex/types.ts';
+import type { Thread } from '../codex/types.ts';
 import { Wordmark } from './Brand.tsx';
 import { Connections } from './Connections.tsx';
+import { chatSelection, isClaude, newChatChoices, selection } from './models.ts';
 import { Shortcuts } from './ShortcutsPanel.tsx';
 import { SkillsPanel } from './SkillsPanel.tsx';
 import {
+  chooseAgents,
   remove,
   rpc,
   reportError,
   restore,
   settings,
+  setClaudeHistory,
   updateThread,
   upsert,
   useWorkspace,
@@ -53,26 +56,19 @@ const efforts = new Map(
     xhigh: 'Extra high',
   }),
 );
-export function selection(models: Array<Model>, value?: Selection) {
-  const model =
-    models.find((m) => m.id === value?.id) ?? models.find((m) => m.isDefault) ?? models[0];
-  if (!model) {
-    return;
-  }
-  return {
-    effort: value && model.efforts.includes(value.effort) ? value.effort : model.defaultEffort,
-    fast: model.fast && !!value?.fast,
-    id: model.id,
-  };
-}
 function ModelControls({
+  threadId,
   update,
   value,
 }: {
+  threadId?: string;
   update: (value: Selection) => void;
   value?: Selection;
 }) {
-  const { models } = useWorkspace();
+  const { models: all } = useWorkspace();
+  const claude = isClaude(threadId ?? selection(all, value)?.id ?? '');
+  const choices = newChatChoices(all, value);
+  const models = all.filter((m) => isClaude(m.id) === claude);
   const chosen = selection(models, value);
   if (!chosen) {
     return <p>No models available.</p>;
@@ -95,6 +91,17 @@ function ModelControls({
   );
   return (
     <div className="modelControls">
+      {!threadId && choices && (
+        <div className="modelChoice">
+          <span>New chats</span>
+          <SegmentedControl
+            label="New chats"
+            onChange={(id) => update(selection(all.filter((m) => m.id === id))!)}
+            options={choices}
+            value={chosen.id}
+          />
+        </div>
+      )}
       <div className="modelChoice">
         <span>Model</span>
         <AdaptiveSelect
@@ -117,25 +124,27 @@ function ModelControls({
           />
         </div>
       )}
-      <Switch
-        checked={chosen.fast}
-        disabled={!model.fast}
-        label={
-          <span className="speedLabel">
-            <LightningIcon weight={chosen.fast ? 'fill' : 'regular'} />
-            1.5× speed
-          </span>
-        }
-        onChange={(fast) => update({ ...chosen, fast })}
-      />
+      {!claude && (
+        <Switch
+          checked={chosen.fast}
+          disabled={!model.fast}
+          label={
+            <span className="speedLabel">
+              <LightningIcon weight={chosen.fast ? 'fill' : 'regular'} />
+              1.5× speed
+            </span>
+          }
+          onChange={(fast) => update({ ...chosen, fast })}
+        />
+      )}
     </div>
   );
 }
 export function ThreadModel({ chat }: { chat: Chat }) {
   const { models, preferences } = useWorkspace();
   const [open, toggle] = useState(false);
-  const value = selection(models, chat.override ?? preferences.model);
-  if (!value || !preferences.modelOverrides) {
+  const value = chatSelection(models, chat, preferences);
+  if (!preferences.modelOverrides || !value) {
     return null;
   }
   const model = models.find((m) => m.id === value.id)!;
@@ -168,7 +177,11 @@ export function ThreadModel({ chat }: { chat: Chat }) {
         <i />
         <Icon icon={<XIcon />} label="Close picker" onClick={() => toggle(false)} />
       </div>
-      <ModelControls update={(override) => updateThread(chat.id, { override })} value={value} />
+      <ModelControls
+        threadId={chat.id}
+        update={(override) => updateThread(chat.id, { override })}
+        value={value}
+      />
       <Button
         disabled={!chat.override}
         onClick={() => {
@@ -186,7 +199,7 @@ const options = [
   { icon: <SparkleIcon />, label: 'Appearance', value: 'appearance' },
   { icon: <CommandIcon />, label: 'Shortcuts', value: 'shortcuts' },
   { icon: <ChatsIcon />, label: 'Chat', value: 'chat' },
-  { icon: <CpuIcon />, label: 'Model', value: 'model' },
+  { icon: <CpuIcon />, label: 'Agents', value: 'model' },
   { icon: <LightningIcon />, label: 'Skill picker', value: 'skills' },
   { icon: <GitDiffIcon />, label: 'Reviews', value: 'review' },
   { icon: <FolderIcon />, label: 'Projects', value: 'projects' },
@@ -562,7 +575,8 @@ function MobileSettings() {
 }
 
 export function Preferences({ close }: { close: () => void }) {
-  const { preferences: p } = useWorkspace();
+  const { agents, claudeHistory, loading, models, preferences: p } = useWorkspace();
+  const onlyClaude = models.length > 0 && models.every((m) => isClaude(m.id));
   const [section, show] = useState('appearance');
   return (
     <Dialog
@@ -579,7 +593,7 @@ export function Preferences({ close }: { close: () => void }) {
       <Settings
         actions={<Icon icon={<XIcon />} label="Close settings" onClick={close} />}
         onChange={show}
-        sections={options}
+        sections={onlyClaude ? options.filter((option) => option.value !== 'skills') : options}
         value={section}
       >
         {section === 'skills' ? (
@@ -630,6 +644,33 @@ export function Preferences({ close }: { close: () => void }) {
               </>
             ) : section === 'model' ? (
               <>
+                {agents && !agents.remote && (
+                  <div className="overrideOption">
+                    <div className="modelChoice">
+                      <span>Use on this Mac</span>
+                      <SegmentedControl
+                        disabled={loading}
+                        label="Agents on this Mac"
+                        onChange={(mode) =>
+                          void chooseAgents(
+                            mode === 'codex' || mode === 'claude' ? mode : 'auto',
+                          ).catch(reportError)
+                        }
+                        options={[
+                          { label: 'Automatic', value: 'auto' },
+                          { disabled: !agents.codex, label: 'Codex', value: 'codex' },
+                          { disabled: !agents.claude, label: 'Claude Code', value: 'claude' },
+                        ]}
+                        value={agents.mode}
+                      />
+                    </div>
+                    <p>
+                      {agents.mode === 'auto'
+                        ? 'Automatic uses all installed agents.'
+                        : 'Chats from the other agent stay saved and hidden.'}
+                    </p>
+                  </div>
+                )}
                 <ModelControls update={(model) => settings({ model })} value={p.model} />
                 <div className="overrideOption">
                   <Switch
@@ -639,6 +680,13 @@ export function Preferences({ close }: { close: () => void }) {
                   />
                   <p>Show the model picker in the composer.</p>
                 </div>
+                {claudeHistory !== undefined && (
+                  <Switch
+                    action={(enabled) => setClaudeHistory(enabled).catch(reportError)}
+                    checked={claudeHistory}
+                    label="Show Claude Code chats started outside Gleam"
+                  />
+                )}
               </>
             ) : section === 'review' ? (
               <>
@@ -673,26 +721,28 @@ export function Preferences({ close }: { close: () => void }) {
               </>
             ) : (
               <>
-                <div className="settingLine">
-                  <div className="sendKeys">
-                    While Codex works
-                    <span>
-                      <kbd>Enter</kbd> {p.delivery === 'queue' ? 'queues' : 'steers'} ·{' '}
-                      <kbd>⌘Enter</kbd> {p.delivery === 'queue' ? 'steers' : 'queues'}
-                    </span>
+                {!onlyClaude && (
+                  <div className="settingLine">
+                    <div className="sendKeys">
+                      While Codex works
+                      <span>
+                        <kbd>Enter</kbd> {p.delivery === 'queue' ? 'queues' : 'steers'} ·{' '}
+                        <kbd>⌘Enter</kbd> {p.delivery === 'queue' ? 'steers' : 'queues'}
+                      </span>
+                    </div>
+                    <SegmentedControl
+                      label="Enter while busy"
+                      onChange={(value) =>
+                        settings({ delivery: value === 'queue' ? 'queue' : 'steer' })
+                      }
+                      options={[
+                        { label: 'Queue', value: 'queue' },
+                        { label: 'Steer', value: 'steer' },
+                      ]}
+                      value={p.delivery}
+                    />
                   </div>
-                  <SegmentedControl
-                    label="Enter while busy"
-                    onChange={(value) =>
-                      settings({ delivery: value === 'queue' ? 'queue' : 'steer' })
-                    }
-                    options={[
-                      { label: 'Queue', value: 'queue' },
-                      { label: 'Steer', value: 'steer' },
-                    ]}
-                    value={p.delivery}
-                  />
-                </div>
+                )}
                 <div className="settingLine">
                   Move drafts to pinned note
                   <SegmentedControl

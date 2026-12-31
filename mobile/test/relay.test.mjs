@@ -359,6 +359,53 @@ void test('desktop appearance only enriches existing projects and never sends th
   assert.ok(!JSON.stringify(result).includes('/private/path'));
 });
 
+void test('the phone follows desktop project assignments, removals and thread order', async (t) => {
+  const { routes, thread } = fixture(t);
+  const { conversationDirectory } = await import('../messages.mjs');
+  const local = '22345678-abcd-4567-abcd-123456789abc';
+  const hidden = '32345678-abcd-4567-abcd-123456789abc';
+  const roots = [{ path: '/private/shared' }];
+  const directory = await conversationDirectory(
+    async (method) => ({
+      data:
+        method === 'project/list'
+          ? [
+              { id: thread, name: 'Code', roots },
+              { id: hidden, name: 'Removed', roots },
+            ]
+          : [
+              { cwd: roots[0].path, id: 'new', preview: 'New idea\nMore details' },
+              { id: 'second', projectId: thread },
+              { id: 'first' },
+              { id: 'gone', projectId: hidden },
+            ],
+    }),
+    routes,
+    [
+      { id: local, local: true, name: 'Plans' },
+      { id: hidden, removed: true },
+    ],
+    [
+      { id: 'first', projectID: local },
+      { id: 'second', projectID: local },
+    ],
+  );
+  assert.deepEqual(
+    directory.projects.map((p) => p.name),
+    ['Plans', 'Code'],
+  );
+  assert.deepEqual(
+    directory.threads.map((t) => [t.id, t.project]),
+    [
+      ['new', ''],
+      ['first', 'Plans'],
+      ['second', 'Code'],
+    ],
+  );
+  assert.equal(directory.threads[0].title, 'New idea');
+  assert.ok(!JSON.stringify(directory).includes('/private/shared'));
+});
+
 void test('unassigned chats use the Mac home without looking up or assigning a project', async (t) => {
   const { db, routes, thread } = fixture(t);
   const { homedir } = await import('node:os');
@@ -393,4 +440,77 @@ void test('unassigned chats use the Mac home without looking up or assigning a p
   assert.equal(routes.created(event.receipt), thread);
   await deliver(routes, event, rpc, key);
   assert.deepEqual(calls, ['thread/start', 'turn/start']);
+});
+
+void test('Claude delivery requires a paired device, running host and listed thread and deduplicates receipts', async (t) => {
+  const { db, routes, thread } = fixture(t);
+  const key = randomBytes(32);
+  const id = 'claude:' + thread;
+  const nonce = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', key, nonce);
+  cipher.setAAD(Buffer.from('gleam-message-v1'));
+  const sealed = Buffer.concat([
+    nonce,
+    cipher.update(JSON.stringify({ text: 'test message', thread: id })),
+    cipher.final(),
+    cipher.getAuthTag(),
+  ]).toString('base64');
+  db.message({ sealed });
+  const [event] = db.pending();
+  await assert.rejects(deliver(routes, event, assert.fail, randomBytes(32), assert.fail));
+  assert.equal(await deliver(routes, event, assert.fail, key), undefined);
+  assert.equal(
+    await deliver(routes, event, assert.fail, key, async () => ({ threads: [] })),
+    undefined,
+  );
+  let sent = 0;
+  const call = async (method, p) => {
+    assert.equal(p.threadId, id);
+    if (method === 'list') {
+      return { threads: [{ id }] };
+    }
+    assert.equal(method, 'phoneSend');
+    assert.equal(p.receipt, event.receipt);
+    assert.equal(p.text, 'test message');
+    assert.ok(p.context.startsWith('[Gleam iPhone'));
+    sent++;
+  };
+  assert.equal(await deliver(routes, event, assert.fail, key, call), 'started');
+  assert.equal(await deliver(routes, event, assert.fail, key, call), 'started');
+  assert.equal(sent, 1);
+});
+
+void test('Claude directory merges projects without exposing provider metadata or children', async (t) => {
+  const { routes, thread } = fixture(t);
+  const { conversationDirectory } = await import('../messages.mjs');
+  const id = 'claude:' + thread;
+  const project = '12345678-abcd-4567-abcd-123456789def';
+  const claude = {
+    active: true,
+    cwd: '/private',
+    id,
+    projectId: project,
+    readState: { firstUnread: {}, revision: 'v1' },
+    title: 'Topic',
+    updatedAt: 9000,
+  };
+  const result = await conversationDirectory(
+    async () => ({ data: [] }),
+    routes,
+    [{ id: project, local: true, name: 'Project' }],
+    [],
+    [claude, { ...claude, id: id + ':agent' }],
+  );
+  assert.deepEqual(result.threads, [
+    {
+      active: true,
+      id,
+      project: 'Project',
+      projectID: project,
+      readRevision: 'v1',
+      title: 'Topic',
+      unread: true,
+      updated: 9,
+    },
+  ]);
 });

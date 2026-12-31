@@ -19,6 +19,7 @@ import {
 } from 'react';
 import type { Mention, Skill } from '../codex/types.ts';
 import { readNotes } from '../notes/state.ts';
+import { isClaude } from './models.ts';
 import { pickerSkills } from './skillVisibility.ts';
 import { foldersFor, projectFor, rpc, save, stored, useWorkspace, type Chat } from './state.ts';
 import './mentions.css';
@@ -223,6 +224,10 @@ export function useMentions(
         );
       };
       if (prefix[0] === '$') {
+        if (isClaude(t.id)) {
+          publish([]);
+          return;
+        }
         void skills(t.cwd).then(
           (data) =>
             publish(

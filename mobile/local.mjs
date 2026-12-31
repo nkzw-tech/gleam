@@ -30,6 +30,7 @@ export async function serve(config) {
     new Routes(config.directory),
     undefined,
     currentAgent() === 'primary' ? Buffer.from(config.keys.key, 'base64') : null,
+    config.local,
   );
   channel.once('exit', () => {
     server.close();

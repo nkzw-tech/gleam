@@ -1,4 +1,4 @@
-import { cp, mkdir } from 'node:fs/promises';
+import { cp, mkdir, writeFile } from 'node:fs/promises';
 import { build } from 'esbuild';
 const base = {
   bundle: true,
@@ -13,6 +13,15 @@ await Promise.all([
     entryPoints: ['electron/searchWorker.ts'],
     format: 'esm',
     outfile: 'dist/search.mjs',
+  }),
+  build({
+    ...base,
+    banner: {
+      js: "import {createRequire} from 'node:module'; const require=createRequire(import.meta.url);",
+    },
+    entryPoints: ['claude/host.ts'],
+    format: 'esm',
+    outfile: 'dist/claude.mjs',
   }),
   build({
     ...base,
@@ -34,3 +43,6 @@ await Promise.all([
     cp('node_modules/@nkzw/design/skills', 'dist/skills', { dereference: true, recursive: true }),
   ),
 ]);
+await mkdir('dist/claude-plugin/.claude-plugin', { recursive: true });
+await writeFile('dist/claude-plugin/.claude-plugin/plugin.json', JSON.stringify({ name: 'gleam' }));
+await cp('dist/skills', 'dist/claude-plugin/skills', { recursive: true });

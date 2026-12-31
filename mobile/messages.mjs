@@ -1,5 +1,6 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { basename } from 'node:path';
+import { previewTitle } from '../codex/protocol.ts';
 import { feedbackReceipt, messageReceipt } from './catalog.mjs';
 
 // CryptoKit's combined AES.GCM representation is nonce, ciphertext, then tag.
@@ -12,6 +13,10 @@ export function sealDirectory(threads, key) {
   return Buffer.concat([nonce, data, cipher.final(), cipher.getAuthTag()]).toString('base64');
 }
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
+/** @param {unknown} id */
+export function isClaude(id) {
+  return typeof id === 'string' && id.startsWith('claude:') && uuid.test(id.slice(7));
+}
 /** @param {string} sealed @param {Buffer} key @param {string} purpose */
 function open(sealed, key, purpose) {
   const bytes = Buffer.from(sealed, 'base64');
@@ -34,7 +39,10 @@ function open(sealed, key, purpose) {
   if (value.thread === 'new:unassigned') {
     return value;
   }
-  if (typeof value.thread !== 'string' || !uuid.test(value.thread.replace(/^new:/, ''))) {
+  if (
+    typeof value.thread !== 'string' ||
+    (!isClaude(value.thread) && !uuid.test(value.thread.replace(/^new:/, '')))
+  ) {
     throw Error('Invalid destination.');
   }
   return value;
@@ -96,26 +104,66 @@ export async function listProjects(rpc) {
   return projects;
 }
 
-/** @param {import('./contracts.ts').RPC} rpc @param {import('./routes.mjs').Routes} routes @param {import("./contracts.ts").Metadata[]} [metadata] */
-export async function conversationDirectory(rpc, routes, metadata = []) {
-  const projects = await listProjects(rpc);
+/** @param {import('./contracts.ts').RPC} rpc @param {import('./routes.mjs').Routes} routes @param {import("./contracts.ts").Metadata[]} [metadata] @param {import("./contracts.ts").DesktopThread[]} [rows] @param {import("../codex/types.ts").Thread[]} [claude] */
+export async function conversationDirectory(rpc, routes, metadata = [], rows = [], claude = []) {
+  const removed = new Set(metadata.filter((p) => p.removed).map((p) => p.id));
+  const projects = (await listProjects(rpc)).filter((p) => !removed.has(p.id));
+  // Local groups have no Codex project or workspace roots. They are only
+  // for organizing existing conversations, never for routing new turns.
+  for (const p of metadata) {
+    if (p.local && p.name && uuid.test(p.id) && !projects.some((project) => project.id === p.id)) {
+      projects.push({ id: p.id, name: p.name, roots: [] });
+    }
+  }
   // Older desktop conversations keep their project membership outside the app server.
   const desktop = await import('../codex/desktop.ts').catch(() => null);
   const assigned = desktop?.desktopProjects();
   // Snapshot before reading status so a concurrent start cannot match an older idle row.
   const started = routes.recentStarts();
-  const threads = await listThreads(rpc, undefined, (t) => {
-    const id = t.projectId ?? assigned?.(t);
-    if (id) {
-      return projects.find((p) => p.id === id);
+  const order = new Map(rows.map((row, index) => [row.id, { index, project: row.projectID }]));
+  const hidden = new Set();
+  const listed = await listThreads(rpc, undefined, (t) => {
+    const id = t.projectId ?? order.get(t.id)?.project ?? assigned?.(t);
+    if (id && removed.has(id)) {
+      hidden.add(t.id);
     }
-    if (!assigned) {
-      const matches = projects.filter((p) => p.roots.some((r) => r.path === t.cwd));
-      if (matches.length === 1) {
-        return matches[0];
+    return projects.find((p) => p.id === id);
+  });
+  for (const t of claude) {
+    if (!isClaude(t.id) || t.parentId) {
+      continue;
+    }
+    const projectID = t.projectId ?? order.get(t.id)?.project;
+    if (projectID && removed.has(projectID)) {
+      continue;
+    }
+    const project = projects.find((p) => p.id === projectID);
+    listed.push({
+      active: t.active,
+      id: t.id,
+      project: project?.name ?? '',
+      projectID: project?.id,
+      readRevision: t.readState?.revision,
+      title: t.title,
+      unread: t.readState ? !!t.readState.firstUnread : undefined,
+      updated: Math.floor(t.updatedAt / 1000),
+    });
+  }
+  if (claude.length) {
+    listed.sort((a, b) => b.updated - a.updated);
+  }
+  const threads = listed.filter((t) => !hidden.has(t.id));
+  // Preserve the positions of new and older chats outside the desktop page.
+  if (order.size) {
+    const shared = threads.filter((t) => order.has(t.id));
+    shared.sort((a, b) => (order.get(a.id)?.index ?? 0) - (order.get(b.id)?.index ?? 0));
+    let next = 0;
+    for (const [i, t] of threads.entries()) {
+      if (order.has(t.id)) {
+        threads[i] = shared[next++];
       }
     }
-  });
+  }
   const style = new Map(metadata.map((row, index) => [row.id, { ...row, index }]));
   projects.sort(
     (a, b) => (style.get(a.id)?.index ?? Infinity) - (style.get(b.id)?.index ?? Infinity),
@@ -133,11 +181,12 @@ export async function conversationDirectory(rpc, routes, metadata = []) {
     ),
     created: routes.chats(),
     origins: routes.origins(),
-    projects: projects.map(({ id, name }) => {
+    projects: projects.map(({ id, name, roots }) => {
       const meta = style.get(id);
       return meta
         ? {
             artwork: meta.artwork,
+            ...(!roots.length && { local: true }),
             id,
             name: meta.name || name,
             template: meta.template,
@@ -175,7 +224,7 @@ export async function listThreads(rpc, id, projectFor) {
         project: project?.name ?? (projectFor ? '' : t.cwd ? basename(t.cwd) : ''),
         projectID: project?.id,
         readRevision: page.readStates?.[t.id]?.revision,
-        title: t.name?.trim() || 'Untitled conversation',
+        title: t.name?.trim() || previewTitle(t.preview ?? '') || 'New chat',
         unread: page.readStates?.[t.id] ? !!page.readStates[t.id].firstUnread : undefined,
         updated: t.updatedAt,
       });

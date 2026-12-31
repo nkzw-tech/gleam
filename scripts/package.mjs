@@ -19,6 +19,8 @@ const dist = join(root, 'dist');
 for (const filename of [
   'index.html',
   'main.mjs',
+  'claude.mjs',
+  'claude-plugin',
   'search.mjs',
   'preload.cjs',
   'review/frame.html',

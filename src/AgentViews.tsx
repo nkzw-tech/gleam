@@ -15,6 +15,7 @@ import { pendingBrowserTitle } from '../codex/browser.ts';
 import type { Agent, Item, Thread } from '../codex/types.ts';
 import { Command } from './Activity.tsx';
 import { ChatMarkdown } from './ChatMarkdown.tsx';
+import { isClaude } from './models.ts';
 import { running } from './state.ts';
 import './agents.css';
 
@@ -236,7 +237,7 @@ function AgentDetail({
         >
           <span className="agentAskLabel">Ask about this</span>
         </Button>
-        {thread?.active && thread.turnId && (
+        {!isClaude(threadId) && thread?.active && thread.turnId && (
           <>
             <Button aria-expanded={steer} onClick={() => setSteer(!steer)}>
               Steer

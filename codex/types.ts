@@ -55,6 +55,7 @@ export type Thread = {
 export type Question = {
   descriptions?: Array<string | undefined>;
   id: string;
+  multiSelect?: boolean;
   options: Array<string>;
   secret?: boolean;
   text: string;
@@ -85,7 +86,7 @@ export type CodexEvent =
   | { agent: Agent; threadId: string; type: 'agent' }
   | { request: Request; threadId: string; type: 'request' }
   | { id: string; threadId: string; type: 'resolved' }
-  | { error: string; type: 'disconnected' }
+  | { error: string; provider?: 'claude'; type: 'disconnected' }
   | { type: 'connected' };
 
 type ID = { threadId: string };
@@ -122,6 +123,7 @@ export type CodexAPI = {
   archive: RPC<ID, void>;
   assign: RPC<ID & { projectId: string | null }, void>;
   branch: RPC<ID & Folders & { lastTurnId?: string; projectId?: string | null }, Thread>;
+  claudeHistory: RPC<{ enabled?: boolean }, boolean>;
   create: RPC<Folders & { cwd: string; model?: string; projectId?: string }, Thread>;
   delete: RPC<ID, void>;
   findFiles: RPC<{ query: string; roots: Array<string> }, Array<string>>;
@@ -133,6 +135,7 @@ export type CodexAPI = {
   list: RPC<
     {
       archived?: boolean;
+      claudeOnly?: boolean;
       cursor?: string;
       limit?: number;
       parentId?: string;
@@ -149,7 +152,12 @@ export type CodexAPI = {
   rename: RPC<ID & { title: string }, void>;
   requests: RPC<Record<string, never>, Array<Request>>;
   respond: RPC<
-    { answers?: Record<string, string>; approve?: boolean | 'session'; id: string },
+    {
+      answers?: Record<string, string>;
+      approve?: boolean | 'session';
+      dismiss?: boolean;
+      id: string;
+    },
     void
   >;
   restore: RPC<ID, void>;

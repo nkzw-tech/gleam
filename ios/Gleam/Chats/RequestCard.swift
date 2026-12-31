@@ -8,10 +8,10 @@ struct RequestCard: View {
     @State private var answers = [String: String]()
     @State private var confirm = false
 
-    private func respond(_ approval: Bool? = nil) {
+    private func respond(_ approval: Bool? = nil, dismiss: Bool = false) {
         let query = ChatQuery(
             thread: thread, action: "respond", requestID: request.id,
-            approve: approval, answers: approval == nil ? answers : nil)
+            dismiss: dismiss, approve: approval, answers: approval == nil && !dismiss ? answers : nil)
         Task { if await timeline.perform(query) { refresh() } }
     }
 
@@ -32,7 +32,18 @@ struct RequestCard: View {
                     }
             } else {
                 ForEach(request.questions) { question in
-                    Text(question.text).font(.headline)
+                    HStack(alignment: .top) {
+                        Text(question.text).font(.headline)
+                        Spacer()
+                        if question.id == request.questions.first?.id {
+                            Button { respond(dismiss: true) } label: {
+                                Image(systemName: "xmark").frame(width: 32, height: 32)
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel(request.questions.count == 1 ? "Dismiss question" : "Dismiss questions")
+                        }
+                    }
                     ForEach(question.options.indices, id: \.self) { index in
                         let option = question.options[index]
                         Button {

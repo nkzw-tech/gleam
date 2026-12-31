@@ -19,6 +19,15 @@ Keep these states distinct in the UI and in tests. A retry after a lost connecti
 - **The host** stores the catalog, revisions, receipts and queued messages. Chat payloads are sealed between paired endpoints. The host can read published artifacts, review data and routing metadata. Choose a host you trust.
 - **The iPhone shell** owns navigation, chats, pairing, downloads, drafts and delivery. Scope local state to the host and paired agent. Keep personal apps, content and credentials out of the binary.
 
+## Local Claude Code sessions
+
+The desktop client routes `claude:<session UUID>` to a separate local host over a private Unix socket. Only a new chat can choose its provider. Codex remains responsible for its own IDs. The renderer receives the same thread, item, request and event shapes from both providers.
+
+- The host keeps one CLI process per live Claude session. Opening a transcript is a read. The first send starts or resumes the installed CLI with the bundled skills. Pending questions and active turns survive closing the desktop window or quitting Gleam while the host stays alive. A machine restart ends those processes.
+- Claude Code owns the transcript. The SDK's filesystem helpers read, fork and manage it. The host keeps project assignments, model choices, draft chat metadata, read revisions, history visibility and phone receipts in `Claude/state.sqlite` in the Gleam profile. Message search uses the same local index as Codex.
+- A paired primary Mac relay can attach to an existing socket. It checks the selected thread against the visible catalog and forwards a limited set of chat actions. A phone send reserves its receipt before writing to the CLI. Retrying an accepted receipt returns its original turn. An uncertain write is never silently replayed.
+- Claude permission requests use the CLI's manual mode. The host maps recognized tool prompts and questions to Gleam cards, rejects unsupported requests and keeps raw tool inputs and control frames out of the renderer.
+
 ## Desktop search
 
 Codex owns the history. Search runs on demand, without startup or periodic scans. It must never start or steer a turn. Gleam reads the thread catalog through `thread/list` and pages through changed histories with `thread/turns/list`. A separate read-only client requests turn summaries with deferred images. Background reads are sequential and yield between pages. A failure on that connection must never disconnect live turns or replay a submission. Each completed thread replaces its cached messages in a transaction. Completion and title events mark chats for refresh on the next search. A full scan reconciles external changes and only prunes missing threads after both the active and archived catalogs finish.

@@ -5,6 +5,7 @@ import {
   Dialog,
   DropdownMenu,
   SearchField,
+  SegmentedControl,
   TextField,
   TextShimmer,
   Tooltip,
@@ -38,13 +39,14 @@ import {
   type KeyboardEvent,
 } from 'react';
 import { Wordmark } from './Brand.tsx';
+import { isClaude, newChatChoices, providerFor, selection } from './models.ts';
 import { ungrouped } from './projects.ts';
 import { ResizableSidebar } from './ResizableSidebar.tsx';
 import { shortcutLabel } from './shortcuts.ts';
 import {
   attempt,
   isUnread,
-  running,
+  workingOn,
   rpc,
   fromThread,
   includeThread,
@@ -159,9 +161,12 @@ export function ProjectDialog({
   edit,
 }: {
   close: () => void;
-  created: (p: Project) => void;
+  created: Navigation['newChat'];
   edit: Edit;
 }) {
+  const { models, preferences } = useWorkspace();
+  const choices = newChatChoices(models, preferences.model);
+  const [model, chooseModel] = useState<string>();
   const [p, update] = useState(edit.project);
   const [error, setError] = useState('');
   const { kind } = edit;
@@ -186,7 +191,7 @@ export function ProjectDialog({
         const next = { ...p, name: p.name.trim(), removed: kind === 'remove' };
         upsert(next);
         if (kind === 'create') {
-          created(next);
+          created(next, model);
         }
         close();
       }}
@@ -210,7 +215,11 @@ export function ProjectDialog({
       tone={kind === 'remove' ? 'danger' : 'neutral'}
     >
       {kind === 'remove' ? (
-        <p>Keep its chats in Codex and restore the project from Settings.</p>
+        <p>
+          {models.some((m) => isClaude(m.id))
+            ? 'Keep its chats and restore the project from Settings.'
+            : 'Keep its chats in Codex and restore the project from Settings.'}
+        </p>
       ) : folders ? (
         <>
           {kind === 'create' && (
@@ -237,6 +246,18 @@ export function ProjectDialog({
           <Button action={choose} icon={<FoldersIcon />}>
             Choose folders
           </Button>
+          {kind === 'create' && choices && (
+            <div className="row">
+              First chat
+              <i />
+              <SegmentedControl
+                label="First chat"
+                onChange={chooseModel}
+                options={choices}
+                value={model ?? selection(models, preferences.model)!.id}
+              />
+            </div>
+          )}
           {error && <div role="alert">{error}</div>}
         </>
       ) : (
@@ -279,12 +300,11 @@ export type Navigation = {
   action: (t: Chat, key: string, lastTurnId?: string) => void;
   edit: (value: Edit) => void;
   mockup: (id: string, path?: string) => void;
-  newChat: (p: Project) => void;
+  newChat: (p: Project, model?: string) => void;
   select: (id: string, origin?: Chat, message?: string) => void;
   toggle: () => void;
 };
 const actions = [
-  { icon: <NotePencilIcon />, label: 'New chat', value: 'new' },
   { icon: <FoldersIcon />, label: 'Default folders', value: 'folders' },
   { icon: <ImageIcon />, label: 'Change icon', value: 'icon' },
   { icon: <FolderMinusIcon />, label: 'Remove project', tone: 'danger', value: 'remove' },
@@ -315,9 +335,6 @@ function projectRows(chats: Array<Chat>, limit: number, active: string, editing:
 
 function needsReply(t: Chat, questions: Set<string>) {
   return questions.has(t.id) || t.agents.some((a) => questions.has(a.id));
-}
-function workingOn(t: Chat) {
-  return t.pending || t.active || t.agents.some(running);
 }
 function StatusDot({ chat, nav }: { chat: Chat; nav: Navigation }) {
   const container = useRef<HTMLElement | null>(null);
@@ -492,6 +509,7 @@ export function Sidebar({
   const {
     collapsed: hidden,
     cursor,
+    models,
     offline,
     preferences,
     projects,
@@ -500,7 +518,12 @@ export function Sidebar({
     usage,
   } = useWorkspace();
   const [expanded, expand] = useState(() => stored<Array<string>>('expandedProjects', []));
-  const [menu, open] = useState<{ anchor: DOMRect; p?: Project; t?: Chat } | null>(null);
+  const [menu, open] = useState<{
+    anchor: DOMRect;
+    newOnly?: boolean;
+    p?: Project;
+    t?: Chat;
+  } | null>(null);
   const [over, hover] = useState('');
   const [insertion, markInsertion] = useState<{ id: string; side: 'before' | 'after' } | null>(
     null,
@@ -648,6 +671,11 @@ export function Sidebar({
       e.dataTransfer.effectAllowed = 'move';
     },
   });
+  useLayoutEffect(() => {
+    document
+      .querySelector('.groups .navButton[aria-current="page"]')
+      ?.scrollIntoView({ block: 'nearest' });
+  }, [active]);
   const searchShortcut = shortcutLabel(preferences.shortcuts, 'search');
   function row(t: Chat, p?: Project) {
     const available = !needsReply(t, questions) && !workingOn(t);
@@ -699,7 +727,7 @@ export function Sidebar({
                 if (
                   event.pointerType === 'touch' ||
                   event.buttons ||
-                  offline ||
+                  offline[providerFor(t.id)] ||
                   t.id === active ||
                   t.loaded ||
                   t.loading ||
@@ -737,7 +765,25 @@ export function Sidebar({
       </div>
     );
   }
+  const choices = newChatChoices(models, preferences.model);
   function newButton(p: Project) {
+    if (choices) {
+      const label = 'New chat in ' + p.name;
+      return (
+        <Button
+          aria-haspopup="menu"
+          aria-label={label}
+          className="ic"
+          icon={<NotePencilIcon />}
+          iconOnly
+          onClick={(event) =>
+            open({ anchor: event.currentTarget.getBoundingClientRect(), newOnly: true, p })
+          }
+          title={label}
+          variant="quiet"
+        />
+      );
+    }
     return (
       <Icon
         icon={<NotePencilIcon />}
@@ -748,36 +794,49 @@ export function Sidebar({
   }
   const project = menu?.p;
   const chat = menu?.t && threads[menu.t.id];
-  const projectItems =
-    project &&
-    actions.map((item) => (
-      <DropdownMenu.Item
-        className={item.tone}
-        key={item.value}
-        onClick={() => {
-          open(null);
-          if (item.value === 'new') {
-            nav.newChat(project);
-          } else {
-            nav.edit({ kind: item.value as Edit['kind'], project });
-          }
-        }}
-      >
-        {item.icon}
-        {item.label}
-      </DropdownMenu.Item>
-    ));
+  const projectItems = project && (
+    <>
+      {(choices ?? [{ value: undefined }]).map(({ value: model }) => (
+        <DropdownMenu.Item
+          key={model ?? 'new'}
+          onClick={() => {
+            open(null);
+            nav.newChat(project, model);
+          }}
+        >
+          {!menu?.newOnly && <NotePencilIcon />}
+          {model ? (isClaude(model) ? 'New Claude chat' : 'New Codex chat') : 'New chat'}
+        </DropdownMenu.Item>
+      ))}
+      {!menu?.newOnly &&
+        actions.map((item) => (
+          <DropdownMenu.Item
+            className={item.tone}
+            key={item.value}
+            onClick={() => {
+              open(null);
+              nav.edit({ kind: item.value as Edit['kind'], project });
+            }}
+          >
+            {item.icon}
+            {item.label}
+          </DropdownMenu.Item>
+        ))}
+    </>
+  );
   return (
     <ResizableSidebar panel="projects" reserve={reserve}>
       <div className="navTools row">
         <Wordmark />
         <i />
         <Icon icon={<SidebarSimpleIcon />} label="Hide sidebar" onClick={nav.toggle} />
-        <Icon
-          icon={<FolderPlusIcon />}
-          label="New project"
-          onClick={() => nav.edit({ kind: 'create', project: blank() })}
-        />
+        {!!models.length && (
+          <Icon
+            icon={<FolderPlusIcon />}
+            label="New project"
+            onClick={() => nav.edit({ kind: 'create', project: blank() })}
+          />
+        )}
       </div>
       <div className="threadSearch">
         <SearchField
@@ -989,22 +1048,25 @@ export function Sidebar({
             projectItems
           )}
           {chat &&
-            chatItems(isUnread(chat)).map(({ icon, label, separatorBefore, tone, value }) => (
-              <Fragment key={value}>
-                {separatorBefore && <div className="nkzw-menu-separator" role="separator" />}
-                <DropdownMenu.Item
-                  className={tone}
-                  onClick={() => {
-                    open(null);
-                    includeThread(chat);
-                    nav.action(chat, value);
-                  }}
-                >
-                  {icon}
-                  {label}
-                </DropdownMenu.Item>
-              </Fragment>
-            ))}
+            chatItems(isUnread(chat), chat.id === active ? preferences.shortcuts : undefined).map(
+              ({ icon, label, separatorBefore, shortcut, tone, value }) => (
+                <Fragment key={value}>
+                  {separatorBefore && <div className="nkzw-menu-separator" role="separator" />}
+                  <DropdownMenu.Item
+                    className={tone}
+                    onClick={() => {
+                      open(null);
+                      includeThread(chat);
+                      nav.action(chat, value);
+                    }}
+                  >
+                    {icon}
+                    {label}
+                    {shortcut && <kbd aria-hidden>{shortcut}</kbd>}
+                  </DropdownMenu.Item>
+                </Fragment>
+              ),
+            )}
         </DropdownMenu>
       )}
     </ResizableSidebar>

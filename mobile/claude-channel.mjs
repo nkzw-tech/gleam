@@ -1,0 +1,69 @@
+import { createConnection } from 'node:net';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+
+/** @param {string} data */
+export const claudeSocket = (data) => join(data, 'Claude', 'v1.sock');
+
+// One connection per client. Never replay a write across reconnects.
+/** @param {string} data @param {(event:import('../codex/types.ts').CodexEvent)=>void} emit @param {()=>void} disconnected */
+export function connectClaude(data, emit, disconnected) {
+  const socket = createConnection(claudeSocket(data));
+  const pending = new Map();
+  let seq = 0;
+  const ready = new Promise((resolve, reject) => {
+    socket.once('connect', () => resolve(true));
+    socket.once('error', reject);
+  });
+  const input = createInterface({ input: socket });
+  input.on('error', () => socket.destroy());
+  input.on('line', (line) => {
+    try {
+      const { error, event, id, result } = JSON.parse(line);
+      if (event) {
+        emit(event);
+        return;
+      }
+      const job = pending.get(id);
+      if (job) {
+        pending.delete(id);
+        clearTimeout(job.timer);
+        if (error) {
+          job.reject(Error(error));
+        } else {
+          job.resolve(result);
+        }
+      }
+    } catch {
+      socket.destroy();
+    }
+  });
+  socket.once('close', () => {
+    for (const job of pending.values()) {
+      clearTimeout(job.timer);
+      job.reject(Error('Claude Code disconnected. Check the conversation before retrying.'));
+    }
+    pending.clear();
+    disconnected();
+  });
+  return {
+    close: () => socket.destroy(),
+    ready,
+    /** @param {string} method @param {object} params */
+    async call(method, params) {
+      await ready;
+      if (!socket.writable) {
+        throw Error('Claude Code is disconnected.');
+      }
+      const id = ++seq;
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          pending.delete(id);
+          reject(Error('Claude Code did not respond. Check the conversation before retrying.'));
+        }, 30_000);
+        pending.set(id, { reject, resolve, timer });
+        socket.write(JSON.stringify({ id, method, params }) + '\n');
+      });
+    },
+  };
+}

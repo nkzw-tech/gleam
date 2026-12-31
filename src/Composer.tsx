@@ -13,7 +13,8 @@ import { prepareGlide } from '../notes/glide.ts';
 import { flushNotes } from '../notes/state.ts';
 import { useFolderCompletion } from './FolderCompletion.tsx';
 import { useMentions } from './Mentions.tsx';
-import { ThreadModel, selection } from './Preferences.tsx';
+import { chatSelection, isClaude, providerFor } from './models.ts';
+import { ThreadModel } from './Preferences.tsx';
 import { handleQuoteKey, PromptEditor } from './PromptEditor.tsx';
 import { noteReference, type Reference, type References } from './references.ts';
 import { matches } from './shortcuts.ts';
@@ -78,8 +79,10 @@ export function Composer({
   imageExpanded: boolean;
   select: (id: string, origin: Chat) => void;
 }) {
-  const { models, offline, preferences: p } = useWorkspace();
+  const { models, offline: disconnected, preferences: p } = useWorkspace();
   const { active, id, pending, queue, references, review } = chat;
+  const claude = isClaude(id);
+  const offline = disconnected[providerFor(id)];
   function setReferences(next?: References) {
     updateThread(id, { references: next?.length ? next : undefined });
   }
@@ -143,7 +146,6 @@ export function Composer({
   }
   const offer = !pending && !draft.trim() && !references?.length && !active && feedback;
   const stopping = active && !draft.trim();
-  const model = p.modelOverrides && chat.override ? chat.override : p.model;
   const queueItems = (items: Array<Message>) => updateThread(id, { queue: items });
   function editMessage(m: Message) {
     // Never put an unsent draft in the delivery queue.
@@ -223,7 +225,7 @@ export function Composer({
           .join('\n'),
         key: crypto.randomUUID(),
         mentions: selected,
-        model: selection(models, model),
+        model: chatSelection(models, chat, p),
         references: references ?? [],
         text,
       };
@@ -255,7 +257,7 @@ export function Composer({
         }
         return;
       }
-      const queued = active && (p.delivery === 'queue') !== alternate;
+      const queued = active && (claude || (p.delivery === 'queue') !== alternate);
       if (queued) {
         queueItems([...queue, msg]);
       }
@@ -306,7 +308,7 @@ export function Composer({
     : offer
       ? reviewLabel
       : active
-        ? p.delivery === 'queue'
+        ? claude || p.delivery === 'queue'
           ? 'Queue message'
           : 'Steer now'
         : 'Send';
@@ -369,7 +371,7 @@ export function Composer({
                       queueItems(queue.filter((item) => item.key !== m.key));
                     }}
                   />
-                  {active && (
+                  {active && !claude && (
                     <Icon
                       icon={<ArrowUpIcon />}
                       label="Steer now"
@@ -549,7 +551,7 @@ export function Composer({
                 )
               }
               title={
-                active && !stopping
+                active && !stopping && !claude
                   ? label + ' · ⌘Enter to ' + (p.delivery === 'queue' ? 'steer' : 'queue')
                   : label
               }

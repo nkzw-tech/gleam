@@ -1,9 +1,12 @@
 import { useEffect, useState } from 'react';
 import type { SearchPage } from '../electron/searchIndex.ts';
+import { useWorkspace } from './state.ts';
 
 export function useThreadSearch(query: string, archived = false) {
+  const { agents, claudeHistory } = useWorkspace();
+  const scope = agents?.mode + ':' + String(claudeHistory);
   const [page, setPage] = useState<
-    SearchPage & { failed?: boolean; limit: number; query: string }
+    SearchPage & { failed?: boolean; limit: number; query: string; scope: string }
   >();
   const [size, setSize] = useState({ limit: 100, query: '' });
   const limit = size.query === query ? size.limit : 100;
@@ -17,14 +20,22 @@ export function useThreadSearch(query: string, archived = false) {
       try {
         const result = await window.gleam.search({ archived, limit, query });
         if (live) {
-          setPage({ ...result, limit, query });
+          setPage({ ...result, limit, query, scope });
           if (result.indexing) {
             timer = window.setTimeout(() => void load(), 750);
           }
         }
       } catch {
         if (live) {
-          setPage({ failed: true, hits: [], indexing: false, limit, more: false, query });
+          setPage({
+            failed: true,
+            hits: [],
+            indexing: false,
+            limit,
+            more: false,
+            query,
+            scope,
+          });
         }
       }
     }
@@ -32,14 +43,15 @@ export function useThreadSearch(query: string, archived = false) {
       live = false;
       window.clearTimeout(timer);
     };
-  }, [query, archived, limit]);
-  const current = !!query && page?.query === query;
+  }, [query, archived, limit, scope]);
+  const visible = page?.scope === scope && !!query;
+  const current = visible && page?.query === query;
   return {
     current,
     failed: current && page.failed,
     hasMore: current && page.more,
     hits:
-      query && page && (current || query.toLowerCase().startsWith(page.query.toLowerCase()))
+      visible && page && (current || query.toLowerCase().startsWith(page.query.toLowerCase()))
         ? page.hits
         : [],
     indexing: current && page.indexing,

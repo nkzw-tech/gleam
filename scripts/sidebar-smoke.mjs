@@ -317,7 +317,12 @@ try {
   await hiddenDot.click();
   assert.equal(await threads.count(), 7);
   await older.click();
-  await page.locator('.navButton[title="Reports"][aria-current="page"]').waitFor();
+  const currentReport = page.locator('.navButton[title="Reports"][aria-current="page"]');
+  await currentReport.waitFor();
+  await page.keyboard.press('ControlOrMeta+Alt+Shift+ArrowDown');
+  await page.locator('.navButton[title="Search"][aria-current="page"]').waitFor();
+  await page.keyboard.press('ControlOrMeta+Alt+ArrowDown');
+  await currentReport.waitFor();
   await toggle.press('Enter');
   await threads.nth(5).waitFor({ state: 'detached' });
   assert.equal(await threads.count(), 5);
@@ -366,6 +371,9 @@ try {
   await page.keyboard.press('ControlOrMeta+p');
   await shortcut.waitFor({ state: 'hidden' });
   assert(await search.evaluate((input) => input === document.activeElement));
+  await page.keyboard.press('ControlOrMeta+l');
+  await page.locator('.promptText [contenteditable=true]:focus').waitFor();
+  await page.keyboard.press('ControlOrMeta+p');
   // The server also matches Welcome, which normally comes before Reports.
   await search.fill('reports');
   await older.waitFor();
@@ -379,6 +387,16 @@ try {
   await row.click();
   await page.locator('.navButton[title="Settings"]').waitFor();
   await page.locator('.message .prose').filter({ hasText: 'Ready to explore reports.' }).waitFor();
+  const position = await page.locator('.scroll').evaluate((el) => {
+    el.scrollTop = 24;
+    const first = el.querySelector('[data-message-id]');
+    return { id: first.dataset.messageId, top: first.getBoundingClientRect().top };
+  });
+  await page.waitForFunction(({ id, top }) => {
+    const first = document.querySelector('[data-message-id]');
+    const saved = document.querySelector('[data-message-id="' + id + '"]');
+    return first.dataset.messageId !== id && Math.abs(saved.getBoundingClientRect().top - top) < 1;
+  }, position);
   await search.fill('Answer 0');
   await row.locator('.searchExcerpt mark').filter({ hasText: 'Answer' }).waitFor();
   await search.press('Enter');
@@ -438,9 +456,10 @@ try {
   await page.locator('.chatTitle[title="Welcome follow-up"]').waitFor();
   await page.locator('.promptText [contenteditable=true]:focus').waitFor();
   await row.waitFor();
-  await page.getByRole('button', { name: 'Hide sidebar' }).click();
-  await page.locator('.chatTitle').click();
-  await menu('Branch chat').click();
+  await page.keyboard.press('ControlOrMeta+Backslash');
+  await page.getByRole('button', { name: 'Show projects' }).waitFor();
+  await page.locator('.promptText [contenteditable=true]').click();
+  await page.keyboard.press('ControlOrMeta+Alt+b');
   await rename.waitFor();
   await page.keyboard.insertText('Another direction');
   await page.keyboard.press('Enter');

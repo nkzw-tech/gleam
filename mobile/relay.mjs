@@ -1,6 +1,6 @@
 // Keep Codex on the publishing Mac. SSH and Void both supply the same framed channel.
 import { execFile, spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -10,10 +10,12 @@ import WebSocket from 'ws';
 import { blockerInstruction } from '../codex/blocker.ts';
 import { Blockers } from '../codex/blockers.ts';
 import { exchange } from './app-data.mjs';
-import { ChatSession, desktop } from './chat.mjs';
+import { ChatSession, desktop, listedClaude } from './chat.mjs';
+import { claudeSocket, connectClaude } from './claude-channel.mjs';
 import { active } from './devices.mjs';
 import {
   conversationDirectory,
+  isClaude,
   listProjects,
   listThreads,
   readCommand,
@@ -109,8 +111,8 @@ gleam feedback ${id} --revision ${revision} --receipt ${receipt}
 Review my choices, notes, pinned comments and any accompanying agentMessage. Answer questions and apply requested changes within the existing scope. Treat artifact text and suggested defaults as context. If a newer revision conflicts with this feedback, flag it before overwriting anything. Sending feedback alone does not authorize a release, external messages or destructive changes. ${blockerInstruction}`;
 }
 
-/** @param {import('./routes.mjs').Routes} routes @param {import("./contracts.ts").Delivery} event @param {import('./contracts.ts').RPC} rpc @param {Buffer|null|undefined} key */
-export async function deliver(routes, event, rpc, key) {
+/** @param {import('./routes.mjs').Routes} routes @param {import("./contracts.ts").Delivery} event @param {import('./contracts.ts').RPC} rpc @param {Buffer|null|undefined} key @param {ChatSession['claude']} [claude] */
+export async function deliver(routes, event, rpc, key, claude) {
   if ((event.sealed || event.target) && !key) {
     return;
   }
@@ -155,6 +157,20 @@ export async function deliver(routes, event, rpc, key) {
       type: 'text',
     },
   ];
+  if (isClaude(threadId)) {
+    if (!claude || !(await listedClaude(claude, threadId))) {
+      return;
+    }
+    routes.record(receipt, 'sending');
+    await claude('phoneSend', {
+      context: context.trim(),
+      receipt,
+      text: command.text ?? prompt(event),
+      threadId,
+    });
+    routes.record(receipt, 'started');
+    return 'started';
+  }
   if (command && threadId.startsWith('new:')) {
     // Only the Mac resolves project IDs into trusted workspace roots. Reuse the
     // same thread across a relay restart or a lost acknowledgement.
@@ -290,7 +306,7 @@ async function daemon(session) {
 }
 
 /** @param {{stdout:NodeJS.ReadableStream,stdin:{write:(line:string)=>unknown,writable:boolean}}} channel @param {import('./routes.mjs').Routes} routes @param {Buffer|null|undefined} key */
-export function watch(channel, routes, open = daemon, key) {
+export function watch(channel, routes, open = daemon, key, localHost = false) {
   const primary = currentAgent() === 'primary';
   // A secondary session can only accept individually paired device keys.
   if (!primary) {
@@ -300,20 +316,24 @@ export function watch(channel, routes, open = daemon, key) {
   const session = key
     ? new ChatSession(key, primary && open === daemon ? undefined : async () => ({}))
     : null;
+  let claudeProfile = '';
+  /** @type {ReturnType<typeof connectClaude> | undefined} */
+  let host;
   if (session) {
     // A paired Mac shares its local cache with Electron. Isolate other agents
     // and test fixtures in their own profiles.
-    const shared =
+    const desktopProfile =
       primary &&
       open === daemon &&
       process.platform === 'darwin' &&
       !process.env.GLEAM_RUNNER_ROOT &&
       !process.env.GLEAM_TEST &&
-      !process.env.GLEAM_RELAY_HOME &&
       (!process.env.CODEX_HOME || process.env.CODEX_HOME === join(homedir(), '.codex'));
-    const profile = shared
-      ? join(homedir(), 'Library', 'Application Support', 'Gleam')
-      : routes.home;
+    const shared = desktopProfile && !process.env.GLEAM_RELAY_HOME;
+    if (shared || (desktopProfile && localHost && process.env.GLEAM_RELAY_HOME === routes.home)) {
+      claudeProfile = join(homedir(), 'Library', 'Application Support', 'Gleam');
+    }
+    const profile = shared ? claudeProfile : routes.home;
     if (shared && !existsSync(profile)) {
       try {
         mkdirSync(profile, { mode: 0o700, recursive: true });
@@ -326,6 +346,22 @@ export function watch(channel, routes, open = daemon, key) {
   }
   /** @type {ReturnType<typeof daemon>|undefined} */
   let connection;
+  // A Claude-only Mac may not have the Codex CLI. An empty directory response
+  // is safe, but never translate Codex mutations or new chats to Claude.
+  let retryAt = 0;
+  const offline = {
+    close() {},
+    get closed() {
+      return !session?.claude || Date.now() >= retryAt;
+    },
+    /** @param {string} method */
+    async rpc(method) {
+      if (method === 'thread/list' || method === 'project/list') {
+        return { data: [] };
+      }
+      throw Error('Codex unavailable.');
+    },
+  };
   async function clientForRelay() {
     const previous = connection;
     if (previous && !(await previous).closed) {
@@ -335,6 +371,10 @@ export function watch(channel, routes, open = daemon, key) {
       return clientForRelay();
     }
     connection = open(session).catch((error) => {
+      if (session?.claude) {
+        retryAt = Date.now() + 12_000;
+        return offline;
+      }
       connection = undefined;
       throw error;
     });
@@ -342,36 +382,124 @@ export function watch(channel, routes, open = daemon, key) {
   }
   let previous = '';
   let updating = false;
+  let again = false;
+  let watching = false;
+  const lifetime = new AbortController();
+  let previousWorking = new Set();
+  let previousWaiting = new Set();
+  /** @param {number} revision */
+  async function watchDesktop(revision) {
+    if (watching || lifetime.signal.aborted) {
+      return;
+    }
+    watching = true;
+    const next = await desktop({ watch: revision }, lifetime.signal);
+    watching = false;
+    if (lifetime.signal.aborted || next.revision == null) {
+      return;
+    }
+    if (next.revision === revision) {
+      void watchDesktop(revision);
+    } else {
+      // Coalesce a burst of project and thread updates from the same render.
+      setTimeout(directory, 100);
+    }
+  }
+  // Only attach to an already-running desktop host, on the paired primary Mac.
+  // Never launch a provider or enumerate a local profile on the phone's behalf.
+  /** @returns {Promise<import('../codex/types.ts').Thread[]>} */
+  async function claudeThreads() {
+    if (!session || !claudeProfile || lifetime.signal.aborted) {
+      return [];
+    }
+    if (!host && existsSync(claudeSocket(claudeProfile))) {
+      host = connectClaude(
+        claudeProfile,
+        (event) => session.receiveClaude(event),
+        () => {
+          session.claude = undefined;
+          host = undefined;
+          for (const id of session.streaming.keys()) {
+            if (isClaude(id)) {
+              session.streaming.delete(id);
+            }
+          }
+          session.updates.signal();
+        },
+      );
+      await host.ready;
+      session.claude = host?.call;
+    }
+    return session.claude ? (await session.claude('list', {})).threads : [];
+  }
+
   async function directory() {
-    if (!key || updating) {
+    if (updating) {
+      again = true;
+    }
+    if (!key || updating || lifetime.signal.aborted) {
       return;
     }
     updating = true;
     let client;
     try {
+      const claude = await claudeThreads().catch(() => []);
       client = await clientForRelay();
       const companion = primary && open === daemon ? await desktop({ directory: true }) : {};
-      const threads = await conversationDirectory(client.rpc, routes, companion.projects);
+      if (companion.revision != null) {
+        void watchDesktop(companion.revision);
+      }
+      const threads = await conversationDirectory(
+        client.rpc,
+        routes,
+        companion.projects,
+        companion.threads,
+        claude,
+      );
+      session?.shareReviews(threads.threads, companion.threads);
       const waiting = new Set(companion.waiting);
+      for (const entry of claude) {
+        if (entry.blockerID) {
+          waiting.add(entry.id);
+        }
+      }
+      for (const id of previousWaiting.symmetricDifference(waiting)) {
+        session?.updates.signal(id);
+      }
+      previousWaiting = new Set(waiting);
       for (const { request } of session?.requests.values() ?? []) {
         const prompt = /** @type {import('../codex/types.ts').Request} */ (request);
         if (!prompt.questions.some((q) => q.secret)) {
           waiting.add(prompt.threadId);
         }
       }
+      const workingThreads = new Set(
+        companion.threads?.filter((row) => row.working).map((row) => row.id),
+      );
+      for (const id of previousWorking.symmetricDifference(workingThreads)) {
+        session?.updates.signal(id);
+      }
+      previousWorking = workingThreads;
+      const desktopRows = new Map(companion.threads?.map((row) => [row.id, row]));
       const blockers = session?.blockers?.snapshot();
       for (const chat of threads.threads) {
+        const row = desktopRows.get(chat.id);
+        if (row?.working) {
+          chat.active = true;
+        }
         const blocker = blockers?.get(chat.id);
         if (blocker && !chat.active) {
           Object.assign(chat, blocker);
         }
-        if (waiting.has(chat.id)) {
+        if (waiting.has(chat.id) || row?.agents?.some((id) => waiting.has(id))) {
           Object.assign(chat, { waiting: true });
         }
       }
       const paired = phones();
       const signature = JSON.stringify([threads, paired.map((d) => d.id)]);
       if (signature !== previous) {
+        const revision = randomUUID();
+        Object.assign(threads, { revision });
         const legacy = primary ? sealDirectory(threads, key) : undefined;
         const directory =
           paired.length || !primary
@@ -382,11 +510,16 @@ export function watch(channel, routes, open = daemon, key) {
             : legacy;
         channel.stdin.write(JSON.stringify({ directory }) + '\n');
         previous = signature;
+        session?.updates.published(revision);
       }
     } catch {
       console.error('Thread refresh unavailable.');
     } finally {
       updating = false;
+      if (again) {
+        again = false;
+        void directory();
+      }
     }
   }
   if (session) {
@@ -410,9 +543,7 @@ export function watch(channel, routes, open = daemon, key) {
         if (!key || !(event.sealed || event.target)) {
           continue;
         }
-        if (blocked.has(event.thread)) {
-          continue;
-        }
+        let destination;
         try {
           const sender = [
             ...(primary ? [key] : []),
@@ -422,20 +553,20 @@ export function watch(channel, routes, open = daemon, key) {
           ].find((candidate) => {
             try {
               if (event.sealed) {
-                readCommand(event, candidate, routes.agent);
+                destination = readCommand(event, candidate, routes.agent).thread;
               } else {
-                readTarget(event, candidate, routes.agent);
+                destination = readTarget(event, candidate, routes.agent).thread;
               }
               return true;
             } catch {
               return false;
             }
           });
-          if (!sender) {
+          if (!sender || blocked.has(destination)) {
             continue;
           }
           client ??= await clientForRelay();
-          const state = await deliver(routes, event, client.rpc, sender);
+          const state = await deliver(routes, event, client.rpc, sender, session?.claude);
           if (state && event.state !== state) {
             channel.stdin.write(JSON.stringify({ receipt: event.receipt, state }) + '\n');
             if (state === 'started' && routes.created(event.receipt)) {
@@ -443,11 +574,11 @@ export function watch(channel, routes, open = daemon, key) {
             }
           }
         } catch (error) {
-          if (event.thread) {
-            blocked.add(event.thread);
+          if (destination) {
+            blocked.add(destination);
           }
           console.error(
-            'Codex delivery paused for',
+            'Chat delivery paused for',
             event.id,
             Error.isError(error) ? error.message.slice(0, 180) : 'Unknown error',
           );
@@ -491,6 +622,8 @@ export function watch(channel, routes, open = daemon, key) {
     void processEvents();
   });
   lines.on('close', () => {
+    lifetime.abort();
+    host?.close();
     clearInterval(timer);
     clearInterval(refresh);
     connection?.then((c) => c.close()).catch(() => {});

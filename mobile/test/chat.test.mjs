@@ -60,6 +60,75 @@ const call = async (method, params) => {
   }
   assert.fail(method);
 };
+void test('live pages deliver only new text and resync on missed edits and reconnects', async () => {
+  const session = new ChatSession(key, async () => ({}));
+  const read = async () => open(await session.handle(seal({ ...query(), subscribe: true }), call));
+  const wait = async (listen, target = thread) =>
+    open(await session.handle(seal({ ...query(), listen, thread: target }), assert.fail));
+  const send = (delta) =>
+    session.receive({
+      method: 'item/agentMessage/delta',
+      params: { delta, itemId: 'answer', threadId: thread, turnId: 'turn' },
+    });
+  send('**Hello**');
+  const page = await read();
+  assert.ok(page.live);
+  assert.equal((await wait(page.live, randomUUID())).append, undefined);
+  assert.deepEqual(
+    await session.updates.next(page.live, thread, randomBytes(32), session.streaming),
+    {},
+  );
+  const waiting = wait(page.live);
+  send(' some');
+  send(' more');
+  const event = await waiting;
+  assert.equal(event.append, ' some more');
+  assert.equal(event.item, 'answer');
+  assert.equal(event.items, undefined);
+  assert.equal((await wait(page.live)).append, undefined);
+  send('!');
+  const next = await wait(event.live);
+  assert.equal(next.append, '!');
+  send(' [View](/private/mockup.html)');
+  assert.equal((await wait(next.live)).live, undefined);
+  const pending = wait((await read()).live);
+  session.disconnected();
+  assert.equal((await pending).live, undefined);
+});
+
+void test('idle subscriptions renew without fetching a page, then expire or wake on a turn', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  const session = new ChatSession(key, async () => ({}));
+  const live = session.updates.subscribe(thread, key);
+  const wait = () => session.updates.next(live, thread, key, session.streaming);
+  const idle = wait();
+  t.mock.timers.tick(6500);
+  assert.deepEqual(await idle, { live, unchanged: true });
+  const wake = wait();
+  session.receive({ method: 'turn/started', params: { threadId: thread } });
+  t.mock.timers.tick(100);
+  assert.deepEqual(await wake, {});
+  const expired = session.updates.subscribe(thread, key);
+  t.mock.timers.tick(21_000);
+  assert.deepEqual(await session.updates.next(expired, thread, key, session.streaming), {});
+});
+
+void test('directory watches see changes before and during a request', async () => {
+  const session = new ChatSession(key, async () => ({}));
+  const watch = async () =>
+    open(
+      await session.handle(
+        seal({ ...query(), directory: 'before', thread: 'directory' }),
+        assert.fail,
+      ),
+    );
+  session.updates.published('before');
+  const pending = watch();
+  session.updates.published('after');
+  assert.equal((await pending).directory, 'after');
+  assert.equal((await watch()).directory, 'after');
+});
+
 void test('chat pages are private and scoped to the request, account and turn', async () => {
   const session = new ChatSession(key, async () => ({}));
   const input = query(),
@@ -176,6 +245,33 @@ void test('the private channel passes only sealed pages and releases sockets', a
   assert.equal(page.items[0].text, 'Ski trip');
 });
 
+void test('dismissing an iPhone question returns empty answers even with a selection', async () => {
+  const session = new ChatSession(key, async () => ({}));
+  let response;
+  session.receive(
+    {
+      id: 2,
+      method: 'item/tool/requestUserInput',
+      params: { questions: [{ id: 'choice', question: 'Where?' }], threadId: thread },
+    },
+    (value) => {
+      response = value;
+    },
+  );
+  const page = await session.read({ thread }, call);
+  await session.read(
+    {
+      action: 'respond',
+      answers: { choice: 'Here' },
+      dismiss: true,
+      requestID: page.requests[0].id,
+      thread,
+    },
+    call,
+  );
+  assert.deepEqual(response, { answers: { choice: { answers: [] } } });
+});
+
 void test('async questions have a single card and are answered in the current turn', async () => {
   const session = new ChatSession(key, async () => ({}));
   const calls = [];
@@ -216,6 +312,16 @@ void test('async questions have a single card and are answered in the current tu
   assert.equal(calls.length, 1);
   assert.equal(calls[0].expectedTurnId, 'live');
   assert.match(calls[0].input[0].text, /Sunday/);
+  const other = new ChatSession(key, async () => ({}));
+  const result = await other.read(
+    { action: 'respond', dismiss: true, requestID: prompt.id, thread },
+    rpc,
+  );
+  assert.equal(result.accepted, true);
+  const reopened = await other.read({ thread }, rpc);
+  assert.deepEqual(reopened.requests, []);
+  assert.equal(reopened.items[0].text, 'Which day?');
+  assert.equal(calls.length, 1);
 });
 
 void test(
@@ -400,6 +506,19 @@ void test('phone previews transfer only linked files and never combine different
   });
   const root = join(home, 'Library', 'Application Support', 'Gleam', 'reviews');
   mkdirSync(root, { recursive: true });
+  const previousCodex = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = join(home, '.codex');
+  t.after(() => {
+    if (previousCodex === undefined) {
+      delete process.env.CODEX_HOME;
+    } else {
+      process.env.CODEX_HOME = previousCodex;
+    }
+  });
+  const nested = join(process.env.CODEX_HOME, 'visualizations', 'year', 'project');
+  mkdirSync(nested, { recursive: true });
+  writeFileSync(join(nested, 'mock.htm'), '<p>Choices</p>');
+  symlinkSync(nested, join(root, 'escape'));
   const file = join(root, 'large.html');
   const content = '<p>' + '雪'.repeat(799_999) + '</p>';
   writeFileSync(file, content);
@@ -432,8 +551,42 @@ void test('phone previews transfer only linked files and never combine different
   assert.ok(!row.text.includes(home));
   const [preview, alias] = [...row.text.matchAll(/open\/([a-f0-9]{64})/g)].map((match) => match[1]);
   const get = (args) => request({ action: 'preview', preview, ...args });
+  const directory = [{ id: thread, unread: true }];
+  session.shareReviews(directory, [
+    {
+      id: thread,
+      mockups: [
+        { label: 'Review', path: join(nested, 'mock.htm'), revision: 'original' },
+        { label: 'Alias', path: join(root, 'escape', 'mock.htm'), revision: 'original' },
+      ],
+    },
+  ]);
+  assert.ok(!JSON.stringify(directory).includes(home));
+  const [choice, escape] = directory[0].mockups;
+  assert.equal(choice.label, 'Review');
+  assert.equal((await get({ preview: choice.id })).html, '<p>Choices</p>');
+  assert.ok((await get({ preview: escape.id })).error);
+  assert.ok((await get({ preview: session.registerPreview('other', file) })).error);
+  session.receive({
+    method: 'item/agentMessage/delta',
+    params: {
+      delta:
+        '[Older](~/.codex/visualizations/year/project/mock.htm#mockups) [Latest](' + file + ')',
+      itemId: 'stream',
+      threadId: thread,
+      turnId: 'turn',
+    },
+  });
+  const stream = (await request({})).items.at(-1);
+  const handles = [...stream.text.matchAll(/open\/([a-f0-9]{64})/g)];
+  assert.equal(handles.length, 2);
+  assert.equal((await get({ preview: handles[0][1] })).html, '<p>Choices</p>');
+  session.links.clear();
   assert.match((await get({})).error, /Update Gleam/);
   const first = await get({ previewOffset: 0 });
+  const cached = await get({ previewOffset: 0, version: first.version });
+  assert.equal(cached.unchanged, true);
+  assert.equal(cached.chunk, undefined);
   const offset = Buffer.from(first.chunk, 'base64').length;
   const next = { previewOffset: offset, version: first.version };
   const second = await get(next);
@@ -444,9 +597,12 @@ void test('phone previews transfer only linked files and never combine different
   assert.ok((await get({ preview: alias, previewOffset: 0 })).error);
   assert.ok((await get({ preview: row.images[0].id, previewOffset: 0 })).picture);
   writeFileSync(file, 'Different');
+  const updated = await get({ previewOffset: 0, version: first.version });
+  assert.equal(Buffer.from(updated.chunk, 'base64').toString(), 'Different');
   assert.match((await get(next)).error, /changed/);
   writeFileSync(file, Buffer.alloc(8 * 1024 * 1024 + 1));
   assert.match((await get({ previewOffset: 0 })).error, /8 MB/);
+  assert.equal((await get({ largeHTML: true, previewOffset: 0 })).total, 8 * 1024 * 1024 + 1);
 });
 
 void test('the relay hides blocker metadata on encrypted pages and clears it on resume', async () => {
@@ -501,4 +657,86 @@ void test('the relay hides blocker metadata on encrypted pages and clears it on 
   assert.equal(session.blockers.snapshot().size, 0);
   assert.deepEqual(changes, ['Sign in required.', undefined, undefined]);
   rmSync(home, { force: true, recursive: true });
+});
+
+void test('paired Claude sessions page, stream and answer only current non-secret requests', async () => {
+  const session = new ChatSession(key, assert.fail);
+  const id = 'claude:' + randomUUID();
+  const turnId = randomUUID();
+  const source = {
+    active: true,
+    id,
+    items: [
+      { id: 'first', text: 'Earlier', turnId, type: 'user' },
+      ...Array.from({ length: 37 }, (_, n) => ({
+        id: String(n),
+        text: 'Tool',
+        turnId,
+        type: 'activity',
+      })),
+      { id: 'user', receipt: 'b'.repeat(64), text: 'Test', turnId, type: 'user' },
+      {
+        id: 'edit',
+        paths: ['/private/path/test.txt'],
+        text: 'Edit file',
+        turnId,
+        type: 'activity',
+      },
+      { id: 'reply', text: 'Hi', turnId, type: 'assistant' },
+    ],
+    readState: { revision: 'v1' },
+    requests: [
+      { id: 'public', kind: 'questions', questions: [{ id: 'q', text: 'Ready?' }], threadId: id },
+      { id: 'private', kind: 'questions', questions: [{ id: 'q', secret: true }], threadId: id },
+    ],
+    turnId,
+  };
+  const run = async (input, readOnly = false) =>
+    open(
+      await session.handle(seal({ ...query(), thread: id, ...input }), assert.fail, key, readOnly),
+    );
+  const actions = [];
+  session.claude = async (method, params) => {
+    assert.equal(params.threadId, id);
+    if (method === 'list') {
+      return { threads: [source] };
+    }
+    if (method === 'phoneRead') {
+      return source;
+    }
+    actions.push([method, params]);
+  };
+  const page = await run({ subscribe: true });
+  assert.equal(page.items.length, 40);
+  assert.equal(page.items.at(-3).receipt, 'b'.repeat(64));
+  assert.deepEqual(page.items.at(-2).paths, ['test.txt']);
+  assert.deepEqual(
+    page.requests.map((r) => r.id),
+    ['public'],
+  );
+  const previous = await run({ cursor: page.cursor });
+  assert.deepEqual(
+    previous.items.map((row) => row.id),
+    ['first'],
+  );
+  assert.deepEqual(previous.requests, []);
+  const delta = { id: 'reply', text: 'Hi', threadId: id, turnId, type: 'delta' };
+  session.receiveClaude(delta);
+  session.receiveClaude({ ...delta, text: ' there' });
+  assert.equal((await run({ listen: page.live })).append, ' there');
+  const response = { action: 'respond', answers: { q: 'yes' }, requestID: 'public' };
+  assert.ok((await run(response, true)).error);
+  assert.ok((await run({ ...response, requestID: 'private' })).error);
+  assert.ok((await run({ action: 'stop', turnId: randomUUID() })).error);
+  assert.ok((await run({ action: 'mark', revision: 'stale', unread: false })).error);
+  assert.ok((await run({ action: 'archive' })).error);
+  assert.ok((await run(response)).accepted);
+  assert.ok((await run({ action: 'stop', turnId })).accepted);
+  assert.deepEqual(actions, [
+    ['respond', { answers: { q: 'yes' }, id: 'public', threadId: id }],
+    ['interrupt', { threadId: id, turnId }],
+  ]);
+  session.claude = async () => ({ threads: [] });
+  assert.ok((await run({})).error);
+  await assert.rejects(run({ thread: id + ':nested' }), /Expired/);
 });

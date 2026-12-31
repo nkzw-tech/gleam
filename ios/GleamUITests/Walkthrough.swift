@@ -180,6 +180,19 @@ final class Walkthrough: XCTestCase {
         tap("Done")
     }
 
+    @MainActor func testChatBounce() {
+        launch()
+        app.tabBars.buttons["Chats"].tap()
+        let search = app.textFields["Search threads"]
+        XCTAssertTrue(button("Trip planning").waitForExistence(timeout: 8))
+        let top = search.frame.minY
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.32))
+        for distance in [85, 360, 260] {
+            start.press(forDuration: 0.08, thenDragTo: start.withOffset(CGVector(dx: 0, dy: CGFloat(distance))), withVelocity: .slow, thenHoldForDuration: 0.1)
+            XCTAssertEqual(search.frame.minY, top, accuracy: 1)
+        }
+    }
+
     @MainActor func testChatBlocker() {
         launch()
         app.tabBars.buttons["Chats"].tap()
@@ -203,6 +216,13 @@ final class Walkthrough: XCTestCase {
         link.tap()
         tap("Calculate")
         XCTAssertTrue(button("42").waitForExistence(timeout: 4))
+    }
+
+    @MainActor func testLiveChat() {
+        launch()
+        app.tabBars.buttons["Chats"].tap()
+        tap("Packing list")
+        XCTAssertTrue(app.staticTexts["Pack warm socks"].firstMatch.waitForExistence(timeout: 8))
     }
 
     @MainActor func testResumeChat() {
@@ -240,6 +260,31 @@ final class Walkthrough: XCTestCase {
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(button("Ski conditions").waitForExistence(timeout: 6))
         XCTAssertTrue(dot.waitForNonExistence(timeout: 5))
+    }
+
+    @MainActor func testAutomaticHistory() {
+        launch()
+        app.tabBars.buttons["Chats"].tap()
+        if !button("Elevation profile").waitForExistence(timeout: 2) { tap("Show all chats") }
+        tap("Elevation profile")
+        XCTAssertTrue(button("Open gallery").waitForExistence(timeout: 8))
+        let previous = app.staticTexts["Previous route"]
+        XCTAssertFalse(previous.exists)
+        app.swipeDown(velocity: .fast)
+        XCTAssertTrue(app.staticTexts["Trail segment 1"].isHittable)
+        app.swipeDown()
+        XCTAssertTrue(previous.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Trail segment 1"].isHittable)
+    }
+
+    @MainActor func testDesktopMockup() {
+        launch()
+        app.tabBars.buttons["Chats"].tap()
+        tap("Open choices in Compare routes")
+        let control = app.switches["Error"].firstMatch
+        XCTAssertTrue(control.waitForExistence(timeout: 15))
+        control.tap()
+        XCTAssertEqual(control.value as? String, "1")
     }
 
     @MainActor func testPhoneGallery() {
@@ -364,6 +409,7 @@ final class Walkthrough: XCTestCase {
         XCTAssertTrue(button("Summit markers, Needs input").exists)
         XCTAssertTrue(button("Offline regions, Unread").exists)
         capture("Chats")
+        if button("Show fewer chats").exists { tap("Show fewer chats") }
         tap("Show all chats")
         XCTAssertTrue(button("Elevation profile").exists)
         tap("Show fewer chats")
@@ -382,15 +428,27 @@ final class Walkthrough: XCTestCase {
         tap("Approve once")
         XCTAssertTrue(button("Approve").waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["The forecast tests passed."].firstMatch.waitForExistence(timeout: 6))
-        tap("Earlier messages")
+        XCTAssertFalse(button("Earlier messages").exists)
+        app.swipeDown()
         XCTAssertTrue(app.staticTexts["Older forecast"].firstMatch.waitForExistence(timeout: 6))
         let input = app.descendants(matching: .any)["chat-input"].firstMatch
         XCTAssertTrue(input.waitForExistence(timeout: 5))
         input.tap()
+        let send = button("Send message")
+        XCTAssertFalse(send.isEnabled)
         input.typeText("Please check Sunday too")
+        XCTAssertTrue(send.isEnabled)
+        let position = send.frame
         capture("Reply")
         tap("Send message")
         XCTAssertTrue(app.staticTexts["Please check Sunday too"].waitForExistence(timeout: 6))
+        let stop = button("Stop turn")
+        XCTAssertTrue(stop.waitForExistence(timeout: 8))
+        XCTAssertEqual(stop.frame, position)
+        input.typeText("Next")
+        XCTAssertTrue(send.waitForExistence(timeout: 3))
+        XCTAssertEqual(send.frame, position)
+        input.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 4))
         capture("Sent reply")
     }
 

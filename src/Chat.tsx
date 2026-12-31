@@ -11,13 +11,21 @@ import { GitDiffIcon } from '@phosphor-icons/react/GitDiff';
 import { SidebarSimpleIcon } from '@phosphor-icons/react/SidebarSimple';
 import { XIcon } from '@phosphor-icons/react/X';
 import { Markdown as Stream } from '@pierre/words/react';
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, useCallback, memo } from 'react';
+import {
+  Fragment,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useCallback,
+  memo,
+} from 'react';
 import { answerText } from '../codex/blocker.ts';
 import { pendingBrowserTitle } from '../codex/browser.ts';
 import type { Agent, Item } from '../codex/types.ts';
 import type { Feedback } from '../electron/bridge.ts';
 import { NotesPanel } from '../notes/NotesPanel.tsx';
-import { flushNotes } from '../notes/state.ts';
 import {
   ChangesCard,
   ReviewPanel,
@@ -45,6 +53,7 @@ import {
   load,
   foldersFor,
   isUnread,
+  toggleNotes,
   reportError,
   updateThread,
   useWorkspace,
@@ -430,17 +439,61 @@ export function Conversation({
     }
     setTarget(promptId);
   }
-  async function older() {
-    const el = scroll.current!;
-    const y = el.scrollHeight - el.scrollTop;
-    if (groups.length <= count) {
-      await history(chat);
+  const loadingOlder = useRef(false);
+  const loadOlder = useEffectEvent(async () => {
+    const el = scroll.current;
+    if (
+      !el ||
+      !el.clientHeight ||
+      el.scrollTop > 100 ||
+      loadingOlder.current ||
+      !chat.loaded ||
+      chat.loading ||
+      messageId ||
+      requested ||
+      target ||
+      (groups.length <= count && !chat.cursor)
+    ) {
+      return;
     }
-    updateThread(id, { visibleCount: count + 60 });
-    requestAnimationFrame(() => {
-      el.scrollTop = el.scrollHeight - y;
-    });
-  }
+    // Capture the current reader position when the page arrives. They may
+    // have kept scrolling while Codex was fetching it.
+    function anchor() {
+      if (el && scroll.current === el && el.scrollHeight - el.clientHeight - el.scrollTop >= 40) {
+        tracking.current = false;
+        reading.current = readingPosition(el);
+        pinnedTop.current = el.scrollTop;
+      }
+    }
+    loadingOlder.current = true;
+    try {
+      if (groups.length <= count) {
+        await history(chat, undefined, anchor);
+      } else {
+        anchor();
+      }
+      if (scroll.current === el) {
+        updateThread(id, { visibleCount: count + 60 });
+      }
+    } finally {
+      loadingOlder.current = false;
+    }
+  });
+  useEffect(() => {
+    const el = scroll.current;
+    if (!el) {
+      return;
+    }
+    const check = () => void loadOlder().catch(reportError);
+    el.addEventListener('scroll', check);
+    const observer = new ResizeObserver(check);
+    observer.observe(el);
+    observer.observe(el.firstElementChild!);
+    return () => {
+      observer.disconnect();
+      el.removeEventListener('scroll', check);
+    };
+  }, [chat.cursor, chat.loaded, chat.loading, count]);
   const expand = useCallback(
     (view: Review) => transition(() => updateThread(id, { resume: view, review: view }), 'review'),
     [id],
@@ -452,11 +505,7 @@ export function Conversation({
     () => transition(() => updateThread(id, { review: undefined }), 'review'),
     [id],
   );
-  const toggleNotes = useCallback(async () => {
-    if (!notes || (await flushNotes())) {
-      updateThread(id, { notes: !notes });
-    }
-  }, [id, notes]);
+  const togglePanel = useCallback(() => toggleNotes({ id, notes }), [id, notes]);
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (
@@ -475,12 +524,12 @@ export function Conversation({
       } else if (review) {
         back();
       } else if (notes) {
-        attempt(toggleNotes());
+        attempt(togglePanel());
       }
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [id, notes, review, references, toggleNotes, back]);
+  }, [id, notes, review, references, togglePanel, back]);
   useEffect(() => {
     if (chat.loaded && !chat.loading && !chat.pending && chat.active && !chat.streaming) {
       const timer = setTimeout(() => attempt(load(id, true)), 3500);
@@ -519,7 +568,7 @@ export function Conversation({
             <Title
               action={(key) => nav.action(chat, key)}
               name={chat.title}
-              renameShortcut={shortcutLabel(p.shortcuts, 'rename')}
+              shortcuts={p.shortcuts}
               unread={isUnread(chat)}
             />
             <i />
@@ -578,11 +627,6 @@ export function Conversation({
                 <div className="empty">
                   <Holo>Think, Explore, Review</Holo>
                 </div>
-              )}
-              {(chat.cursor || groups.length > count) && (
-                <Button action={() => older().catch(reportError)} variant="quiet">
-                  Earlier messages
-                </Button>
               )}
               {groups.slice(-count).map(({ activities, item, previews }, index, all) => {
                 const streaming =
@@ -770,19 +814,22 @@ export function Conversation({
           onAttach={(note) => {
             attach(noteReference(note));
             if (innerWidth < 730) {
-              attempt(toggleNotes());
+              attempt(togglePanel());
             }
           }}
-          onClose={() => attempt(toggleNotes())}
+          onClose={() => attempt(togglePanel())}
           showExtensions={p.extensions}
           threadId={id}
         />
       )}
       <Icon
-        className={'notesToggle' + (notes ? ' opened' : '')}
-        icon={<SidebarSimpleIcon />}
+        className="notesToggle"
+        icon={<SidebarSimpleIcon mirrored />}
         label={notes ? 'Hide notes' : 'Open notes'}
-        onClick={() => attempt(toggleNotes())}
+        onClick={() => attempt(togglePanel())}
+        title={[notes ? 'Hide notes' : 'Open notes', shortcutLabel(p.shortcuts, 'notes')]
+          .filter(Boolean)
+          .join(' · ')}
       />
     </div>
   );

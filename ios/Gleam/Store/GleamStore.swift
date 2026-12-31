@@ -275,6 +275,29 @@ final class GleamStore {
     }
     #endif
 
+    private var directoryRevision: String?
+
+    func waitForThreadChanges() async throws {
+        if let revision = directoryRevision, threadError == nil {
+            do {
+                for _ in 0..<4 {
+                    let page = try await api.chat(ChatQuery(thread: "directory", directory: revision))
+                    try Task.checkCancellation()
+                    guard let next = page.directory else {
+                        try await Task.sleep(for: .seconds(8))
+                        return
+                    }
+                    if next != revision {
+                        try await Task.sleep(for: .milliseconds(120))
+                        return
+                    }
+                }
+                return
+            } catch { try Task.checkCancellation() }
+        }
+        try await Task.sleep(for: .seconds(8))
+    }
+
     func loadThreads() async {
         guard !loadingThreads else { return }
         guard let key = Pairing.messagingKey else {
@@ -289,6 +312,7 @@ final class GleamStore {
             let bytes = try AES.GCM.open(AES.GCM.SealedBox(combined: sealed),
                                          using: SymmetricKey(data: key), authenticating: Data("gleam-threads-v1".utf8))
             if let directory = try? JSONDecoder().decode(ChatDirectory.self, from: bytes) {
+                directoryRevision = directory.revision
                 library.createdChats = directory.created
                 library.appChats = directory.apps
                 let previousThreads = library.conversations

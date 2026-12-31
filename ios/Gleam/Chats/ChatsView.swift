@@ -8,9 +8,12 @@ struct ChatsView: View {
     @Environment(\.scenePhase) private var phase
     @Binding var selection: Destination
     @State private var search = ""
+    @State private var refreshOnRest = false
+    @State private var refreshing = false
     @State private var refreshProblem: String?
     @State private var creating = false
     @State private var open: Conversation?
+    @State private var preview: ChatPreview?
     @State private var review: GleamItem?
     @State private var outbox = false
     @State private var rename: Conversation?
@@ -60,13 +63,21 @@ struct ChatsView: View {
         if let chat = chats.first(where: { $0.blocker != nil }) {
             return .blocked(chat)
         }
-        if let item = chats.lazy.compactMap({ mockups[$0.id] }).first { return .choices(item) }
+        for chat in chats {
+            if let item = mockups[chat.id] { return .choices(item) }
+            if let link = chat.mockups?.first { return .desktop(chat.id, link) }
+        }
         return chats.contains(where: { store.unread($0) }) ? .unread : nil
     }
 
     @ViewBuilder private func indicatorButton(_ indicator: ChatIndicator?) -> some View {
         if case .blocked(let chat) = indicator {
             BlockerButton(chat: chat) { perform(chat, "dismissBlocker") }
+        } else if case .desktop(let thread, let link) = indicator {
+            Button { preview = ChatPreview(id: link.id, thread: thread) } label: {
+                indicator.frame(width: chatActionWidth, height: 44).contentShape(Rectangle())
+            }
+            .accessibilityLabel("Open choices in " + link.label)
         } else if case .choices(let item) = indicator {
             Button { review = item } label: {
                 indicator.frame(width: chatActionWidth, height: 44).contentShape(Rectangle())
@@ -139,7 +150,7 @@ struct ChatsView: View {
         HStack(spacing: 0) {
             Button {
                 if single { open = group.threads.first }
-                else if count == 0 { open = project?.newChat }
+                else if count == 0 && project?.local != true { open = project?.newChat }
                 else { store.toggleProject(group.id) }
             } label: {
                 HStack(spacing: 10) {
@@ -175,10 +186,12 @@ struct ChatsView: View {
                 }
                 .accessibilityLabel(expanded ? "Show fewer chats" : "Show all chats")
             }
-            Button { open = project?.newChat ?? .withoutProject } label: {
-                Image(systemName: "square.and.pencil").foregroundStyle(.secondary)
-                    .frame(width: chatActionWidth, height: 44).contentShape(Rectangle())
-            }.accessibilityLabel(project == nil ? "New chat without a project" : "New chat in " + title)
+            if project?.local != true {
+                Button { open = project?.newChat ?? .withoutProject } label: {
+                    Image(systemName: "square.and.pencil").foregroundStyle(.secondary)
+                        .frame(width: chatActionWidth, height: 44).contentShape(Rectangle())
+                }.accessibilityLabel(project == nil ? "New chat without a project" : "New chat in " + title)
+            }
         }
         .padding(.top, 10)
         if !single && !folded {
@@ -207,7 +220,9 @@ struct ChatsView: View {
     private var searchBar: some View {
         HStack {
             SwiftUI.Group {
-                if let refreshProblem {
+                if refreshing {
+                    ProgressView().controlSize(.small)
+                } else if let refreshProblem {
                     Button {
                         Task { await store.loadThreads() }
                     } label: { Image(systemName: "arrow.clockwise").foregroundStyle(.tint) }
@@ -268,11 +283,27 @@ struct ChatsView: View {
             do { try await Task.sleep(for: .seconds(2)) } catch { return }
             refreshProblem = error
         }
-        .refreshable { await store.loadThreads() }
+        // Keep the content inset constant through the entire rubber-band rebound.
+        .onScrollPhaseChange { old, next, context in
+            if old == .interacting {
+                let geometry = context.geometry
+                refreshOnRest = geometry.contentOffset.y + geometry.contentInsets.top < -72
+            }
+            if next == .idle && refreshOnRest {
+                refreshOnRest = false
+                refreshing = true
+            }
+        }
+        .accessibilityAction(named: "Refresh chats") { refreshing = true }
+        .task(id: refreshing) {
+            guard refreshing else { return }
+            await store.loadThreads()
+            refreshing = false
+        }
         .task(id: phase == .active && selection == .chats && open == nil) {
             while phase == .active && selection == .chats && open == nil && !Task.isCancelled {
                 await store.loadThreads()
-                do { try await Task.sleep(for: .seconds(8)) } catch { return }
+                do { try await store.waitForThreadChanges() } catch { return }
             }
         }
         .navigationDestination(isPresented: $outbox) { OutboxView(selection: $selection) }
@@ -293,6 +324,7 @@ struct ChatsView: View {
         .alert("Couldn’t update chat", isPresented: Binding(get: { issue != nil }, set: { if !$0 { issue = nil } })) {
             Button("OK") {}
         } message: { Text(issue ?? "") }
+        .sheet(item: $preview) { PhonePreview(target: $0, api: store.api) }
         .sheet(isPresented: $creating) {
             NavigationStack {
                 ProjectPicker(projects: store.library.projects ?? []) { chat in
@@ -337,7 +369,7 @@ private struct BlockerButton: View {
 
 // Match desktop priority for individual chats and hidden project rows.
 private enum ChatIndicator: View, Hashable {
-    case reply, working, blocked(Conversation), choices(GleamItem), unread
+    case reply, working, blocked(Conversation), choices(GleamItem), desktop(String, DesktopMockup), unread
 
     var hasButton: Bool {
         if case .blocked = self { return true }
@@ -346,6 +378,7 @@ private enum ChatIndicator: View, Hashable {
 
     var isChoice: Bool {
         if case .choices = self { return true }
+        if case .desktop = self { return true }
         return false
     }
 
@@ -382,7 +415,7 @@ private enum ChatIndicator: View, Hashable {
                     Circle().fill(Color.red)
                         .frame(width: 7, height: 7)
                         .frame(width: chatIndicatorSize, height: chatIndicatorSize)
-                case .choices, .unread:
+                case .choices, .desktop, .unread:
                     Circle().fill(kind.isChoice ? Color.openChoices : Color.unreadChat)
                         .frame(width: 7, height: 7)
                         .frame(width: chatIndicatorSize, height: chatIndicatorSize)

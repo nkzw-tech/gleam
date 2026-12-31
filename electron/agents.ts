@@ -1,0 +1,70 @@
+import { constants, accessSync, statSync } from 'node:fs';
+import { delimiter, join, isAbsolute } from 'node:path';
+import { runner } from '../codex/runner.ts';
+import { controlSocket } from '../codex/transport.ts';
+import type { CallCodex, CodexAPI } from '../codex/types.ts';
+import type { AgentMode, AgentConfig } from './bridge.ts';
+
+function executable(name: string) {
+  for (const dir of (process.env.PATH ?? '').split(delimiter)) {
+    if (!isAbsolute(dir)) {
+      continue;
+    }
+    const file = join(dir, name);
+    try {
+      accessSync(file, constants.X_OK);
+      if (statSync(file).isFile()) {
+        return file;
+      }
+    } catch {
+      continue;
+    }
+  }
+}
+
+export function detectAgents(mode: AgentMode) {
+  if (runner) {
+    return {
+      binary: undefined,
+      config: { claude: false, codex: true, mode: 'codex', remote: true } satisfies AgentConfig,
+    };
+  }
+  const test = process.env.GLEAM_TEST === '1';
+  const claude = test
+    ? process.env.GLEAM_TEST_CLAUDE
+    : process.platform === 'win32'
+      ? undefined
+      : executable('claude');
+  const codex = !!(
+    process.env.GLEAM_CODEX_BIN ||
+    (!test && (controlSocket() || executable(process.platform === 'win32' ? 'codex.exe' : 'codex')))
+  );
+  const config: AgentConfig = {
+    claude: !!claude,
+    codex,
+    mode: mode === 'codex' || mode === 'claude' ? mode : 'auto',
+    remote: false,
+  };
+  return { binary: config.mode === 'codex' ? undefined : claude, config };
+}
+
+// A disabled provider contributes no catalog entries and accepts no writes.
+const empty = {
+  account: { requiresAuth: false, signedIn: false },
+  claudeHistory: false,
+  list: { cursor: null, threads: [] },
+  models: [],
+  projects: [],
+  requests: [],
+  skills: [],
+  usage: undefined,
+} satisfies Partial<{ [K in keyof CodexAPI]: CodexAPI[K]['result'] }>;
+export const disabledCodex: CallCodex = async <M extends keyof CodexAPI>(
+  method: M,
+  params: CodexAPI[M]['params'],
+) => {
+  if (!Object.hasOwn(empty, method) || 'threadId' in params || 'parentId' in params) {
+    throw Error('Choose an available agent in Settings.');
+  }
+  return empty[method as keyof typeof empty] as CodexAPI[M]['result'];
+};

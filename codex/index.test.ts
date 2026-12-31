@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test, type TestContext } from 'vite-plus/test';
+import { blockerInstruction } from './blocker.ts';
 import { Codex } from './index.ts';
 import { previewTitle, toItem } from './protocol.ts';
 import { question } from './requests.ts';
@@ -114,6 +115,12 @@ test('displays requests, answers once, and keeps child threads distinct', async 
     const { request } = await pending;
     assert.equal(request.kind, text === 'ask' ? 'questions' : 'approval');
     assert.deepEqual(await client.call('requests', {}), [request]);
+    if (text === 'approve') {
+      await assert.rejects(
+        client.call('respond', { dismiss: true, id: request.id }),
+        /explicit decision/,
+      );
+    }
     await client.call('respond', { answers: { choice: 'Yes' }, approve: false, id: request.id });
     await done;
     await assert.rejects(client.call('respond', { approve: true, id: request.id }), /closed/);
@@ -301,6 +308,17 @@ test('only offers session grants when permitted and explicitly selected', () => 
   assert.deepEqual(grant?.answer({ approve: true, id: '18' }), { permissions, scope: 'turn' });
 });
 
+test('dismiss a restored question without sending a turn or restoring its card', async (t) => {
+  const { client, next } = fixture(t);
+  const target = { threadId: 'restored-question' };
+  const asked = next('request');
+  const before = await client.call('read', target);
+  const { request } = await asked;
+  await client.call('respond', { dismiss: true, id: request.id });
+  assert.deepEqual((await client.call('read', target)).items, before.items);
+  assert.deepEqual(await client.call('requests', {}), []);
+});
+
 test('steers a restored side question without a local turn start', async (t) => {
   const { client, next } = fixture(t);
   const target = { threadId: 'restored-question' };
@@ -336,6 +354,41 @@ test('preview hints retain only the folder, script and explicit port', () => {
   assert.equal(hint('echo vp preview --port 4617'), undefined);
   assert.equal(hint('vp preview --port 99999'), undefined);
   assert.equal(hint('cd $SECRET && vite --port 4617'), undefined);
+});
+
+const displayPrompt = (text: string, clientId?: string) =>
+  toItem(
+    { clientId, content: [{ text, type: 'text' }], id: 'user', type: 'userMessage' },
+    'turn',
+    new Map(),
+  )?.text;
+
+test('only display the user’s message in iPhone chat history and previews', () => {
+  const message = 'Show me **the result**.\n\nKeep this paragraph.';
+  const header =
+    '[Gleam iPhone — use standalone HTML. Use ![caption](<absolute path>) for images.]';
+  assert.equal(
+    displayPrompt('[Gleam app packing]\n\n' + message, 'gleam-' + 'a'.repeat(64)),
+    message,
+  );
+  for (const prefix of [
+    header,
+    header.slice(0, -1) + ' ' + blockerInstruction + ']',
+    '[Gleam iPhone — follow the Gleam skill for mini apps.]',
+    '[Gleam app packing]\nFor local data edits, use gleam data packing.',
+  ]) {
+    const prompt = prefix + '\n\n' + message;
+    assert.equal(displayPrompt(prompt), message);
+    assert.equal(previewTitle(prompt), 'Show me **the result**.');
+  }
+  for (const text of [
+    '> ' + header + '\n\n' + message,
+    header,
+    '[Gleam iPhone — feedback]\n\n' + message,
+    message + '\n\n' + header,
+  ]) {
+    assert.equal(displayPrompt(text), text);
+  }
 });
 
 test('chat previews unwrap Markdown links before truncating and keep literal brackets', () => {

@@ -1,6 +1,6 @@
 # Gleam
 
-Gleam brings Codex conversations, interactive reports and personal apps to Mac and iPhone. Use the desktop client on its own or pair an iPhone directly with your Mac.
+Gleam brings Codex and Claude Code conversations, interactive reports and personal apps to Mac and iPhone. Use the desktop client on its own or pair an iPhone directly with your Mac.
 
 ## Install Gleam
 
@@ -33,13 +33,23 @@ Gleam uses your installed Codex CLI for authentication, models, conversations an
 
 To use another Codex binary, set `GLEAM_CODEX_BIN` before starting the app. `GLEAM_DATA` overrides the local profile directory. Codex still uses its own home.
 
+### Use Claude Code
+
+Set up the `claude` command on your Mac and verify it works in Terminal. Restart Gleam, click the new chat icon beside a project and choose **New Claude chat**. Codex remains the default when both are available. In **Settings → Agents**, Automatic enables all detected agents. Choose Codex or Claude Code to use only that agent and hide the other’s chats on this Mac. With both enabled, choose the default under **New chats**. Each conversation stays with the provider that started it.
+
+Gleam uses your installed Claude Code CLI and its existing authentication. It doesn't ask for an API key. Model access and usage depend on your Claude Code configuration. Claude asks for individual tool approvals and queues follow-ups until the current turn ends. Codex full-access settings don't grant Claude permissions.
+
+Only Claude chats started in Gleam appear by default. **Show Claude Code chats started outside Gleam** adds other local sessions to the sidebar, search and paired phone directory. Renaming, archiving or deleting an imported chat changes the original Claude Code session.
+
+Start a Claude chat on Mac and continue it on a paired iPhone with the updated Mac relay. Open Gleam on the Mac first so the relay can connect. New conversations created on the phone and cloud runners still use Codex.
+
 ## Work in a thread
 
 Use ⌘N for a new chat, ⌘P to search, ⌘⌥R to rename and ⌘, for settings. Right-click a project or chat for more actions. Drag a chat to another project to organize it. The thread retains its original checkout. For older conversations without a server project, Gleam reads Codex Desktop’s local sidebar assignments in read-only mode. If Desktop has no assignment, only an exact folder match with one project counts. Explicitly unassigned and ambiguous conversations stay in Chats. Gleam reads existing Codex projects and keeps custom groups, icons and default folders in the local profile.
 
 Search matches loaded titles and projects immediately. Enter at least two characters to search messages as well. Select a highlighted excerpt to jump to the message. Search archived chats separately under Settings → Projects.
 
-Gleam caches user messages and final replies in a local SQLite search index, including archived conversations. The cache is plain text inside the private Gleam profile. To rebuild it, quit Gleam and remove only the `Search` directory in that profile. Codex retains the original conversations.
+Gleam caches user messages and final replies in a local SQLite search index, including archived conversations. The cache is plain text inside the private Gleam profile. To rebuild it, quit Gleam and remove only the `Search` directory in that profile. Each provider retains its original conversations.
 
 When Codex Desktop’s local server is running at launch, Gleam connects to it and follows thread activity across both apps. Opening a thread reads its history without resuming it. If the server is unavailable or you set `GLEAM_CODEX_BIN`, Gleam starts a private server. Private servers share saved history but only report their own live activity.
 
@@ -55,7 +65,7 @@ Codex allows one writer per conversation. If another app holds the chat open, th
 
 Each build copies Apollo’s design, mockup and report skills into the bundle. Gleam passes rendering guidance and the bundled skill paths with its own prompts on a shared server. On a private server it registers the skill directory directly. The agent can link standalone HTML under the profile’s `reviews` directory or the Codex home’s `visualizations` directory.
 
-Each file runs on its own loopback origin in a sandboxed frame without the desktop bridge. Expanding the frame retains the current interaction. External browser previews use the same local server while Gleam is running. Apollo writes mockup decisions beside the HTML. Apply choices sends the continuation to Codex. Saving a choice by itself does not start a turn.
+Each file runs on its own loopback origin in a sandboxed frame without the desktop bridge. Expanding the frame retains the current interaction. External browser previews use the same local server while Gleam is running. Apollo writes mockup decisions beside the HTML. Apply choices sends the continuation to the active agent. Saving a choice by itself does not start a turn.
 
 See [how Gleam fits together](ARCHITECTURE.md) for the path from a local review to a queued reply and back to Codex.
 
@@ -75,3 +85,5 @@ On macOS, `pnpm run package` creates an ad hoc signed `out/Gleam.app`.
 Run `vp install --frozen-lockfile` once at the repository root. The desktop client and mobile host share the same pnpm workspace. Use `vp check` at the root for formatting, lint and type checks, including the JavaScript CLI. The pre-commit hook runs `vp check --fix` on staged files. Run `vp test run` for the Vitest suite with fastforks.
 
 Run `vp run verify:mobile` for the Void build, local integration tests and Swift persistence tests. Run `vp run verify` to include the desktop build, unit tests and Electron tests. See [Release checks](RELEASING.md) to check the standalone npm archive and compile the iPhone app. The UI tests use temporary profiles and repositories. The Codex integration test uses the installed CLI with an isolated home and a local streaming provider. It sends no paid model requests.
+
+With Claude Code installed, run `vp run build` followed by `node scripts/claude-smoke.mjs`. This uses a hidden desktop window, a temporary Claude profile and a local model fixture. It covers a pending question across a relaunch, tool use, a subagent, an inline review and a follow-up after the host exits.

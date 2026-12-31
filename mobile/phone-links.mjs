@@ -1,9 +1,9 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
-import { open } from 'node:fs/promises';
+import { lstat, open, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
@@ -48,8 +48,8 @@ export class PreviewError extends Error {}
 
 const chunkSize = 1_500_000;
 
-/** @param {string} raw @param {number} [offset] @param {string} [version] */
-export async function phoneLink(raw, offset, version) {
+/** @param {string} raw @param {number} [offset] @param {string} [version] @param {boolean} [largeHTML] */
+export async function phoneLink(raw, offset, version, largeHTML = false) {
   if (/^https?:\/\//.test(raw)) {
     const { stdout } = await promisify(execFile)('tailscale', ['serve', 'status', '--json'], {
       timeout: 3000,
@@ -60,23 +60,53 @@ export async function phoneLink(raw, offset, version) {
     }
     return { link };
   }
-  const path = raw.startsWith('file:') ? fileURLToPath(raw) : decodeURIComponent(raw);
-  const root = join(homedir(), 'Library', 'Application Support', 'Gleam', 'reviews');
+  const target = raw.split(/[?#]/, 1)[0];
+  const decoded = target.startsWith('file:') ? fileURLToPath(target) : decodeURIComponent(target);
+  const path = decoded.startsWith('~/') ? join(homedir(), decoded.slice(2)) : decoded;
   const picture = /\.(?:png|jpe?g|webp)$/i.test(path);
-  if (dirname(path) !== root || !(picture || path.endsWith('.html'))) {
-    throw new PreviewError('Only files in the Gleam reviews folder can open on iPhone.');
+  const reviews = join(homedir(), 'Library', 'Application Support', 'Gleam', 'reviews');
+  const roots = [
+    reviews,
+    join(process.env.CODEX_HOME || join(homedir(), '.codex'), 'visualizations'),
+  ];
+  const root = roots.find((base) => path.startsWith(base + sep));
+  if (
+    !root ||
+    resolve(path) !== path ||
+    (picture ? dirname(path) !== reviews : !/\.html?$/i.test(path))
+  ) {
+    throw new PreviewError('Only linked reviews and screenshots can open on iPhone.');
+  }
+  // Resolve from the trusted root. A nested symlink must not redirect a
+  // conversation link into another directory, even between chunks.
+  if ((await lstat(root)).isSymbolicLink()) {
+    throw new PreviewError('The review folder cannot be a symbolic link.');
+  }
+  const base = await realpath(root);
+  const canonical = join(base, relative(root, path));
+  if ((await realpath(dirname(canonical))) !== dirname(canonical)) {
+    throw new PreviewError('The review folder cannot be a symbolic link.');
   }
   const file = await open(
-    join(root, basename(path)),
+    canonical,
     constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
   );
   try {
     const stat = await file.stat();
+    const current = await lstat(canonical);
+    if (
+      current.dev !== stat.dev ||
+      current.ino !== stat.ino ||
+      (await realpath(canonical)) !== canonical
+    ) {
+      throw new PreviewError('This file changed. Try again.');
+    }
     if (!stat.isFile() || !stat.size) {
       throw new PreviewError('This file is empty or unavailable.');
     }
-    if (stat.size > 8 * 1024 * 1024) {
-      throw new PreviewError('This preview exceeds 8 MB. Ask for a smaller copy.');
+    const limit = !picture && largeHTML ? 80 : 8;
+    if (stat.size > limit * 1024 * 1024) {
+      throw new PreviewError('This preview exceeds ' + limit + ' MB. Ask for a smaller copy.');
     }
     if (offset === undefined) {
       if (stat.size > 2_000_000 || picture) {
@@ -97,6 +127,9 @@ export async function phoneLink(raw, offset, version) {
       (offset && stamp !== version)
     ) {
       throw new PreviewError('This file changed. Open it again to see the latest version.');
+    }
+    if (!picture && offset === 0 && version === stamp) {
+      return { unchanged: true, version: stamp };
     }
     const bytes = Buffer.alloc(Math.min(chunkSize, stat.size - offset));
     const read = await file.read(bytes, 0, bytes.length, offset);

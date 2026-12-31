@@ -6,6 +6,7 @@ assert.match(process.env.GLEAM_HOME, /^\/tmp\/gleam-ui\.[\w-]+$/);
 const threadId = process.env.CODEX_THREAD_ID;
 const resumeThread = process.env.GLEAM_RESUME_THREAD;
 let resumed = false;
+let answering = false;
 const gallery = process.env.GLEAM_TEST_THREAD || '33333333-3333-4333-8333-333333333333';
 const reviews = process.env.HOME + '/Library/Application Support/Gleam/reviews';
 const session = new ChatSession(Buffer.alloc(32, 7), async () => ({}));
@@ -42,7 +43,31 @@ session.receive(
 );
 async function rpc(method, args) {
   if (method === 'thread/list') {
-    return { data: [{ id: threadId }, { id: gallery }, { id: resumeThread }] };
+    return {
+      data: [
+        { id: threadId },
+        { id: gallery },
+        { id: process.env.GLEAM_REVIEW_THREAD },
+        { id: resumeThread },
+        { id: process.env.GLEAM_STREAM_THREAD },
+      ],
+    };
+  }
+  if (args.threadId === process.env.GLEAM_STREAM_THREAD) {
+    if (method === 'thread/read') {
+      return { thread: { id: args.threadId, status: { type: 'active' } } };
+    }
+    assert.equal(method, 'thread/items/list');
+    const send = (delta) =>
+      session.receive({
+        method: 'item/agentMessage/delta',
+        params: { delta, itemId: 'bag', threadId: args.threadId, turnId: 'turn' },
+      });
+    session.streaming.delete(args.threadId);
+    send('Pack');
+    setTimeout(() => send(' warm socks'), 800);
+    // A polling client only ever sees the first word.
+    return { data: [message('bag', 'Pack')] };
   }
   if (args.threadId === resumeThread) {
     if (method === 'thread/read') {
@@ -59,11 +84,27 @@ async function rpc(method, args) {
     resumed = true;
     return { data };
   }
-  if (args.threadId === gallery) {
+  if (args.threadId === gallery || args.threadId === process.env.GLEAM_REVIEW_THREAD) {
     if (method === 'thread/read') {
-      return { thread: { id: gallery, status: { type: 'idle' } } };
+      return { thread: { id: args.threadId, status: { type: 'idle' } } };
     }
     assert.equal(method, 'thread/items/list');
+    if (args.threadId === process.env.GLEAM_REVIEW_THREAD) {
+      if (args.cursor) {
+        assert.equal(args.cursor, 'history');
+        await new Promise((resolve) => setTimeout(resolve, 450));
+        return { data: [message('old', 'Previous route')] };
+      }
+      return {
+        data: [
+          message('large', `[Open gallery](<${reviews}/gallery.html>)`),
+          ...Array.from({ length: 32 }, (_, i) =>
+            message('route-' + i, 'Trail segment ' + (32 - i)),
+          ),
+        ],
+        nextCursor: 'history',
+      };
+    }
     return {
       data: [
         message('images', `![Inbox](<${reviews}/inbox.png>)\n![In app](<${reviews}/app.png>)`),
@@ -73,7 +114,7 @@ async function rpc(method, args) {
   }
   assert.equal(args.threadId, threadId);
   if (method === 'thread/read') {
-    return { thread: { id: threadId, status: { type: 'idle' } } };
+    return { thread: { id: threadId, status: { type: answering ? 'active' : 'idle' } } };
   }
   if (method === 'thread/items/list') {
     return args.cursor
@@ -114,6 +155,11 @@ const changes = setInterval(() => {
       continue;
     }
     const command = readCommand(event, key);
+    if (command.thread === threadId && command.text === 'Please check Sunday too') {
+      answering = true;
+      db.acknowledge(event.receipt, 'started');
+      continue;
+    }
     if (command.thread === 'new:unassigned') {
       assert.equal(command.text, 'Plan a trip');
       rows.unshift(message('unassigned', 'Where would you like to go?'));

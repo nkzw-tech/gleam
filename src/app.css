@@ -614,9 +614,6 @@ body:has(.nkzw-backdrop) .studio :is(.navTools, .top, .reviewHead, .padHead),
   top: calc((var(--bar-size) - var(--notes-size)) / 2);
   z-index: 5;
 }
-.studio .notesToggle.opened svg {
-  scale: -1 1;
-}
 .studio .top,
 .studio .reviewHead {
   height: var(--bar-size);
@@ -867,6 +864,25 @@ body:has(.nkzw-backdrop) .studio :is(.navTools, .top, .reviewHead, .padHead),
   color: var(--mut);
   font-weight: 450;
   letter-spacing: -0.04em;
+}
+.studio .agentSetup {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--nkzw-space-16);
+  padding: var(--nkzw-space-24);
+  text-align: center;
+  letter-spacing: normal;
+}
+.studio .agentSetup p {
+  margin: 0;
+  font-size: var(--nkzw-size);
+}
+.studio .agentSetup > div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--nkzw-space-8);
 }
 .studio .startupMessage {
   --nkzw-shimmer-ink: var(--mut);
@@ -1324,10 +1340,16 @@ body:has(.nkzw-backdrop) .studio :is(.navTools, .top, .reviewHead, .padHead),
 .studio .message:not(:has(.artifactFrame[data-expanded='true'], .chatImages.reviewShell)) {
   position: relative;
 }
+/* Share the prose row so the menu stops before any wide preview below it. */
+.studio .message:has(> .replyMenu) > .prose,
 .studio .replyMenu {
-  position: absolute;
-  top: -5px;
-  right: 100%;
+  grid-area: 1 / 1;
+}
+.studio .replyMenu {
+  position: sticky;
+  top: 8px;
+  place-self: start;
+  margin: -5px 0 -5px -32px;
   display: grid;
   place-items: center;
   width: 32px;

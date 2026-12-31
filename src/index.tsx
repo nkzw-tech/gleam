@@ -7,11 +7,14 @@ import { FateClient } from 'react-fate';
 import { flushNotes } from '../notes/state.ts';
 import { Conversation } from './Chat.tsx';
 import { shareProjects } from './mobileProjects.ts';
+import { isClaude, providerFor } from './models.ts';
 import { Preferences } from './Preferences.tsx';
+import { adjacentChat } from './projects.ts';
 import { projectsLayout } from './ResizableSidebar.tsx';
-import { matches } from './shortcuts.ts';
+import { shortcutFor } from './shortcuts.ts';
 import { Sidebar, Mark, ProjectDialog, blank, type Navigation } from './Sidebar.tsx';
 import {
+  chooseAgents,
   createWorkspace,
   useWindow,
   useWorkspace,
@@ -20,12 +23,14 @@ import {
   receive,
   attempt,
   markUnread,
+  isUnread,
   projectFor,
   move,
   create,
   load,
   refreshChoices,
   updateThread,
+  toggleNotes,
   reportError,
   remove,
   type Chat,
@@ -42,7 +47,7 @@ const bridge = window.gleam;
 const visible = (t: Chat) => !!t && !projectFor(t)?.removed;
 function App() {
   const { change, state } = useWindow();
-  const { error, loading, offline, preferences: p, projects, threads } = useWorkspace();
+  const { agents, error, loading, offline, preferences: p, projects, threads } = useWorkspace();
   useEffect(() => {
     bridge.reviewAccents(p.tint, p.tintEnd);
   }, [p.tint, p.tintEnd]);
@@ -55,6 +60,11 @@ function App() {
   const [drawer, show] = useState(false);
   const [edit, setEdit] = useState<Parameters<Navigation['edit']>[0]>();
   const [dialog, setDialog] = useState<{ action: 'move' | 'delete'; chat: Chat }>();
+  const needsAgent =
+    agents &&
+    !agents.remote &&
+    !(agents.codex && agents.mode !== 'claude') &&
+    !(agents.claude && agents.mode !== 'codex');
   const available = projects.filter((project) => !project.removed);
   const requested = threads[state.active] ?? threads[stored('active', '')];
   const active = visible(requested) ? requested : Object.values(threads).find(visible);
@@ -76,7 +86,7 @@ function App() {
     };
   }, []);
   useEffect(() => {
-    if (!id || offline) {
+    if (!id || offline[providerFor(id)]) {
       return;
     }
     if (id !== state.active) {
@@ -119,18 +129,24 @@ function App() {
     if (id === threadId) {
       go();
     } else {
-      if (!offline) {
+      if (!offline[providerFor(threadId)]) {
         attempt(load(threadId));
       }
       transition(go, 'thread');
     }
   }
-  function newChat(project?: Project, origin?: Chat, lastTurnId?: string) {
+  function newChat(project?: Project, origin?: Chat, lastTurnId?: string, model?: string) {
+    if (needsAgent) {
+      show(false);
+      return;
+    }
     if (!project?.folders.length) {
       setEdit({ kind: project ? 'folders' : 'create', project: project ?? blank() });
       return;
     }
-    attempt(create(project, origin, lastTurnId).then((threadId) => navigate(threadId, origin)));
+    attempt(
+      create(project, origin, lastTurnId, model).then((threadId) => navigate(threadId, origin)),
+    );
   }
   async function discard(chat: Chat, permanent: boolean) {
     if (!(await flushNotes())) {
@@ -163,7 +179,7 @@ function App() {
     action,
     edit: setEdit,
     mockup: (t, path) => attempt(navigate(t, undefined, path ?? true)),
-    newChat,
+    newChat: (project, model) => newChat(project, undefined, undefined, model),
     select: (t, origin, message) => attempt(navigate(t, origin, false, message)),
     toggle: () => (small ? show(!drawer) : change({ side: !state.side })),
   };
@@ -183,27 +199,72 @@ function App() {
     if (!e.metaKey && !e.ctrlKey) {
       return;
     }
-    if (matches(e, p.shortcuts, 'rename') && active) {
-      e.preventDefault();
-      action(active, 'rename');
+    const shortcut = shortcutFor(e, p.shortcuts);
+    if (!shortcut || shortcut === 'capture') {
+      return;
     }
-    if (matches(e, p.shortcuts, 'newChat')) {
-      e.preventDefault();
-      newChat(active ? projectFor(active) : available[0]);
+    e.preventDefault();
+    if (e.repeat) {
+      return;
     }
-    if (matches(e, p.shortcuts, 'settings')) {
-      e.preventDefault();
-      change({ settings: true });
-    }
-    if (matches(e, p.shortcuts, 'search')) {
-      e.preventDefault();
-      change({ side: true });
-      if (small) {
-        show(true);
+    switch (shortcut) {
+      case 'sidebar':
+        if (!state.editing) {
+          nav.toggle();
+        }
+        break;
+      case 'nextChat':
+      case 'previousChat':
+      case 'nextUnread':
+      case 'previousUnread': {
+        if (!active || state.editing) {
+          return;
+        }
+        const target = adjacentChat(
+          Object.values(threads),
+          projects,
+          projectFor,
+          active.id,
+          shortcut === 'nextChat' || shortcut === 'nextUnread' ? 1 : -1,
+          shortcut === 'nextUnread' || shortcut === 'previousUnread' ? isUnread : undefined,
+        );
+        if (target) {
+          nav.select(target.id);
+        }
+        break;
       }
-      requestAnimationFrame(() =>
-        document.querySelector<HTMLInputElement>('.threadSearch input')?.focus(),
-      );
+      case 'branch':
+      case 'rename':
+        if (active && !state.editing) {
+          action(active, shortcut);
+        }
+        break;
+      case 'prompt':
+        if (active && !state.editing && !document.activeElement?.closest('.promptText')) {
+          show(false);
+          change({ promptFocus: state.promptFocus + 1 });
+        }
+        break;
+      case 'notes':
+        if (active) {
+          attempt(toggleNotes(active));
+        }
+        break;
+      case 'newChat':
+        newChat(active ? projectFor(active) : available[0]);
+        break;
+      case 'settings':
+        change({ settings: true });
+        break;
+      case 'search':
+        change({ side: true });
+        if (small) {
+          show(true);
+        }
+        requestAnimationFrame(() =>
+          document.querySelector<HTMLInputElement>('.threadSearch input')?.focus(),
+        );
+        break;
     }
   });
   useEffect(() => {
@@ -238,6 +299,41 @@ function App() {
             <TextShimmer className="startupMessage" duration={1600} variant="pulse">
               Thinking…
             </TextShimmer>
+          ) : needsAgent ? (
+            <div className="agentSetup">
+              <Holo>Connect an agent</Holo>
+              <p>
+                {agents.mode === 'auto'
+                  ? 'Install a command-line agent and sign in through Terminal.'
+                  : `Gleam couldn’t find ${agents.mode === 'codex' ? 'Codex' : 'Claude Code'} on this Mac.`}
+              </p>
+              <div>
+                {agents.mode !== 'claude' && (
+                  <Button
+                    onClick={() => attempt(bridge.open('https://developers.openai.com/codex/cli/'))}
+                  >
+                    Set up Codex
+                  </Button>
+                )}
+                {agents.mode !== 'codex' && (
+                  <Button
+                    onClick={() =>
+                      attempt(bridge.open('https://code.claude.com/docs/en/quickstart'))
+                    }
+                  >
+                    Set up Claude Code
+                  </Button>
+                )}
+                {agents.mode !== 'auto' && (
+                  <Button onClick={() => attempt(chooseAgents('auto'))}>
+                    Use automatic detection
+                  </Button>
+                )}
+              </div>
+              <Button onClick={() => attempt(start())} variant="quiet">
+                Check again
+              </Button>
+            </div>
           ) : (
             <>
               <Holo>Think, Explore, Review</Holo>
@@ -253,9 +349,7 @@ function App() {
         </div>
       )}
       {state.settings && <Preferences close={() => change({ settings: false })} />}
-      {edit && (
-        <ProjectDialog close={() => setEdit(undefined)} created={(p) => newChat(p)} edit={edit} />
-      )}
+      {edit && <ProjectDialog close={() => setEdit(undefined)} created={nav.newChat} edit={edit} />}
       {dialog?.action === 'move' && (
         <Dialog
           onOpenChange={(open) => {
@@ -299,7 +393,11 @@ function App() {
             }
           }}
           confirmLabel="Delete chat"
-          description="This permanently deletes the conversation from Codex."
+          description={
+            isClaude(dialog.chat.id)
+              ? 'This permanently deletes the Claude Code conversation.'
+              : 'This permanently deletes the conversation from Codex.'
+          }
           onOpenChange={(v) => {
             if (!v) {
               setDialog(undefined);

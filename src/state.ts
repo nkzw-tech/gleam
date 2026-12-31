@@ -23,9 +23,10 @@ import type { NoteAttachment } from '../notes/types.ts';
 import type { ReviewTarget } from '../review/types.ts';
 import { reviews } from './artifacts.ts';
 import { outstanding, type Submission } from './delivery.ts';
+import { isClaude, newChatModel, providerFor } from './models.ts';
 import { groupProjects, membership, ungrouped, type Project } from './projects.ts';
 export type { Project } from './projects.ts';
-import type { Artifact } from '../electron/bridge.ts';
+import type { AgentConfig, AgentMode, Artifact } from '../electron/bridge.ts';
 import {
   addReference,
   fileReference,
@@ -183,14 +184,16 @@ export type Chat = Thread & {
   visibleCount?: number;
 };
 type Workspace = {
+  agents?: AgentConfig;
   artifacts: string;
+  claudeHistory?: boolean;
   collapsed: Array<string>;
   cursor?: string | null;
   error?: string;
   home: string;
   loading: boolean;
   models: Array<Model>;
-  offline?: boolean;
+  offline: { claude: boolean; codex: boolean };
   preferences: Settings;
   projects: Array<Project>;
   requests: Array<Request>;
@@ -206,6 +209,7 @@ let data: Workspace = {
   home: '',
   loading: true,
   models: [],
+  offline: { claude: false, codex: false },
   preferences: { ...defaults, ...stored('preferences', {}) },
   projects: [],
   requests: [],
@@ -224,6 +228,9 @@ function snapshot() {
 export const useWorkspace = () => useSyncExternalStore(subscribe, snapshot);
 function patch(update: Partial<Workspace>) {
   data = { ...data, ...update };
+  if (update.projects || update.offline) {
+    shareThreadList();
+  }
   for (const run of listeners) {
     run();
   }
@@ -298,6 +305,9 @@ export function updateThread(id: string, fields: Partial<Chat>) {
     save('notes:' + id, fields.notes);
   }
   patch({ threads: { ...data.threads, [id]: { ...thread, ...fields } } });
+  if ('agents' in fields || 'pending' in fields || 'active' in fields || 'mockups' in fields) {
+    shareThreadList();
+  }
 }
 export type PendingMockup = {
   itemId: string;
@@ -307,6 +317,26 @@ export type PendingMockup = {
   revision: string;
   token: string;
 };
+
+// Mirror structural changes only. Streaming text never crosses this bridge.
+let sharing = false;
+function shareThreadList() {
+  if (sharing) {
+    return;
+  }
+  sharing = true;
+  queueMicrotask(() => {
+    sharing = false;
+    const rows = Object.values(data.threads).map((chat) => ({
+      agents: chat.agents.map((agent) => agent.id),
+      id: chat.id,
+      mockups: (chat.mockups ?? []).map(({ label, path, revision }) => ({ label, path, revision })),
+      projectID: projectFor(chat)?.id,
+      working: workingOn(chat),
+    }));
+    void window.gleam.mobileThreads(rows).catch(() => {});
+  });
+}
 
 function saveReviews(
   id: string,
@@ -403,6 +433,12 @@ export function refreshChoices() {
     }
   }
 }
+export async function toggleNotes({ id, notes }: Pick<Chat, 'id' | 'notes'>) {
+  if (!notes || (await flushNotes())) {
+    updateThread(id, { notes: !notes });
+  }
+}
+
 export function isUnread(t: Chat) {
   return t.readState ? !!t.readState.firstUnread : !!t.localUnread;
 }
@@ -437,6 +473,9 @@ export async function markUnread(id: string, unread: boolean) {
   }
 }
 
+export function workingOn(t: Chat) {
+  return t.pending || t.active || t.agents.some(running);
+}
 export const running = (a: Agent) =>
   ['pendingInit', 'running', 'active', 'inProgress'].includes(a.status);
 
@@ -534,18 +573,26 @@ export async function move(t: Chat, p: Project) {
   }
   assignLocal(t.id, p.id);
   updateThread(t.id, { projectId: p.native ? p.id : undefined });
+  shareThreadList();
 }
-function merge(threads: Array<Thread>) {
+function merge(threads: Array<Thread>, replaceClaude = false) {
   const updated = { ...data.threads };
+  if (replaceClaude) {
+    for (const id of Object.keys(updated)) {
+      if (isClaude(id)) {
+        delete updated[id];
+      }
+    }
+  }
   for (const t of threads) {
     if (t.parentId) {
       continue;
     }
-    const current = updated[t.id];
+    const current = data.threads[t.id];
     updated[t.id] = current
       ? {
           ...current,
-          active: data.offline ? t.active : current.active,
+          active: data.offline[providerFor(t.id)] ? t.active : current.active,
           blocker: t.blocker,
           blockerID: t.blockerID,
           desktopProjectId: t.desktopProjectId,
@@ -553,6 +600,12 @@ function merge(threads: Array<Thread>) {
           readState: t.readState ?? current.readState,
         }
       : fromThread(t);
+  }
+  if (replaceClaude && Object.keys(data.threads).length) {
+    // Claude's rows arrive separately after a history preference change.
+    return Object.fromEntries(
+      Object.entries(updated).sort(([, a], [, b]) => b.updatedAt - a.updatedAt),
+    );
   }
   return updated;
 }
@@ -569,7 +622,7 @@ function markEmpty(id: string, cwd?: string) {
 }
 async function restoreDrafts(threads: Record<string, Chat>, native: Array<Project>) {
   for (const [id, cwd] of Object.entries(emptyChats)) {
-    if (threads[id]) {
+    if (threads[id] || isClaude(id)) {
       continue;
     }
     if (
@@ -624,9 +677,39 @@ async function restoreDrafts(threads: Record<string, Chat>, native: Array<Projec
 }
 // Keep status notifications that race the initial thread list and history reads.
 const activity = new Map<string, boolean>();
-export async function start() {
+export async function chooseAgents(mode: AgentMode) {
+  if (data.loading) {
+    return;
+  }
+  if (
+    mode !== 'auto' &&
+    Object.values(data.threads).some(
+      (t) =>
+        providerFor(t.id) !== mode &&
+        (t.active ||
+          t.pending ||
+          t.sending.length ||
+          t.attaching ||
+          data.requests.some((r) => r.threadId === t.id)),
+    )
+  ) {
+    throw Error('Finish the active chats before turning their agent off.');
+  }
+  if (!(await flushNotes())) {
+    throw Error('Resolve the note conflict before switching agents.');
+  }
+  await start(mode);
+}
+export async function start(mode = stored<AgentMode>('agents', 'auto')) {
   try {
     patch({ error: undefined, loading: true });
+    const agents = await window.gleam.agents(mode);
+    if (!agents.remote) {
+      save('agents', agents.mode);
+    }
+    const useCodex = agents.codex && agents.mode !== 'claude';
+    const useClaude = agents.claude && agents.mode !== 'codex';
+    patch({ agents });
     const [info, page, native, models, account] = await Promise.all([
       window.gleam.info(),
       rpc('list', { limit: 100 }),
@@ -637,10 +720,24 @@ export async function start() {
     if (account.signedIn) {
       void rpc('usage', {}).catch(() => {});
     }
-    const threads = merge(page.threads);
-    await restoreDrafts(threads, native);
+    const hasClaude = models.some((m) => isClaude(m.id));
+    const claudeHistory = hasClaude
+      ? await rpc('claudeHistory', {}).catch((error) => {
+          reportError(error);
+          return undefined;
+        })
+      : undefined;
+    const threads = merge(page.threads, data.claudeHistory !== claudeHistory);
+    for (const id of Object.keys(threads)) {
+      if (isClaude(id) ? !useClaude : !useCodex) {
+        delete threads[id];
+      }
+    }
+    if (useCodex) {
+      await restoreDrafts(threads, native);
+    }
     const active = stored('active', '');
-    if (active && !threads[active]) {
+    if (useCodex && active && !threads[active] && !isClaude(active)) {
       const existing = await rpc('read', { threadId: active }).catch(() => null);
       if (existing) {
         threads[active] = { ...fromThread(existing), loaded: true };
@@ -649,10 +746,15 @@ export async function start() {
     // Reading restored chats can discover outstanding questions.
     const requests = await rpc('requests', {});
     patch({
+      claudeHistory,
       cursor: page.cursor,
       loading: false,
       models,
-      offline: false,
+      offline: {
+        claude: !useClaude || (hasClaude && claudeHistory === undefined),
+        codex: !useCodex,
+      },
+      ...(!useCodex && { usage: undefined }),
       projects: projects(native, Object.values(threads), info.home),
       requests,
       threads,
@@ -662,11 +764,11 @@ export async function start() {
     for (const [id, active] of activity) {
       syncActivity(id, active);
     }
-    if (!account.signedIn && account.requiresAuth) {
+    if (!account.signedIn && account.requiresAuth && !hasClaude) {
       reportError('Sign in with codex login, then reconnect.');
     }
   } catch (error) {
-    patch({ loading: false, offline: true });
+    patch({ loading: false, offline: { claude: true, codex: true } });
     reportError(error);
   }
 }
@@ -675,6 +777,23 @@ export function includeThread(chat: Chat) {
     const threads = { ...data.threads, [chat.id]: chat };
     patch({ projects: projects(data.projects, Object.values(threads)), threads });
   }
+}
+export async function setClaudeHistory(enabled: boolean) {
+  const claudeHistory = await rpc('claudeHistory', { enabled });
+  const sessions: Array<Thread> = [];
+  let cursor: string | undefined;
+  do {
+    const page = await rpc('list', { claudeOnly: true, cursor, limit: 100 });
+    sessions.push(...page.threads);
+    cursor = page.cursor ?? undefined;
+  } while (cursor);
+  const threads = merge(sessions, true);
+  patch({
+    claudeHistory,
+    projects: projects(data.projects, Object.values(threads)),
+    requests: data.requests.filter((r) => !isClaude(r.threadId) || threads[r.threadId]),
+    threads,
+  });
 }
 export async function moreThreads() {
   const page = await rpc('list', { cursor: data.cursor ?? undefined, limit: 100 });
@@ -729,12 +848,13 @@ export async function remove(t: Thread, permanent: boolean) {
     save('active', '');
   }
   patch({ threads });
+  shareThreadList();
 }
 export async function rename(t: Chat, title: string) {
   await rpc('rename', { threadId: t.id, title });
   updateThread(t.id, { title });
 }
-export async function create(project: Project, origin?: Chat, lastTurnId?: string) {
+export async function create(project: Project, origin?: Chat, lastTurnId?: string, model?: string) {
   const cwd = origin?.cwd || project.folders[0];
   const folders = origin ? foldersFor(origin) : project.folders;
   const t = origin
@@ -748,7 +868,7 @@ export async function create(project: Project, origin?: Chat, lastTurnId?: strin
     : await rpc('create', {
         cwd,
         folders,
-        model: data.preferences.model?.id,
+        model: model ?? newChatModel(data.models, data.preferences.model),
         projectId: project.native ? project.id : undefined,
       });
   if (origin) {
@@ -767,7 +887,7 @@ export async function create(project: Project, origin?: Chat, lastTurnId?: strin
       save('resolvedMockups:' + t.id, resolved);
     }
   }
-  if (!origin || !origin.items.length) {
+  if (!isClaude(t.id) && (!origin || !origin.items.length)) {
     markEmpty(t.id, cwd);
   }
   if (project.native) {
@@ -775,6 +895,7 @@ export async function create(project: Project, origin?: Chat, lastTurnId?: strin
   }
   assignLocal(t.id, project.id);
   patch({ threads: { [t.id]: { ...fromThread(t), loaded: true }, ...data.threads } });
+  shareThreadList();
   return t.id;
 }
 function upsertById<T extends { id: string }>(items: Array<T>, item: T) {
@@ -833,7 +954,7 @@ export async function load(id: string, force = false) {
     }
   }
 }
-export async function history(t: Chat, until?: string) {
+export async function history(t: Chat, until?: string, beforeInsert?: () => void) {
   let cursor = t.cursor;
   const pages: Array<Array<Item>> = [];
   const seen = new Set<string>();
@@ -851,7 +972,8 @@ export async function history(t: Chat, until?: string) {
     return latest?.items ?? [];
   }
   const items = [...pages.reverse().flat(), ...latest.items];
-  updateThread(t.id, { cursor, items });
+  beforeInsert?.();
+  updateThread(t.id, { cursor: seen.has(cursor ?? '') ? undefined : cursor, items });
   return items;
 }
 export async function send(id: string, msg: Message, steer = false) {
@@ -900,21 +1022,24 @@ export async function send(id: string, msg: Message, steer = false) {
     if (!(await flushNotes())) {
       throw Error('Resolve the note conflict before sending.');
     }
-    const model = msg.model;
+    const claude = isClaude(id);
+    const model = msg.model && isClaude(msg.model.id) === claude ? msg.model : undefined;
     const { turnId } = await rpc(steer ? 'steer' : 'send', {
       context,
       cwd: t.cwd,
-      effort: model?.effort,
-      fast: model?.fast,
+      effort: model?.effort || undefined,
+      fast: claude ? undefined : model?.fast,
       folders: foldersFor(t),
       images: imagePaths(msg.references),
       model: model?.id,
       reviews: t.mockups
         ?.filter((m) => m.token)
         .map((m) => ({ name: m.path.split('/').at(-1) ?? m.label, token: m.token })),
-      skills: msg.mentions
-        ?.filter((m) => m.kind === 'skill')
-        .map(({ label, path }) => ({ name: label.slice(1), path })),
+      skills: claude
+        ? undefined
+        : msg.mentions
+            ?.filter((m) => m.kind === 'skill')
+            .map(({ label, path }) => ({ name: label.slice(1), path })),
       text: msg.text,
       threadId: id,
       turnId: steer ? t.turnId : undefined,
@@ -945,7 +1070,7 @@ export async function send(id: string, msg: Message, steer = false) {
       /^Error: (?:Error invoking remote method '[^']+': (?:Error: )?)?/,
       '',
     );
-    const locked = /already has an active writer/i.test(message);
+    const locked = !isClaude(id) && /already has an active writer/i.test(message);
     const current = data.threads[id];
     if (current) {
       // An echoed user item is stronger evidence than a lost RPC response.
@@ -986,7 +1111,7 @@ export function recoverFailed(id: string, msg: Message, canRestore: boolean) {
 }
 export function drain(id: string) {
   const t = data.threads[id];
-  if (!t || t.pending || t.active || !t.queue.length || t.paused || data.offline) {
+  if (!t || t.pending || t.active || !t.queue.length || t.paused || data.offline[providerFor(id)]) {
     return;
   }
   void send(id, t.queue[0]).catch((error) => updateThread(id, { error: String(error) }));
@@ -998,7 +1123,7 @@ async function discoverThread(id: string) {
     if (delay) {
       await new Promise((resolve) => setTimeout(resolve, delay));
     }
-    if (data.offline || data.threads[id]) {
+    if (data.offline[providerFor(id)] || data.threads[id]) {
       return;
     }
     const { threads } = await rpc('list', { threadId: id });
@@ -1076,36 +1201,54 @@ function applyEvent(event: CodexEvent) {
     return;
   }
   if (event.type === 'disconnected') {
-    activity.clear();
+    const provider = event.provider ?? 'codex';
+    const affected = (id: string) => providerFor(id) === provider;
+    // A failed probe during startup is expected on a Claude-only Mac.
+    // start() handles the case where no usable provider is available.
+    if (
+      provider === 'codex' &&
+      (data.loading || data.models.some((m) => isClaude(m.id))) &&
+      !data.models.some((m) => affected(m.id)) &&
+      !Object.keys(data.threads).some(affected)
+    ) {
+      return;
+    }
+    for (const id of activity.keys()) {
+      if (affected(id)) {
+        activity.delete(id);
+      }
+    }
     patch({
-      offline: true,
-      requests: [],
+      offline: { ...data.offline, [provider]: true },
+      requests: data.requests.filter((r) => !affected(r.threadId)),
       threads: Object.fromEntries(
         Object.values(data.threads).map((t) => [
           t.id,
-          {
-            ...t,
-            active: false,
-            agents: [],
-            loaded: false,
-            paused: true,
-            pending: false,
-            recover: [
-              ...t.recover,
-              ...t.sending.filter(
-                (m) =>
-                  !m.turnId &&
-                  !t.queue.some((q) => q.key === m.key) &&
-                  stored('draft:' + t.id, '') !== m.text,
-              ),
-            ],
-            sending: [],
-            streaming: false,
-            turnId: undefined,
-          },
+          !affected(t.id)
+            ? t
+            : {
+                ...t,
+                active: false,
+                agents: [],
+                loaded: false,
+                paused: true,
+                pending: false,
+                recover: [
+                  ...t.recover,
+                  ...t.sending.filter(
+                    (m) =>
+                      !m.turnId &&
+                      !t.queue.some((q) => q.key === m.key) &&
+                      stored('draft:' + t.id, '') !== m.text,
+                  ),
+                ],
+                sending: [],
+                streaming: false,
+                turnId: undefined,
+              },
         ]),
       ),
-      usage: undefined,
+      usage: provider === 'claude' ? data.usage : undefined,
     });
     reportError(event.error);
     return;
@@ -1212,7 +1355,9 @@ function applyEvent(event: CodexEvent) {
           ? event.error ||
             (event.status === 'interrupted'
               ? 'Response stopped.'
-              : 'Codex did not complete the turn.')
+              : isClaude(id)
+                ? 'Claude Code did not complete the turn.'
+                : 'Codex did not complete the turn.')
           : undefined,
         sending: [],
         streaming: false,

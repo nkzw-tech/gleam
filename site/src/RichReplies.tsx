@@ -96,9 +96,9 @@ export function Hosting() {
   const cloud = host === 'Cloudflare';
   return (
     <>
-      <h2>Where Codex runs</h2>
+      <h2>Where your agent runs</h2>
       <SegmentedControl
-        label="Codex host"
+        label="Agent host"
         onChange={set}
         options={['Mac', 'Cloudflare'].map((value) => ({ label: value, value }))}
         value={host}
@@ -108,7 +108,7 @@ export function Hosting() {
         <span>↕</span>
         <section key={host}>
           <strong>{cloud ? 'Void on Cloudflare' : 'Mac relay'}</strong>
-          <p>Codex · {cloud ? 'Container checkout' : 'Local checkout'}</p>
+          <p>{cloud ? 'Codex · Container checkout' : 'Codex or Claude Code · Local checkout'}</p>
         </section>
       </div>
       {cloud ? (
@@ -130,8 +130,8 @@ export function Hosting() {
         </>
       ) : (
         <p>
-          Use your existing checkout and Codex login. Keep the Mac awake with the relay running to
-          work from your phone.
+          Keep your Mac awake with the relay running. On iPhone, you can start a Codex chat or
+          continue a Claude Code chat you started in Gleam on your Mac.
         </p>
       )}
     </>

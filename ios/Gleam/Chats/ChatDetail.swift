@@ -13,6 +13,8 @@ struct ChatDetail: View {
     @State private var creatingKey: String?
     @State private var follow = true
     @State private var scrolling = false
+    @State private var nearStart = false
+    @State private var browsingHistory = false
     @State private var earlier = false
     @State private var branching = false
     @State private var preview: ChatPreview?
@@ -86,13 +88,19 @@ struct ChatDetail: View {
                     }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    if let first = reviews.first {
-                        if reviews.count == 1 {
-                            Button("Open " + first.title, systemImage: "doc.richtext") { review = first }
-                        } else {
-                            Menu("Reviews", systemImage: "doc.richtext") {
-                                ForEach(reviews) { item in Button(item.title) { review = item } }
+                    let links = chat.mockups ?? []
+                    if reviews.count + links.count > 1 {
+                        Menu("Reviews", systemImage: "doc.richtext") {
+                            ForEach(reviews) { item in Button(item.title) { review = item } }
+                            ForEach(links) { link in
+                                Button(link.label) { preview = ChatPreview(id: link.id, thread: chat.id) }
                             }
+                        }
+                    } else if let first = reviews.first {
+                        Button("Open " + first.title, systemImage: "doc.richtext") { review = first }
+                    } else if let link = links.first {
+                        Button("Open " + link.label, systemImage: "doc.richtext") {
+                            preview = ChatPreview(id: link.id, thread: chat.id)
                         }
                     }
                     if !isNew {
@@ -171,6 +179,9 @@ struct ChatDetail: View {
                             return draft.receipt.map { !known.contains($0) } ?? true
                         }
                     }
+                    if !isNew && (pending.isEmpty || timeline.active) && !earlier && !timeline.busy {
+                        if await timeline.listenForChanges() { continue }
+                    }
                     failures = timeline.offline ? min(failures + 1, 4) : 0
                     let delay =
                         timeline.offline
@@ -195,28 +206,21 @@ struct ChatDetail: View {
             }
     }
 
+    private struct Edges: Equatable {
+        let start: Bool
+        let end: Bool
+    }
+
+    private var historyCursor: String? {
+        guard browsingHistory, nearStart, !earlier, !timeline.loading, !timeline.busy, !timeline.offline,
+              phase == .active else { return nil }
+        return timeline.cursor
+    }
+
     private var transcript: some View {
         ScrollViewReader { scroll in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 20) {
-                    if timeline.cursor != nil {
-                        Button {
-                            let anchor = timeline.items.first?.key
-                            earlier = true
-                            follow = false
-                            Task {
-                                await timeline.reload(earlier: true)
-                                if let anchor { scroll.scrollTo(anchor, anchor: .top) }
-                                earlier = false
-                            }
-                        } label: {
-                            HStack {
-                                if earlier { ProgressView().controlSize(.small) }
-                                Text("Earlier messages")
-                            }
-                        }.buttonStyle(.glass).disabled(earlier || timeline.loading)
-                            .frame(maxWidth: .infinity)
-                    }
+                VStack(alignment: .leading, spacing: 20) {
                     if timeline.items.isEmpty && pending.isEmpty {
                         if isNew, let app {
                             VStack(spacing: 14) {
@@ -273,7 +277,22 @@ struct ChatDetail: View {
             .defaultScrollAnchor(.bottom, for: .initialOffset)
             .defaultScrollAnchor(follow && !earlier && !scrolling ? .bottom : nil, for: .sizeChanges)
             .scrollDismissesKeyboard(.interactively)
+            .onChange(of: historyCursor, initial: true) { _, cursor in
+                guard let cursor else { return }
+                let anchor = timeline.items.first?.key
+                earlier = true
+                Task {
+                    defer { earlier = false }
+                    guard timeline.cursor == cursor else { return }
+                    await timeline.reload(earlier: true)
+                    if let anchor, nearStart, !follow, timeline.items.first?.key != anchor {
+                        scroll.scrollTo(anchor, anchor: .top)
+                    }
+                }
+            }
             .onScrollPhaseChange { _, next, context in
+                // An empty transcript also starts at the top before its first layout.
+                if next == .interacting { browsingHistory = true }
                 let moving = next == .interacting || next == .decelerating
                 if scrolling && !moving && !earlier && phase == .active {
                     let geometry = context.geometry
@@ -281,9 +300,12 @@ struct ChatDetail: View {
                 }
                 scrolling = moving
             }
-            .onScrollGeometryChange(for: Bool.self) { geometry in
-                geometry.contentSize.height - geometry.visibleRect.maxY < 100
-            } action: { _, near in
+            .onScrollGeometryChange(for: Edges.self) { geometry in
+                Edges(start: geometry.contentOffset.y + geometry.contentInsets.top < 100,
+                      end: geometry.contentSize.height - geometry.visibleRect.maxY < 100)
+            } action: { _, edges in
+                nearStart = edges.start
+                let near = edges.end
                 // Only a scroll gesture can opt out of following. New rows and keyboard
                 // changes can move the bottom before the scroll view has laid them out.
                 if !earlier && phase == .active && (scrolling || near) { follow = near }
@@ -359,6 +381,42 @@ struct ChatDetail: View {
         return value + (value.isEmpty || value.last?.isWhitespace == true ? "" : " ") + voice.preview
     }
 
+    private var composerAction: some View {
+        let stop = timeline.active && value.isEmpty && timeline.turnId != nil && !timeline.offline
+        let disabled = stop ? timeline.busy :
+            (voice.active || creatingKey != nil || store.feedback[draft.key]?.canSend != true)
+        let color = (store.chatAccent(chat, app: app) ?? accent).color
+        let diameter = max(38, lineHeight + 18)
+        return Button {
+            if stop {
+                stoppingTurn = timeline.turnId
+                confirmingStop = true
+                return
+            }
+            let key = draft.key
+            guard store.send(draft, from: app) else { return }
+            sentHere.insert(key)
+            if isNew {
+                creatingKey = key
+                typing = false
+            }
+            draft = chat.draft
+            follow = true
+            refresh += 1
+        } label: {
+            Image(systemName: stop ? "stop.fill" : "arrow.up")
+                .font(.body.bold())
+                .contentTransition(.identity)
+                .foregroundStyle(disabled ? color.opacity(0.65) : Color.white)
+                .frame(width: diameter, height: diameter)
+                .background(color.opacity(disabled ? 0.13 : 1), in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(stop ? "Stop turn" : "Send message")
+        .disabled(disabled)
+    }
+
     private var composer: some View {
         let shape = RoundedRectangle(cornerRadius: 27, style: .continuous)
         return VStack(spacing: 8) {
@@ -377,31 +435,7 @@ struct ChatDetail: View {
                 .focused($typing).accessibilityIdentifier("chat-input")
                 .disabled(creatingKey != nil || voice.active)
                 microphone
-                Group {
-                    if timeline.active && value.isEmpty && timeline.turnId != nil && !timeline.offline {
-                        Button("Stop turn", systemImage: "stop.fill") {
-                            stoppingTurn = timeline.turnId
-                            confirmingStop = true
-                        }
-                        .disabled(timeline.busy)
-                        .labelStyle(.iconOnly).buttonStyle(.glass)
-                    } else {
-                        Button("Send message", systemImage: "arrow.up") {
-                            let key = draft.key
-                            guard store.send(draft, from: app) else { return }
-                            sentHere.insert(key)
-                            if isNew {
-                                creatingKey = key
-                                typing = false
-                            }
-                            draft = chat.draft
-                            follow = true
-                            refresh += 1
-                        }
-                        .labelStyle(.iconOnly).fontWeight(.semibold).buttonStyle(.glassProminent)
-                        .disabled(voice.active || creatingKey != nil || store.feedback[draft.key]?.canSend != true)
-                    }
-                }.frame(minHeight: lineHeight + 18)
+                composerAction
             }
             .buttonBorderShape(.circle)
             .padding(7)
@@ -512,7 +546,7 @@ private struct UserBubble: View {
     }
 }
 
-private struct ChatPreview: Identifiable {
+struct ChatPreview: Identifiable {
     let id: String
     let thread: String
 }
@@ -560,7 +594,7 @@ private struct ChatGallery: View {
     }
 }
 
-private struct PhonePreview: View {
+struct PhonePreview: View {
     let target: ChatPreview
     let api: GleamServer
     @Environment(\.dismiss) private var dismiss
@@ -643,10 +677,13 @@ private struct PreviewContent: View {
 // Standalone replies get neither the host bridge nor network access.
 private struct StandaloneReview: UIViewRepresentable {
     let html: String
+    // Give Apollo a usable storage origin inside this sheet's ephemeral store.
+    private static let origin = URL(string: "https://preview.gleam.invalid/")!
     final class Coordinator: NSObject, WKNavigationDelegate {
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                      decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-            decisionHandler(action.request.url?.scheme == "about" ? .allow : .cancel)
+            let url = action.request.url
+            decisionHandler(url?.scheme == "about" || url == StandaloneReview.origin ? .allow : .cancel)
         }
     }
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -658,9 +695,9 @@ private struct StandaloneReview: UIViewRepresentable {
         view.navigationDelegate = context.coordinator
         let policy = """
         <!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">
-        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' blob: data:; style-src 'unsafe-inline' data:; font-src data:; img-src data: blob:; media-src data: blob:; base-uri 'none'; form-action 'none'">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' blob: data:; style-src 'unsafe-inline' data:; font-src data:; img-src data: blob:; media-src data: blob:; base-uri 'none'; form-action 'none'">
         """
-        view.loadHTMLString(policy + html, baseURL: nil)
+        view.loadHTMLString(policy + html, baseURL: Self.origin)
         return view
     }
     func updateUIView(_ view: WKWebView, context: Context) {}

@@ -162,6 +162,12 @@ struct GleamFeedback: Codable, Identifiable, Sendable {
     }
 }
 
+struct DesktopMockup: Codable, Identifiable, Hashable {
+    let id: String
+    let label: String
+    let revision: String
+}
+
 struct Conversation: Codable, Identifiable, Hashable {
     let id: String
     var title: String
@@ -174,6 +180,7 @@ struct Conversation: Codable, Identifiable, Hashable {
     var blockerID: String?
     var unread: Bool?
     var readRevision: String?
+    var mockups: [DesktopMockup]?
 
     static let withoutProject = Conversation(id: "new:unassigned", title: "New chat", project: "", updated: 0)
 
@@ -193,12 +200,15 @@ struct ChatProject: Codable, Hashable, Identifiable {
     var template: Bool?
     var tint: String?
 
+    var local: Bool?
+
     var newChat: Conversation {
         Conversation(id: "new:" + id, title: "New chat", project: name, updated: 0, projectID: id)
     }
 }
 
 struct ChatDirectory: Codable {
+    var revision: String?
     var started: Set<String>?
     let threads: [Conversation]
     let projects: [ChatProject]

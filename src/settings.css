@@ -155,7 +155,7 @@
   width: 16px;
   height: 16px;
 }
-.studio .overrideOption {
+.studio .overrideOption:not(:first-child) {
   border-top: 1px solid var(--bd);
   padding-block-start: 18px;
 }
