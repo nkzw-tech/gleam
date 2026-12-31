@@ -15,12 +15,19 @@ concurrency:
 
 jobs:
   verify:
-    runs-on: macos-26
+    runs-on: xcode-27
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
     timeout-minutes: 20
     defaults:
       run:
         working-directory: gleam
     steps:
+      - name: Verify the iOS toolchain
+        working-directory: .
+        run: |
+          xcodebuild -version
+          test "$(xcrun --sdk iphoneos --show-sdk-version)" = 27.3
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: gleam
