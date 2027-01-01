@@ -4,6 +4,7 @@ import AVFoundation
 import WebKit
 
 struct ChatDetail: View {
+    private static let historyInset: CGFloat = 18
     static let messagePlaceholder = "What’s your next idea?"
 
     @Environment(\.scenePhase) private var phase
@@ -11,26 +12,27 @@ struct ChatDetail: View {
     @Environment(\.dismiss) private var dismiss
     @State private var actions = ChatActions()
     @State private var voice = VoiceInput()
+    @State private var attachments = AttachmentPicker()
+    @State private var missedSpeech = false
     @State private var choosingModel = false
     @State private var selection: ChatChoice?
     @State private var timeline: ChatTimeline
     @State private var checkedPrompt: String?
     @State private var promptUnavailable = false
-    @State private var draft: GleamItem
+    @State private var draft: PromptTarget
     @State private var creatingKey: String?
     @State private var follow = true
     @State private var scrolling = false
     @State private var historyGesture = false
     @State private var historyRequest: String?
     @State private var position = ScrollPosition(idType: String.self)
-    @State private var earlier = false
+    @State private var nearHistory = false
     @State private var branching = false
     @State private var preview: ChatPreview?
     @State private var navigating = false
     @State private var reviewingChanges = false
     @State private var destination: String?
     @State private var inlineReview: String?
-    @State private var review: GleamItem?
     @State private var promptSource = PromptSource()
     @State private var lift: SendLift?
     @State private var sentHere = Set<String>()
@@ -42,11 +44,11 @@ struct ChatDetail: View {
     @State private var typing = false
     let chat: Conversation
     let store: GleamStore
-    let app: GleamItem?
+    let app: GleamApp?
     let replace: (Conversation) -> Void
 
     init(
-        chat: Conversation, store: GleamStore, app: GleamItem? = nil,
+        chat: Conversation, store: GleamStore, app: GleamApp? = nil,
         replace: @escaping (Conversation) -> Void
     ) {
         self.chat = chat
@@ -57,7 +59,7 @@ struct ChatDetail: View {
         let previous = store.localPrompt(chat.id)
         _draft = State(initialValue: previous?.item ?? chat.draft)
         if app != nil && chat.id.hasPrefix("new:") {
-            let pending = store.feedback.values.filter {
+            let pending = store.chatDrafts.values.filter {
                 $0.item.threadID == chat.id && $0.discarded != true
                     && ($0.queued != nil || ($0.sent && $0.delivery != .started && previous == nil))
             }.max { $0.modified < $1.modified }
@@ -69,16 +71,13 @@ struct ChatDetail: View {
     // Verification gates sending a synced draft that may already have been sent
     // elsewhere. The editor always reads the durable local text, even on resume.
     private var verifyingBeforeSend: Bool {
-        guard let row = store.feedback[draft.key] else { return false }
+        guard let row = store.chatDrafts[draft.key] else { return false }
         return checkedPrompt != draft.key && row.promptBase != nil && row.promptDirty != true && !row.message.isEmpty
     }
-    private var reviews: [GleamItem] {
-        store.library.items.filter { $0.acceptsFeedback && store.library.origins?[$0.key] == chat.id }
-    }
-    private var pending: [GleamFeedback] {
+    private var pending: [ChatDraft] {
         let known = Set(timeline.items.compactMap(\.receipt))
-        return store.feedback.values.filter { row in
-            guard row.item.direct, row.discarded != true, row.id != draft.key else { return false }
+        return store.chatDrafts.values.filter { row in
+            guard row.discarded != true, row.id != draft.key else { return false }
             if isNew { return row.id == creatingKey }
             guard (row.recipient?.id ?? row.item.threadID) == chat.id else { return false }
             if row.queued != nil { return true }
@@ -154,7 +153,6 @@ struct ChatDetail: View {
             .sheet(item: $preview) { target in
                 PhonePreview(target: target, api: store.api, draft: draft)
             }
-            .navigationDestination(item: $review) { ContentHost(item: $0) }
             .safeAreaInset(edge: .bottom, spacing: 0) { promptBar }
             .overlayPreferenceValue(SendTarget.self) { target in
                 if let lift, !reduceMotion {
@@ -207,15 +205,12 @@ struct ChatDetail: View {
         }
         ToolbarItemGroup(placement: .topBarTrailing) {
             let links = currentChat.mockups ?? []
-            if reviews.count + links.count > 1 {
+            if links.count > 1 {
                 Menu("Reviews", systemImage: "doc.richtext") {
-                    ForEach(reviews) { item in Button(item.title) { review = item } }
                     ForEach(links) { link in
                         Button(link.label) { preview = ChatPreview(id: link.id, thread: chat.id) }
                     }
                 }
-            } else if let first = reviews.first {
-                Button("Open " + first.title, systemImage: "doc.richtext") { review = first }
             } else if let link = links.first {
                 Button("Open " + link.label, systemImage: "doc.richtext") {
                     preview = ChatPreview(id: link.id, thread: chat.id)
@@ -249,18 +244,18 @@ struct ChatDetail: View {
         var failures = 0
         while !Task.isCancelled {
             if let creatingKey {
-                guard let entry = store.feedback[creatingKey], entry.discarded != true,
+                guard let entry = store.chatDrafts[creatingKey], entry.discarded != true,
                     entry.queued != nil || entry.sent
                 else {
                     self.creatingKey = nil
-                    if let entry = store.feedback[creatingKey], entry.discarded != true {
+                    if let entry = store.chatDrafts[creatingKey], entry.discarded != true {
                         draft = entry.item
                     }
                     return
                 }
                 await store.loadThreads()
-                if store.feedback[creatingKey]?.delivery == .rejected { return }
-                if let receipt = store.feedback[creatingKey]?.receipt,
+                if store.chatDrafts[creatingKey]?.delivery == .rejected { return }
+                if let receipt = store.chatDrafts[creatingKey]?.receipt,
                     let id = store.library.createdChats?[receipt],
                     let next = store.library.conversations?.first(where: { $0.id == id })
                 {
@@ -274,7 +269,7 @@ struct ChatDetail: View {
             } else {
                 // A cancelled request can still own the loading flag on resume.
                 // Wait for it to unwind instead of skipping this refresh for a poll interval.
-                if earlier || timeline.loading || timeline.busy {
+                if timeline.loading || timeline.busy {
                     do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
                     continue
                 }
@@ -286,7 +281,7 @@ struct ChatDetail: View {
                 }
                 reconcileVisibleMessages()
             }
-            if !isNew, !earlier, !timeline.busy, timeline.active || pending.allSatisfy({ $0.delivery == .rejected }) {
+            if !isNew, !timeline.busy, timeline.active || pending.allSatisfy({ $0.delivery == .rejected }) {
                 if await timeline.listenForChanges() { continue }
             }
             failures = timeline.offline ? min(failures + 1, 4) : 0
@@ -307,12 +302,21 @@ struct ChatDetail: View {
             store.finishVisible(chat, receipts: known)
         }
         sentHere = sentHere.filter { key in
-            guard let draft = store.feedback[key] else { return false }
+            guard let draft = store.chatDrafts[key] else { return false }
             return draft.receipt.map { !known.contains($0) } ?? true
         }
     }
 
+    private var earlier: Bool { historyRequest != nil }
+
+    private var prefetchCursor: String? {
+        guard phase == .active, timeline.loaded, !timeline.offline, !timeline.busy,
+              nearHistory || (!timeline.active && !typing && !voice.active) else { return nil }
+        return timeline.cursor
+    }
+
     private struct Edges: Equatable {
+        let nearStart: Bool
         let pulled: Bool
         let end: Bool
     }
@@ -325,7 +329,7 @@ struct ChatDetail: View {
     }
 
     private var transcript: some View {
-        let liftReceipt = lift.flatMap { store.feedback[$0.key]?.receipt }
+        let liftReceipt = lift.flatMap { store.chatDrafts[$0.key]?.receipt }
         let following = follow && !earlier && !scrolling
         return ScrollViewReader { scroll in
             ScrollView {
@@ -391,13 +395,21 @@ struct ChatDetail: View {
                     }
                     ForEach(pending) { row in
                         VStack(alignment: .trailing, spacing: 6) {
-                            UserBubble(text: row.message, references: row.references, thread: chat.id, sending: lift?.key == row.id)
+                            if !row.files.isEmpty {
+                                PromptFiles(files: row.files, root: store.disk.root)
+                                if let progress = store.uploading[row.id] {
+                                    ProgressView(value: progress).frame(width: 128).accessibilityLabel("Uploading attachments")
+                                }
+                            }
+                            if !row.message.isEmpty || !row.references.isEmpty {
+                                UserBubble(text: row.message, references: row.references, thread: chat.id, sending: lift?.key == row.id)
+                            }
                             DeliveryLabel(draft: row, turnId: timeline.turnId)
                                 .opacity(lift?.key == row.id ? 0 : 1)
                                 .animation(.easeOut(duration: 0.1), value: lift == nil)
                             if row.delivery == .rejected {
                                 PromptContent(store: store, draft: draft) { text in
-                                    if text.isEmpty && store.feedback[draft.key]?.references.isEmpty != false {
+                                    if text.isEmpty && store.chatDrafts[draft.key]?.references.isEmpty != false && store.chatDrafts[draft.key]?.files.isEmpty != false {
                                         Button("Edit message") {
                                             if store.restoreRejected(row, into: draft) {
                                                 creatingKey = nil
@@ -431,25 +443,40 @@ struct ChatDetail: View {
                 .padding(.horizontal, 18)
                 .frame(maxWidth: 720).frame(maxWidth: .infinity)
             }
-            .contentMargins(.top, 18, for: .scrollContent)
+            .contentMargins(.top, Self.historyInset, for: .scrollContent)
             .defaultScrollAnchor(.bottom, for: .initialOffset)
             .defaultScrollAnchor(following ? .bottom : nil, for: .sizeChanges)
             .scrollDismissesKeyboard(.interactively)
             .scrollPosition($position, anchor: .top)
+            .task(id: prefetchCursor, priority: .utility) {
+                guard let key = prefetchCursor else { return }
+                if !nearHistory {
+                    do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+                }
+                guard key == timeline.cursor else { return }
+                await timeline.prefetchHistory()
+            }
+            .onDisappear { timeline.cancelHistory() }
+            .onChange(of: phase) {
+                if phase != .active {
+                    historyRequest = nil
+                    timeline.cancelHistory()
+                }
+            }
+            .overlay(alignment: .top) {
+                if earlier {
+                    HistoryProgress().frame(height: Self.historyInset)
+                } else if timeline.historyFailed && nearHistory && !scrolling {
+                    Button("Retry earlier messages") { historyRequest = timeline.cursor }
+                        .font(.caption).frame(height: Self.historyInset)
+                }
+            }
             .task(id: historyRequest) {
                 guard let request = historyRequest else { return }
                 defer { if !Task.isCancelled { historyRequest = nil } }
-                // Let a second swipe cancel the request before we change the transcript.
-                do {
-                    try await Task.sleep(for: .milliseconds(100))
-                    while timeline.loading { try await Task.sleep(for: .milliseconds(50)) }
-                } catch { return }
-                guard phase == .active, !scrolling, !timeline.offline, !timeline.busy,
-                      timeline.cursor == request else { return }
-                earlier = true
-                defer { earlier = false }
+                guard phase == .active, !scrolling, timeline.cursor == request else { return }
                 let first = timeline.items.first?.key
-                await timeline.reload(earlier: true)
+                await timeline.loadEarlier()
                 // Keep the same message at the top in the insertion transaction.
                 // Correcting the offset after measuring the new height flashes the older page.
                 if let first, first != timeline.items.first?.key, !Task.isCancelled,
@@ -467,8 +494,9 @@ struct ChatDetail: View {
                 if next == .idle {
                     if scrolling && !earlier && phase == .active {
                         follow = geometry.contentSize.height - geometry.visibleRect.maxY < 100
-                        // Consume the gesture once. A new cursor or layout alone must never fetch.
+                        // Reveal at most one page per gesture, after rubber-banding settles.
                         if historyGesture, offset <= 8, let cursor = timeline.cursor {
+                            nearHistory = true
                             historyRequest = cursor
                         }
                     }
@@ -477,9 +505,11 @@ struct ChatDetail: View {
                 scrolling = next == .tracking || next == .interacting || next == .decelerating
             }
             .onScrollGeometryChange(for: Edges.self) { geometry in
-                Edges(pulled: geometry.contentOffset.y + geometry.contentInsets.top < -12,
+                let offset = geometry.contentOffset.y + geometry.contentInsets.top
+                return Edges(nearStart: offset < 480, pulled: offset < -12,
                       end: geometry.contentSize.height - geometry.visibleRect.maxY < 100)
             } action: { old, edges in
+                if scrolling || !edges.nearStart { nearHistory = edges.nearStart }
                 if scrolling && edges.pulled && timeline.loaded { historyGesture = true }
                 // Only a scroll gesture can opt out of following. New rows and keyboard
                 // changes can move the bottom before the scroll view has laid them out.
@@ -532,7 +562,7 @@ struct ChatDetail: View {
                 if voice.phase == .preparing || voice.phase == .finishing {
                     ProgressView().controlSize(.small)
                 } else {
-                    Image(systemName: voice.active ? "stop.circle.fill" : "mic")
+                    Image(systemName: voice.active ? "stop.circle.fill" : (missedSpeech ? "mic.slash" : "mic"))
                         .font(.title3).foregroundStyle(voice.active ? Color.red : Color.secondary)
                 }
             }
@@ -540,6 +570,14 @@ struct ChatDetail: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .sensoryFeedback(.warning, trigger: voice.missed)
+        .task(id: voice.missed) {
+            guard voice.missed != 0 else { return }
+            missedSpeech = true
+            AccessibilityNotification.Announcement("No speech detected").post()
+            try? await Task.sleep(for: .milliseconds(850))
+            if !Task.isCancelled { missedSpeech = false }
+        }
         .accessibilityLabel(voice.active ? "Stop dictation" : "Dictate message")
         .disabled(creatingKey != nil || voice.phase == .finishing)
         .onDisappear { voice.stop() }
@@ -601,45 +639,38 @@ struct ChatDetail: View {
         }
     }
 
-    @ViewBuilder private var modelButton: some View {
+    private var attachmentMenu: some View {
         let choice = activeChoice
         let model = models.first { $0.id == choice?.model }
-        let agent = (choice?.model ?? chat.id).hasPrefix("claude:") ? "Claude Code" : "Codex"
-        if !models.isEmpty || choice != nil {
-            Button {
-                choosingModel = true
-            } label: {
-                let claude = agent == "Claude Code"
-                Image(claude ? "claude" : "codex")
-                    .resizable().scaledToFit()
-                    .frame(width: claude ? 22 : 20, height: 22)
-                    .foregroundStyle(.secondary)
-                    .frame(width: 42, height: max(38, lineHeight + 18))
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel([agent, model?.name ?? choice?.model, choice?.effort.map(effortLabel),
-                                 choice?.fast == true ? "1.5× speed" : nil].compactMap { $0 }.joined(separator: ", "))
-            .disabled(models.isEmpty || creatingKey != nil || store.readOnly)
-            .onChange(of: reportedChoice) { _, choice in
-                // Once the Mac confirms our selection, follow future changes from other clients.
-                if !isNew, choice == selection { selection = nil }
-            }
-            .accessibilityIdentifier("chat-model")
-            .accessibilityHint("Choose model and reasoning effort")
-            .sheet(isPresented: $choosingModel) {
-                ChatModelSheet(models: models, choice: choice) {
-                    selection = !isNew && $0 == reportedChoice ? nil : $0
+        let claude = (choice?.model ?? chat.id).hasPrefix("claude:")
+        let agent = claude ? "Claude Code" : "Codex"
+        return AttachmentMenu(picker: attachments, draft: draft, store: store, height: lineHeight + 18) {
+            if !models.isEmpty || choice != nil {
+                Button { choosingModel = true } label: {
+                    Label(model.map { agent + " · " + $0.family } ?? agent, image: claude ? "claude" : "codex")
                 }
-                    .tint((store.chatAccent(chat, app: app) ?? accent).color)
+                .disabled(models.isEmpty)
             }
+        }
+        .accessibilityValue([agent, model?.name ?? choice?.model, choice?.effort.map(effortLabel),
+            choice?.fast == true ? "1.5× speed" : nil].compactMap { $0 }.joined(separator: ", "))
+        .disabled(creatingKey != nil || store.readOnly || voice.active)
+        .onChange(of: reportedChoice) { _, current in
+            if !isNew, current == selection { selection = nil }
+        }
+        .sheet(isPresented: $choosingModel) {
+            ChatModelSheet(models: models, choice: choice) {
+                selection = !isNew && $0 == reportedChoice ? nil : $0
+            }
+            .tint((store.chatAccent(chat, app: app) ?? accent).color)
         }
     }
 
     private func composerAction(_ value: String, overLimit: Bool) -> some View {
-        let stop = timeline.active && value.isEmpty && timeline.turnId != nil && !timeline.offline
+        let hasFiles = store.chatDrafts[draft.key]?.files.isEmpty == false
+        let stop = timeline.active && !hasFiles && value.isEmpty && timeline.turnId != nil && !timeline.offline
         let disabled = stop ? timeline.busy :
-            (voice.active || creatingKey != nil || overLimit || value.allSatisfy(\.isWhitespace))
+            (voice.active || creatingKey != nil || overLimit || attachments.loading || (!hasFiles && value.allSatisfy(\.isWhitespace)))
         let color = (store.chatAccent(chat, app: app) ?? accent).color
         let diameter = max(38, lineHeight + 18)
         return Button {
@@ -654,7 +685,7 @@ struct ChatDetail: View {
                 return
             }
             guard store.send(draft, from: app, choice: isNew ? activeChoice : selection) else { return }
-            lift = reduceMotion ? nil : promptSource.capture(key: key, text: value, bubble: store.feedback[key]?.references.isEmpty == true)
+            lift = reduceMotion || hasFiles ? nil : promptSource.capture(key: key, text: value, bubble: store.chatDrafts[key]?.references.isEmpty == true)
             sentHere.insert(key)
             if isNew {
                 creatingKey = key
@@ -692,8 +723,8 @@ struct ChatDetail: View {
     }
 
     private var promptBar: some View {
-        let references = store.feedback[draft.key]?.references ?? []
-        let limit = GleamFeedback.promptByteLimit(with: references)
+        let references = store.chatDrafts[draft.key]?.references ?? []
+        let limit = ChatDraft.promptByteLimit(with: references)
         return PromptContent(store: store, draft: draft) { text in
             composer(text, references: references, overLimit: text.utf8.count > limit)
         }
@@ -711,13 +742,18 @@ struct ChatDetail: View {
             if verifyingBeforeSend && promptUnavailable {
                 Button("Use offline draft") { checkedPrompt = draft.key }.font(.footnote)
             }
-            if store.feedback[draft.key]?.promptConflict != nil {
+            if store.chatDrafts[draft.key]?.promptConflict != nil {
                 Button("Restore conflicting draft") { store.restorePrompt(draft) }.font(.footnote)
             }
             if overLimit {
                 Text("Keep the message and references under 32 KB.").font(.footnote)
             }
             VStack(spacing: 4) {
+                if let files = store.chatDrafts[draft.key]?.files, !files.isEmpty {
+                    PromptFiles(files: files, root: store.disk.root) { id in
+                        store.updateFiles(draft, removing: id)
+                    }.padding(.horizontal, 5).padding(.top, 4)
+                }
                 if !references.isEmpty {
                     ReferenceStrip(references: references, thread: chat.id) { id in
                         store.updateReferences(draft, removing: id)
@@ -725,12 +761,15 @@ struct ChatDetail: View {
                     .padding(.horizontal, 5).padding(.top, 4)
                 }
                 HStack(alignment: .bottom, spacing: 5) {
-                    modelButton
+                    attachmentMenu
                     PromptTextView(source: promptSource, sending: lift != nil, text: composerText(text), placeholder: voicePlaceholder, focused: $typing,
-                                   editable: creatingKey == nil && !voice.active) { text in
+                                   editable: creatingKey == nil && !voice.active, paste: { image in
+                        attachments.add(to: draft, store: store) { _, root in
+                            try await PromptFile.picture(image, root: root)
+                        }
+                    }) { text in
                         if !voice.active { store.typePrompt(draft, text: text) }
                     }
-                    .padding(.leading, models.isEmpty && activeChoice == nil ? 10 : 0)
                     microphone
                     composerAction(text, overLimit: overLimit)
                 }
@@ -749,7 +788,7 @@ struct ChatDetail: View {
 // Only the composer and any recovery controls need to observe keystrokes.
 private struct PromptContent<Content: View>: View {
     let store: GleamStore
-    let draft: GleamItem
+    let draft: PromptTarget
     @ViewBuilder let content: (String) -> Content
 
     var body: some View { content(store.promptText(draft)) }
@@ -764,6 +803,7 @@ private struct PromptTextView: UIViewRepresentable {
     let placeholder: String
     @Binding var focused: Bool
     let editable: Bool
+    let paste: (UIImage) -> Void
     let onChange: (String) -> Void
 
     final class Coordinator: NSObject, UITextViewDelegate {
@@ -807,7 +847,8 @@ private struct PromptTextView: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeUIView(context: Context) -> UITextView {
-        let view = UITextView()
+        let view = PromptEditor()
+        view.pasteImage = { [weak delegate = context.coordinator] in delegate?.parent.paste($0) }
         view.delegate = context.coordinator
         source.editor = view
         view.accessibilityIdentifier = "chat-input"
@@ -906,6 +947,25 @@ private struct ChangeSummary: View {
     }
 }
 
+// Keep the spinner out of the scroll layout and skip it for warm pages.
+private struct HistoryProgress: View {
+    @State private var visible = false
+    var body: some View {
+        Color.clear
+            .overlay {
+                if visible {
+                    ProgressView().controlSize(.small)
+                        .accessibilityLabel("Loading earlier messages")
+                }
+            }
+            .allowsHitTesting(false)
+            .task {
+                do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+                visible = true
+            }
+    }
+}
+
 private struct ThreadIndex: View {
     let timeline: ChatTimeline
     let choose: (String) -> Void
@@ -925,8 +985,8 @@ private struct ThreadIndex: View {
                     else { Text("Some visuals couldn’t be searched.").foregroundStyle(.secondary) }
                 }
                 if timeline.cursor != nil {
-                    Button("Search earlier messages") { Task { await timeline.reload(earlier: true) } }
-                        .disabled(timeline.loading)
+                    Button("Search earlier messages") { Task { await timeline.loadEarlier() } }
+                        .disabled(timeline.loadingEarlier)
                 }
                 ForEach(ChatBlock.blocks(timeline.items)) { block in
                     ForEach(block.rows.filter { row in
@@ -979,7 +1039,7 @@ private struct ChatBlockView: View {
     let liftReceipt: String?
     let working: Bool
     let thread: String
-    let draft: GleamItem
+    let draft: PromptTarget
     let mockups: [DesktopMockup]
     @Binding var inlineReview: String?
     let reveal: (String) -> Void
@@ -1041,15 +1101,18 @@ private struct ChatBlockView: View {
             row.previews?.contains(where: { $0.id == link.id }) != true
         }.map { ChatLine.Preview(id: $0.id, label: $0.label, kind: "page") }
         if row.type == "user" {
-            if let images = row.images, !images.isEmpty {
+            let sent = row.receipt.flatMap { receipt in store.chatDrafts.values.first { $0.receipt == receipt } }
+            if let sent, !sent.files.isEmpty {
+                PromptFiles(files: sent.files, root: store.disk.root)
+            } else if let images = row.images, !images.isEmpty {
                 ChatGallery(images: images, thread: thread) { index in
                     attach(.image(images[index], index: index, count: images.count, source: row.text))
                 }
             }
-            if let receipt = row.receipt, row.text.contains("\n\n> Earlier "),
-               let sent = store.feedback.values.first(where: { $0.receipt == receipt }),
-               sent.outgoingMessage == row.text {
-                UserBubble(text: sent.message, references: sent.references, thread: thread, sending: receipt == liftReceipt)
+            if let sent, !sent.files.isEmpty || sent.outgoingMessage == row.text {
+                if !sent.message.isEmpty || !sent.references.isEmpty {
+                    UserBubble(text: sent.message, references: sent.references, thread: thread, sending: sent.receipt == liftReceipt)
+                }
             } else if !row.text.isEmpty {
                 UserBubble(text: row.text, sending: liftReceipt != nil && row.receipt == liftReceipt)
             }
@@ -1219,7 +1282,7 @@ private struct ChatGallery: View {
 struct PhonePreview: View {
     let target: ChatPreview
     let api: GleamServer
-    var draft: GleamItem?
+    var draft: PromptTarget?
     var onAdded: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
 
@@ -1251,7 +1314,7 @@ private struct InlineVisual: View {
 private struct PreviewContent: View {
     let target: ChatPreview
     let api: GleamServer
-    var draft: GleamItem?
+    var draft: PromptTarget?
     var onAdded: (() -> Void)?
     @Environment(GleamStore.self) private var store
     var inChat = false
@@ -1265,6 +1328,9 @@ private struct PreviewContent: View {
     @State private var picture: UIImage?
     @State private var cached = false
     @State private var canOpenOffline = false
+    @State private var adding = false
+    @State private var added = false
+    @State private var addError: String?
     @State private var issue: String?
     @State private var attempt = 0
 
@@ -1298,6 +1364,37 @@ private struct PreviewContent: View {
                 }
             } else { ProgressView() }
         }
+        .toolbar {
+            if !inChat, !inline, !cached, !store.readOnly, let html {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        adding = true
+                        Task {
+                            defer { adding = false }
+                            do {
+                                let version = String(html.1.lastPathComponent.suffix(64))
+                                let page = try await api.chat(ChatQuery(thread: target.thread, version: version,
+                                                                       action: "addApp", preview: target.id))
+                                guard let installation = page.installedApp else { throw GleamError.invalid }
+                                await store.refresh()
+                                store.recordOrigin(appID: installation.id, revision: installation.revision, thread: target.thread)
+                                added = true
+                                if let app = store.library.items.first(where: {
+                                    $0.id == installation.id && $0.revision == installation.revision
+                                }) { _ = await store.download(app) }
+                            } catch { addError = error.localizedDescription }
+                        }
+                    } label: {
+                        Label("Add to Apps", systemImage: added ? "checkmark" : "plus")
+                            .labelStyle(.titleAndIcon)
+                    }.disabled(adding || added)
+                        .accessibilityLabel(added ? "Added to Apps" : "Add to Apps")
+                }
+            }
+        }
+        .alert("Couldn’t add app", isPresented: Binding(get: { addError != nil }, set: { if !$0 { addError = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(addError ?? "") }
         .task(id: attempt) {
             guard picture == nil && html == nil else { return }
             issue = nil
@@ -1390,12 +1487,12 @@ private struct PreviewContent: View {
 }
 
 // Standalone replies get neither the host bridge nor network access.
-private struct ReviewPage: View {
+struct ReviewPage: View {
     let target: ChatPreview
     let offline: Bool
     let html: String
     let file: URL
-    let draft: GleamItem?
+    let draft: PromptTarget?
     let onAdded: (() -> Void)?
     let inChat: Bool
     let onHeight: ((CGFloat) -> Void)?
@@ -1422,7 +1519,7 @@ private struct ReviewPage: View {
                     let next = previous.isEmpty ? summary : previous + "\n\n" + summary
                     guard next.utf8.count <= 32768 else { error = true; return }
                     store.editMessage(draft, text: next)
-                    guard store.feedback[draft.key]?.message == next else { error = true; return }
+                    guard store.chatDrafts[draft.key]?.message == next else { error = true; return }
                     if !inChat { dismiss() }
                     onAdded?()
                 }.buttonStyle(.glass).padding(.vertical, 6)

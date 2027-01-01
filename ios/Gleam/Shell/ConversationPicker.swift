@@ -1,39 +1,5 @@
 import SwiftUI
 
-struct NewMessage: View {
-    @Environment(GleamStore.self) private var store
-    @Environment(\.dismiss) private var dismiss
-    @State private var item: GleamItem?
-    @State private var loaded = false
-
-    private func defaultChat() -> Conversation? {
-        let chats = store.library.conversations ?? []
-        if let last = store.library.lastChat { return chats.first { $0.id == last } }
-        return chats.first
-    }
-
-    var body: some View {
-        Group {
-            if let item {
-                FeedbackSheet(item: item)
-            } else if loaded {
-                NavigationStack {
-                    ConversationPicker(selected: nil) { item = $0.draft }
-                        .toolbar { Button("Cancel") { dismiss() } }
-                }
-            } else {
-                ProgressView()
-            }
-        }
-        .task {
-            item = defaultChat()?.draft
-            await store.loadThreads()
-            if item == nil { item = defaultChat()?.draft }
-            loaded = true
-        }
-    }
-}
-
 struct ConversationPicker: View {
     @Environment(GleamStore.self) private var store
     let selected: Conversation?

@@ -454,7 +454,6 @@ type RelayItem = Item & {
 };
 type RelayChat = Summary & {
   items: Array<RelayItem>;
-  limits?: Usage;
   readRevision?: string;
   sharedQueue?: Array<{ id: string; text: string }>;
   unread?: boolean;
@@ -510,12 +509,6 @@ export function createRelayGraph() {
     },
     get,
     keys: () => reader.readDirectory().map(({ id }) => id),
-    get limits() {
-      return reader.readLimits().usage;
-    },
-    set limits(usage: Usage | undefined) {
-      void workspace.change({ input: { usage } });
-    },
     page(
       threadId: string,
       input: RelayPage,
@@ -534,7 +527,10 @@ export function createRelayGraph() {
       if (live && (!snapshot.turnId || snapshot.turnId === live.turnId)) {
         const row = items.find((item) => sameItem(item, live));
         if (!row) {
-          items.push({ ...live, text: display(live.text) });
+          const text = display(live.text);
+          if (text) {
+            items.push({ ...live, text });
+          }
         } else if (row.type === 'assistant' && row.text.length < live.text.length) {
           // Joining mid-turn can leave us with only a suffix of the answer.
           // Never overwrite provider history with a divergent stream.
@@ -549,7 +545,12 @@ export function createRelayGraph() {
         cursor: snapshot.cursor,
         insight: snapshot.insight,
         items,
-        limits: older ? undefined : snapshot.limits,
+        limits:
+          !older && snapshot.insight?.problem === 'limit'
+            ? threadId.startsWith('claude:')
+              ? reader.readLimits().claudeUsage
+              : reader.readLimits().usage
+            : undefined,
         readRevision: snapshot.readRevision,
         requests: older ? [] : status.requests,
         sharedQueue: older ? undefined : snapshot.sharedQueue,
@@ -557,6 +558,10 @@ export function createRelayGraph() {
         unread: snapshot.unread,
         waitingFor: status.waiting,
       };
+    },
+    readLimits: reader.readLimits,
+    updateLimits(input: Limits) {
+      void workspace.change({ input });
     },
   };
 }

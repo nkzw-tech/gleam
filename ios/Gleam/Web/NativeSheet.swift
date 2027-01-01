@@ -36,13 +36,13 @@ final class AppPresentation {
     }
 
     var sheet: Request?
-    private var source: (app: GleamItem, directory: URL)?
+    private var source: (app: GleamApp, directory: URL)?
     private var pending: ((Any?, String?) -> Void)?
     private var widgetOwner: String?
     private var publisher: ((Tile, String) async throws -> Void)?
     private var lastWrite = [String: Date]()
 
-    func activate(_ app: GleamItem, disk: GleamDownloads) {
+    func activate(_ app: GleamApp, disk: GleamDownloads) {
         source = (app, disk.directory(app))
         widgetOwner = disk.widgetID(app)
         publisher = { tile, key in

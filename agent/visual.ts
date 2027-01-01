@@ -1,5 +1,13 @@
+import { createHash } from 'node:crypto';
+import type { Stats } from 'node:fs';
 import { constants, open, type FileHandle } from 'node:fs/promises';
 import { parse, type DefaultTreeAdapterMap } from 'parse5';
+
+export function previewVersion(stat: Stats) {
+  return createHash('sha256')
+    .update([stat.dev, stat.ino, stat.size, stat.ctimeMs, stat.mtimeMs].join(':'))
+    .digest('hex');
+}
 
 export type Presentation = 'inline' | 'card' | 'workspace';
 export type Visual = {

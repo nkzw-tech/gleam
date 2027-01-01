@@ -8,14 +8,14 @@ import {
   RequestError,
   privateHeaders,
   maxBundleBytes,
-  maxFeedbackBytes,
+  maxRequestBytes,
 } from '../../catalog.mjs';
 import { appResponse, authorize, failure, json, send } from '../../cloud.mjs';
 import { Host } from '../../durable-objects/catalog';
 
 const maxAsset = {
   bundle: Math.ceil(maxBundleBytes * 1.5),
-  cover: maxFeedbackBytes,
+  cover: maxRequestBytes,
   icon: 256 * 1024,
 };
 const digestPattern = /^[a-f0-9]{64}$/;
@@ -37,7 +37,7 @@ async function manage(request: Request, path: string) {
   if (request.method !== 'POST' || path !== '/v1/manage') {
     throw new RequestError('Invalid request.');
   }
-  const job = await json(request, maxFeedbackBytes + 65_536);
+  const job = await json(request, maxRequestBytes + 65_536);
   job.action = hostAction(job.action);
   if (job.action === 'publish') {
     if (!job.assets?.bundle || !job.args || 'files' in job.args || 'cover' in job.args) {

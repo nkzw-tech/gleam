@@ -2,7 +2,8 @@ import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { basename } from 'node:path';
 import { agentCapabilities, protocolVersion, readReceipt } from '../agent/protocol.ts';
 import { previewTitle, threadStatus } from '../codex/protocol.ts';
-import { feedbackReceipt, messageReceipt } from './catalog.mjs';
+import { messageReceipt } from './catalog.mjs';
+import { parseUploads } from './uploads.mjs';
 
 // CryptoKit's combined AES.GCM representation is nonce, ciphertext, then tag.
 /** @param {object} threads @param {Buffer} key */
@@ -54,12 +55,17 @@ export function readCommand({ receipt, sealed }, key, agent = 'primary') {
   if (!sealed || messageReceipt(agent, sealed) !== receipt) {
     throw Error('Unexpected envelope.');
   }
-  const { appRevision, draftTokens, effort, fast, model, text, thread } = open(
+  const { appRevision, draftTokens, effort, fast, model, text, thread, uploads } = open(
     sealed,
     key,
     'gleam-message-v1',
   );
-  if (typeof text !== 'string' || !text.trim() || Buffer.byteLength(text) > 32_768) {
+  const files = parseUploads(uploads);
+  if (
+    typeof text !== 'string' ||
+    (!text.trim() && !files.length) ||
+    Buffer.byteLength(text) > 32_768
+  ) {
     throw Error('Invalid message.');
   }
   if (
@@ -80,31 +86,11 @@ export function readCommand({ receipt, sealed }, key, agent = 'primary') {
   return {
     ...(model ? { effort, fast: fast === undefined ? undefined : fast === 'true', model } : null),
     appRevision,
+    ...(files.length ? { files } : null),
     text,
     thread,
     ...(typeof draftTokens === 'string' ? { draftTokens } : null),
   };
-}
-
-// A destination override is bound to one exact feedback submission. It never
-// comes from the review HTML or changes the published revision's default.
-/** @param {import("./contracts.ts").Delivery} options @param {Buffer} key */
-export function readTarget({ id, receipt, revision, target }, key, agent = 'primary') {
-  if (!target) {
-    throw Error('Missing destination.');
-  }
-  const value = open(target, key, 'gleam-route-v1');
-  const expected = feedbackReceipt(agent, id, revision, value.submission);
-  if (
-    value.id !== id ||
-    value.revision !== revision ||
-    !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(id) ||
-    !/^[0-9a-f]{64}$/.test(revision) ||
-    expected !== receipt
-  ) {
-    throw Error('Mismatched review destination.');
-  }
-  return { appRevision: undefined, text: undefined, thread: value.thread };
 }
 
 /** @param {import('./contracts.ts').RPC} rpc @returns {Promise<import("./contracts.ts").Project[]>} */

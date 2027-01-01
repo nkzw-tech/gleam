@@ -69,6 +69,31 @@ final class Walkthrough: XCTestCase {
         capture("GitHub widget")
     }
 
+    @MainActor func testWidgetPickerVisibility() {
+        func openWidgets() {
+            launch()
+            app.tabBars.buttons["Apps"].tap()
+            XCTAssertTrue(button("Packing").waitForExistence(timeout: 8))
+            app.buttons["Settings"].tap()
+            tap("Widgets")
+        }
+        openWidgets()
+        tap("Ski runs")
+        capture("Hide widget")
+        tap("Hide from picker")
+        XCTAssertTrue(button("Show in picker").waitForExistence(timeout: 4))
+        XCTAssertFalse(button("Add to Home Screen").exists)
+        app.terminate()
+        openWidgets()
+        capture("Widget picker settings")
+        app.buttons["widget-shortcut-Happo-one"].tap()
+        XCTAssertTrue(button("Hide from picker").waitForExistence(timeout: 4))
+        app.navigationBars.buttons.firstMatch.tap()
+        tap("Ski runs")
+        tap("Show in picker")
+        XCTAssertTrue(button("Add to Home Screen").waitForExistence(timeout: 4))
+    }
+
     @MainActor func testWidgetIntent() {
         launch()
         app.tabBars.buttons["Apps"].tap()
@@ -135,9 +160,13 @@ final class Walkthrough: XCTestCase {
         XCTAssertFalse(button("Sign in to Cloudflare Access").exists)
     }
 
+    @MainActor private func filterOption(_ name: String) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label == %@ OR label BEGINSWITH %@", name, name + " (")).firstMatch
+    }
+
     @MainActor private func chooseFilter(_ name: String) {
         tap("Filter chats")
-        let row = app.buttons["filter-" + name]
+        let row = filterOption(name)
         XCTAssertTrue(row.waitForExistence(timeout: 4))
         row.tap()
     }
@@ -152,7 +181,7 @@ final class Walkthrough: XCTestCase {
         let point = origin.withOffset(CGVector(dx: filter.frame.midX, dy: filter.frame.midY))
         let edge = origin.withOffset(CGVector(dx: filter.frame.maxX - 5, dy: filter.frame.midY))
         let outside = origin.withOffset(CGVector(dx: 24, dy: filter.frame.midY))
-        let option = app.buttons["filter-Reviews"]
+        let option = filterOption("Reviews")
         point.tap()
         XCTAssertTrue(option.waitForExistence(timeout: 3))
         edge.tap()
@@ -161,8 +190,12 @@ final class Walkthrough: XCTestCase {
         XCTAssertTrue(option.waitForExistence(timeout: 2))
         outside.tap()
         XCTAssertTrue(option.waitForNonExistence(timeout: 2))
+        // iOS can coalesce two quick taps while presenting a native menu.
+        // Either way, dismissal must leave the trigger ready for the next tap.
         point.doubleTap()
-        XCTAssertFalse(option.exists)
+        if option.exists { outside.tap() }
+        XCTAssertTrue(option.waitForNonExistence(timeout: 2))
+        XCTAssertTrue(filter.isHittable)
         point.tap()
         XCTAssertTrue(option.waitForExistence(timeout: 2))
         outside.tap()
@@ -182,12 +215,15 @@ final class Walkthrough: XCTestCase {
         XCTAssertFalse(app.tabBars.buttons["Inbox"].exists)
         capture("Home")
         tap("Filter chats")
-        let reviews = app.buttons["filter-Reviews"]
+        let reviews = filterOption("Reviews")
         XCTAssertTrue(reviews.waitForExistence(timeout: 4))
+        for name in ["Unread", "Reviews", "Drafts", "Unsent"] {
+            XCTAssertTrue(filterOption(name).label.hasPrefix(name + " ("))
+        }
         capture("Chat filters")
         reviews.tap()
         XCTAssertTrue(button("Elevation profile").waitForExistence(timeout: 5))
-        XCTAssertTrue(button("Ski conditions").exists)
+        XCTAssertFalse(button("Ski conditions").exists)
         XCTAssertFalse(button("Offline regions").exists)
         chooseFilter("Unread")
         XCTAssertTrue(button("Offline regions").waitForExistence(timeout: 4))
@@ -219,17 +255,16 @@ final class Walkthrough: XCTestCase {
         XCTAssertTrue(tabs["Apps"].isHittable)
         capture("Three pins")
         tap("Filter chats")
-        XCTAssertTrue(app.buttons["filter-Reviews"].waitForExistence(timeout: 4))
+        XCTAssertTrue(filterOption("Reviews").waitForExistence(timeout: 4))
         capture("Review counts")
-        app.buttons["filter-All chats"].tap()
+        filterOption("All chats").tap()
         for id in ["clock", "packing"] {
             app.buttons["home-app-" + id].press(forDuration: 0.8)
             tap("Unpin from tab bar")
             XCTAssertTrue(tabs[id.capitalized].waitForNonExistence(timeout: 4))
         }
-        tap("More")
-        tap("Published items")
-        XCTAssertTrue(button("Design review").waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["More"].exists)
+        XCTAssertTrue(app.buttons["Settings"].isHittable)
     }
 
     @MainActor func testPhone() {
@@ -263,77 +298,46 @@ final class Walkthrough: XCTestCase {
         edge.press(forDuration: 0.06, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.45)))
         XCTAssertTrue(app.tabBars.buttons["Apps"].isHittable)
         XCTAssertTrue(button("Packing").waitForExistence(timeout: 3))
-        app.tabBars.buttons["Chats"].tap()
-        tap("More")
-        tap("Published items")
-        tap("Design review")
-        sleep(2)
-        capture("Review")
-        let choose = app.webViews.switches.matching(NSPredicate(format: "label BEGINSWITH 'Choose'")).firstMatch
-        if !choose.waitForExistence(timeout: 3) {
-            print("REVIEW", app.debugDescription.prefix(9500))
-            XCTFail("Missing choice")
-        }
-        choose.tap()
-        tap("Review feedback")
-        capture("Submission")
-        XCTAssertTrue(app.buttons["message-recipient"].label.contains("Ski conditions"))
-        app.buttons["message-recipient"].tap()
-        tap("Trip planning")
-        XCTAssertTrue(app.buttons["message-recipient"].label.contains("Trip planning"))
-        let send = app.buttons["Send"].firstMatch
-        XCTAssertTrue(send.waitForExistence(timeout: 4) && send.isEnabled)
-        send.tap()
-        sleep(1)
-        app.terminate()
-        app.launch()
-        app.tabBars.buttons["Happo-one"].tap()
-        XCTAssertTrue(app.staticTexts["Hakuba · 1,831 m"].waitForExistence(timeout: 2))
-        capture("Cold launch")
-        app.tabBars.buttons["Chats"].tap()
-        tap("More")
-        tap("Sent messages")
-        XCTAssertTrue(app.staticTexts["Received by Gleam"].waitForExistence(timeout: 6))
-        capture("Sent messages")
     }
 
-    @MainActor func testMessage() {
+    @MainActor func testAddPreviewToApps() {
         launch()
-        app.tabBars.buttons["Chats"].tap()
-        tap("More")
-        tap("New message")
-        let recipient = app.buttons["message-recipient"]
-        XCTAssertTrue(recipient.waitForExistence(timeout: 6))
-        XCTAssertTrue(recipient.label.contains("Ski conditions"))
-        let message = app.descendants(matching: .any)["agent-message"].firstMatch
-        XCTAssertTrue(message.waitForExistence(timeout: 5))
-        message.tap()
-        message.typeText("Check the snow")
-        capture("Compose")
-        recipient.tap()
-        capture("Threads")
-        tap("New chat")
-        capture("Projects")
-        tap("Snow lab")
-        XCTAssertTrue(recipient.waitForExistence(timeout: 5))
-        XCTAssertTrue(recipient.label.contains("New chat"))
-        XCTAssertTrue(message.value as? String == "Check the snow")
+        tap("Ski conditions")
+        let link = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Open forecast'")).firstMatch
+        XCTAssertTrue(link.waitForExistence(timeout: 8))
+        link.tap()
+        tap("Add to Apps")
+        XCTAssertTrue(button("Added to Apps").waitForExistence(timeout: 15))
         tap("Close")
-        chooseFilter("Drafts")
-        tap("Edit")
-        XCTAssertTrue(recipient.label.contains("New chat"))
-        message.tap()
-        message.typeText(" forecast")
-        tap("Send")
-        XCTAssertTrue(app.staticTexts["No drafts"].waitForExistence(timeout: 6))
-        tap("More")
-        tap("Sent messages")
-        XCTAssertTrue(app.buttons["Check the snow forecast"].waitForExistence(timeout: 6))
-        capture("Sent")
-        tap("Message options")
-        tap("Delete")
-        app.buttons["Delete"].firstMatch.tap()
-        XCTAssertTrue(app.buttons["Check the snow forecast"].waitForNonExistence(timeout: 5))
+        app.navigationBars.buttons.firstMatch.tap()
+        app.tabBars.buttons["Apps"].tap()
+        XCTAssertTrue(button("Trip calculator").waitForExistence(timeout: 12))
+        app.terminate()
+        launch()
+        app.tabBars.buttons["Apps"].tap()
+        tap("Trip calculator")
+        tap("Calculate")
+        XCTAssertTrue(button("42").waitForExistence(timeout: 4))
+        capture("Installed preview")
+        app.buttons["app-chat"].tap()
+        XCTAssertTrue(link.waitForExistence(timeout: 8))
+    }
+
+    @MainActor func testUsageLimits() {
+        launch()
+        let usage = app.buttons["Usage limits"]
+        XCTAssertTrue(usage.waitForExistence(timeout: 10))
+        XCTAssertEqual(usage.value as? String, "Codex 63% left, Claude 22% left")
+        XCTAssertEqual(usage.frame.midY, app.buttons["Settings"].firstMatch.frame.midY, accuracy: 1)
+        capture("Usage in header")
+        usage.tap()
+        XCTAssertTrue(app.staticTexts["63% left"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["22% left"].exists)
+        XCTAssertTrue(app.staticTexts["82%"].exists)
+        XCTAssertTrue(app.staticTexts["46%"].exists)
+        capture("Usage details")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.82)).tap()
+        XCTAssertTrue(app.staticTexts["22% left"].waitForNonExistence(timeout: 4))
     }
 
     @MainActor func testChatHomeHeader() {
@@ -341,7 +345,7 @@ final class Walkthrough: XCTestCase {
         XCTAssertTrue(button("Ski conditions").waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["home-app-packing"].waitForExistence(timeout: 5))
         let title = app.staticTexts["chat-home-title"]
-        let more = app.buttons["More"].firstMatch
+        let more = app.buttons["Settings"].firstMatch
         let search = app.textFields["chat-search"]
         let top = search.frame.minY
         let actions = more.frame
@@ -359,8 +363,8 @@ final class Walkthrough: XCTestCase {
         // Tap the original screen position without letting XCTest scroll the control into view.
         let origin = app.coordinate(withNormalizedOffset: .zero)
         origin.withOffset(CGVector(dx: actions.midX, dy: actions.midY)).tap()
-        XCTAssertTrue(button("Published items").waitForExistence(timeout: 4))
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.75)).tap()
+        XCTAssertTrue(button("Done").waitForExistence(timeout: 4))
+        tap("Done")
         app.swipeDown()
         XCTAssertEqual(search.frame.minY, top, accuracy: 1)
         XCTAssertTrue(app.buttons["home-app-packing"].isHittable)
@@ -529,22 +533,6 @@ final class Walkthrough: XCTestCase {
         XCTAssertTrue(last.wait(for: \.isHittable, toEqual: true, timeout: 4))
     }
 
-    @MainActor func testOpenChoices() {
-        launch()
-        app.tabBars.buttons["Chats"].tap()
-        let dot = button("Open choices in Gleam")
-        XCTAssertTrue(dot.waitForExistence(timeout: 8))
-        capture("Open choices")
-        dot.tap()
-        let choice = app.webViews.switches.firstMatch
-        XCTAssertTrue(choice.waitForExistence(timeout: 6))
-        choice.tap()
-        XCTAssertTrue(app.navigationBars.buttons.firstMatch.waitForExistence(timeout: 5))
-        app.navigationBars.buttons.firstMatch.tap()
-        XCTAssertTrue(button("Ski conditions").waitForExistence(timeout: 6))
-        XCTAssertTrue(dot.waitForNonExistence(timeout: 5))
-    }
-
     @MainActor func testAutomaticHistory() {
         launch()
         app.tabBars.buttons["Chats"].tap()
@@ -697,7 +685,13 @@ final class Walkthrough: XCTestCase {
         tap("Open choices in Compare routes")
         tap("Choose river")
         XCTAssertTrue(button("Add feedback to chat").waitForExistence(timeout: 5))
+        tap("Add to Apps")
+        XCTAssertTrue(button("Added to Apps").waitForExistence(timeout: 15))
         tap("Close")
+        app.tabBars.buttons["Apps"].tap()
+        tap("gallery")
+        XCTAssertTrue(button("Selected river").waitForExistence(timeout: 8))
+        app.tabBars.buttons["Chats"].tap()
         tap("Open choices in Compare routes")
         XCTAssertTrue(button("Selected river").waitForExistence(timeout: 8))
         tap("Add feedback to chat")
@@ -794,6 +788,10 @@ final class Walkthrough: XCTestCase {
         XCTAssertEqual(left, packing.frame.midX < snow.frame.midX)
         packing.press(forDuration: 0.45, thenDragTo: snow, withVelocity: .slow, thenHoldForDuration: 0.5)
         XCTAssertNotEqual(left, packing.frame.midX < snow.frame.midX)
+        // Holding through the options menu must still allow moving the icon.
+        snow.press(forDuration: 0.8, thenDragTo: packing, withVelocity: .slow, thenHoldForDuration: 0.3)
+        XCTAssertEqual(left, packing.frame.midX < snow.frame.midX)
+        XCTAssertFalse(button("Archive").exists)
         app.buttons["Settings"].tap()
         tap("Tab order")
         XCTAssertTrue(button("Reset to default").waitForExistence(timeout: 4))
@@ -852,11 +850,16 @@ final class Walkthrough: XCTestCase {
         launch()
         app.tabBars.buttons["Chats"].tap()
         tap("Ski conditions")
-        let picker = app.buttons["chat-model"].firstMatch
+        let add = app.buttons["composer-add"].firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout: 6))
+        XCTAssertTrue(button("Approve").waitForExistence(timeout: 8))
+        add.tap()
+        XCTAssertTrue(button("Photos and videos").waitForExistence(timeout: 5))
+        XCTAssertTrue(button("Files").exists)
+        let picker = button("Codex · Astra")
         XCTAssertTrue(picker.waitForExistence(timeout: 6))
         XCTAssertTrue(picker.label.contains("Astra"))
-        XCTAssertTrue(picker.label.contains("High"))
-        XCTAssertTrue(button("Approve").waitForExistence(timeout: 8))
+        XCTAssertTrue((add.value as? String)?.contains("High") == true)
         capture("Chat model")
         picker.tap()
         XCTAssertTrue(button("Sol").waitForExistence(timeout: 5))
@@ -866,10 +869,13 @@ final class Walkthrough: XCTestCase {
         app.sliders.firstMatch.adjust(toNormalizedSliderPosition: 0.8)
         capture("Codex model")
         tap("Done")
-        XCTAssertTrue(picker.waitForExistence(timeout: 5))
-        XCTAssertTrue(picker.label.contains("Sol"))
-        XCTAssertTrue(picker.label.contains("Max"))
-        XCTAssertTrue(picker.label.contains("1.5×"))
+        XCTAssertTrue(add.waitForExistence(timeout: 5))
+        let value = add.value as? String
+        XCTAssertTrue(value?.contains("Sol") == true)
+        XCTAssertTrue(value?.contains("Max") == true)
+        XCTAssertTrue(value?.contains("1.5×") == true)
+        add.tap()
+        XCTAssertTrue(button("Codex · Sol").waitForExistence(timeout: 5))
     }
 
     @MainActor func testNewChatAgent() {
@@ -878,7 +884,7 @@ final class Walkthrough: XCTestCase {
         XCTAssertTrue(button("Snow lab").waitForExistence(timeout: 8))
         app.buttons["New chat"].firstMatch.tap()
         tap("No project")
-        let picker = app.buttons["chat-model"].firstMatch
+        let picker = app.buttons["composer-add"].firstMatch
         XCTAssertTrue(picker.waitForExistence(timeout: 6))
         let current = app.buttons["new-chat-model"].firstMatch
         XCTAssertTrue(current.waitForExistence(timeout: 5))
@@ -893,7 +899,7 @@ final class Walkthrough: XCTestCase {
         tap("Sonnet")
         tap("Done")
         XCTAssertTrue(picker.waitForExistence(timeout: 5))
-        XCTAssertTrue(picker.label.contains("Sonnet"))
+        XCTAssertTrue((picker.value as? String)?.contains("Sonnet") == true)
         XCTAssertTrue(current.label.contains("Sonnet"))
         capture("New Claude chat")
     }
@@ -1032,7 +1038,7 @@ final class Walkthrough: XCTestCase {
         let search = app.textFields["chat-search"]
         search.tap()
         search.typeText("ski")
-        XCTAssertTrue(button("Ski conditions").exists)
+        XCTAssertFalse(button("Ski conditions").exists)
         tap("Clear")
         tap("Snow lab")
         tap("Ski conditions")

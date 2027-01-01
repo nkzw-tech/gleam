@@ -34,7 +34,7 @@ import type { AgentMode } from './bridge.ts';
 import { clipboardImage } from './clipboardImage.ts';
 import { cloudAgents, openCloudWindow } from './cloud.ts';
 import { folderSearch } from './folders.ts';
-import { desktopCompanion, draftsEnabled, mobileDevices, mobileRelay } from './mobile.ts';
+import { addApp, desktopCompanion, draftsEnabled, mobileDevices, mobileRelay } from './mobile.ts';
 import { ThreadSearch } from './search.ts';
 import { Services, type ServiceRequest } from './services.ts';
 import { clearVideos, previewVideo, releaseVideo, streamVideo } from './video.ts';
@@ -373,6 +373,7 @@ function handle<Args extends Array<unknown>, Result>(
         'image',
         'folders',
         'icon',
+        'addApp',
         'mobileRelay',
         'mobileDevices',
         'mobileProjects',
@@ -449,6 +450,10 @@ function register() {
     }
     prompts ??= new PromptDrafts(join(data, 'prompts.sqlite'));
     return prompts.sync(thread, change);
+  });
+  handle('addApp', (url: string, thread: string) => {
+    const { path, version } = artifacts.installedSource(url);
+    return addApp(path, thread, version);
   });
   handle('mobileDevices', mobileDevices);
   handle('mobileRelay', mobileRelay);

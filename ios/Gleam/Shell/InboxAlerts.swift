@@ -37,19 +37,13 @@ final class CompletionBanners: NSObject, UNUserNotificationCenterDelegate {
         try? BGTaskScheduler.shared.submit(request)
     }
 
-    static func badge(_ count: Int) async {
-        if enabled { try? await UNUserNotificationCenter.current().setBadgeCount(count) }
-    }
-
-    static func notify(_ items: [GleamItem], count: Int) async {
+    static func notify(_ items: [GleamApp]) async {
         guard enabled, let first = items.first else { return }
-        await badge(count)
         guard UIApplication.shared.applicationState == .background else { return }
         let content = UNMutableNotificationContent()
-        content.title = items.count == 1 ? first.title : "\(items.count) new items"
-        content.body = items.count == 1 ? first.subtitle : "Open Published items in Gleam."
+        content.title = items.count == 1 ? first.title : "\(items.count) app updates"
+        content.body = items.count == 1 ? first.subtitle : "Open Apps in Gleam."
         content.sound = .default
-        content.badge = NSNumber(value: count)
         try? await UNUserNotificationCenter.current().add(
             UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
         )
@@ -67,7 +61,6 @@ struct NotificationSetting: View {
                 if value {
                     enabled = (try? await center.requestAuthorization(options: [.alert, .badge, .sound])) == true
                     denied = !enabled
-                    await InboxAlerts.badge(store.library.unreadCount)
                 } else {
                     enabled = false
                     store.clearWatches()

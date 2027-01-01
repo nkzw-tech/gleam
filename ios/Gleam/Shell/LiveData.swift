@@ -42,7 +42,7 @@ extension PreparedApp {
 }
 
 extension AppPool {
-    func serveData(_ app:GleamItem, thread:String, api:GleamServer) async {
+    func serveData(_ app:GleamApp, thread:String, api:GleamServer) async {
         var reply: LiveReply?
         var last: LiveReply?
         while !Task.isCancelled {

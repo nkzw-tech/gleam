@@ -12,21 +12,34 @@ struct WidgetChoice: AppEntity {
 
     struct Choices: EntityQuery {
         func entities(for identifiers: [String]) async throws -> [WidgetChoice] {
-            try await suggestedEntities().filter { identifiers.contains($0.id) }
+            // Hiding a suggestion must not break widgets already on the Home Screen.
+            WidgetCatalog.read().flatMap(\.choices).filter { identifiers.contains($0.id) }
         }
 
         func suggestedEntities() async throws -> [WidgetChoice] {
             WidgetCatalog.read().flatMap { app in
-                if app.standalone == true {
-                    return [WidgetChoice(id: app.id + "/main", name: app.name, label: "Gleam")]
-                }
-                return [WidgetChoice(id: app.id, name: app.name, label: "Open app")] +
-                app.tiles.keys.sorted().compactMap { key in
-                    guard let tile = app.tiles[key] else { return nil }
-                    return WidgetChoice(id: app.id + "/" + key, name: app.name, label: tile.title)
-                }
+                app.choices.filter { app.hiddenChoices?.contains($0.id) != true }
             }
         }
+    }
+}
+
+extension WidgetApp {
+    func choiceID(_ key: String?) -> String {
+        key.map { id + "/" + $0 } ?? id
+    }
+
+    var choices: [WidgetChoice] {
+        if standalone == true {
+            return [WidgetChoice(id: choiceID("main"), name: name,
+                                 label: id.hasSuffix(".widget-activity") ? "Gleam" : "From chat")]
+        }
+        return [WidgetChoice(id: id, name: name, label: "Open app")] +
+            tiles.keys.sorted().compactMap { key in
+                guard let tile = tiles[key] else { return nil }
+                return WidgetChoice(id: choiceID(key), name: tile.title,
+                                    label: tile.title == name ? "App widget" : name)
+            }
     }
 }
 

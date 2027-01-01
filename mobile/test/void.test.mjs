@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import {
   cpSync,
@@ -261,26 +261,11 @@ void test(
     assert.equal((await request(path + 'archive', {})).status, 200);
     assert.equal((await request(path + 'api/forecast')).status, 410);
     assert.equal((await request(path + 'restore', {})).status, 200);
-    const report = await job(cfg, {
-      action: 'publish',
-      args: {
-        ...args,
-        artwork: undefined,
-        id: 'report',
-        kind: 'report',
-        thread: randomUUID(),
-        upstream: undefined,
-      },
-    });
-    const review = 'items/report/' + report.revision + '/';
-    const note = { note: 'Looks good' };
-    const submit = () => request(review + 'feedback', note, keys.PHONE, { 'idempotency-key': 'a' });
+    const sealed = randomBytes(48).toString('base64');
+    const submit = () => request('messages', { sealed });
     const receipt = (await (await submit()).json()).receipt;
     assert(receipt);
     assert.equal((await (await submit()).json()).receipt, receipt);
-    assert.deepEqual(await (await request(review + 'feedback')).json(), note);
-    assert.equal((await job(cfg, { action: 'inbox', args: {} })).length, 1);
-    const sealed = randomBytes(48).toString('base64');
     assert.equal((await request('chat', { sealed })).status, 503);
     const socket = new WebSocket(origin + '/v1/relay', {
       headers: { authorization: 'Bearer ' + keys.RELAY },
@@ -327,7 +312,7 @@ void test(
     const next = receive();
     socket.send(JSON.stringify({ receipt, state: 'started' }));
     assert.deepEqual(await next, []);
-    assert.deepEqual(await (await request(review + 'delivery/' + receipt)).json(), {
+    assert.deepEqual(await (await request('messages/' + receipt)).json(), {
       state: 'started',
     });
     const message = receive();
@@ -352,7 +337,7 @@ void test(
     assert.equal((await reader.read()).value, JSON.stringify({ sealed: last }) + '\n');
     assert.ok((await reader.read()).done);
     const pending = receive();
-    const sent = await (await request('messages', { sealed })).json();
+    const sent = await (await request('messages', { sealed: last })).json();
     assert.equal((await pending)[0].receipt, sent.receipt);
     socket.terminate();
   },

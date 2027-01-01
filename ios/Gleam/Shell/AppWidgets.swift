@@ -3,7 +3,7 @@ import SwiftUI
 import WidgetKit
 
 extension GleamDownloads {
-    func widgetID(_ item: GleamItem) -> String {
+    func widgetID(_ item: GleamApp) -> String {
         root.lastPathComponent + "." + (item.installation?.id ?? item.id)
     }
 }
@@ -15,12 +15,16 @@ struct WidgetIndex: Equatable {
     @MainActor init(_ store: GleamStore) {
         apps = store.chatWidgets.saved.map(\.app)
         if Pairing.messagingKey != nil { apps.append(store.chatWidgets.activity(store)) }
+        let hidden = Dictionary(grouping: store.library.hiddenWidgetIDs ?? []) {
+            String($0.prefix { $0 != "/" })
+        }
         for app in store.library.orderedApps where app.valid {
             let id = store.disk.widgetID(app)
             let installed = store.library.installed[app.id]
             apps.append(WidgetApp(id: id, name: String(app.title.prefix(64)), icon: String(app.icon.prefix(80)),
-                accent: store.appAccent(app)?.rawValue ?? "purple", revision: installed?.revision ?? "", tiles: [:]))
-            if let installed, installed.kind == "web", store.disk.widgetID(installed) == id {
+                accent: store.appAccent(app)?.rawValue ?? "purple", revision: installed?.revision ?? "", tiles: [:],
+                hiddenChoices: hidden[id].map { Set($0) }))
+            if let installed, installed.kind == .web, store.disk.widgetID(installed) == id {
                 manifests[id] = store.disk.directory(installed).appending(path: "gleam.json")
             }
         }
@@ -40,7 +44,7 @@ actor WidgetPublisher {
 
     // Fetch only explicitly enabled feeds with a placed widget. Never hand
     // the extension an origin, pairing token or Cloudflare credentials.
-    func refresh(_ items: [GleamItem], disk: GleamDownloads, api: GleamServer) async {
+    func refresh(_ items: [GleamApp], disk: GleamDownloads, api: GleamServer) async {
         guard Date().timeIntervalSince(lastScan) > 300 else { return }
         lastScan = Date()
         guard let configurations = try? await WidgetCenter.shared.currentConfigurations() else { return }
@@ -52,7 +56,7 @@ actor WidgetPublisher {
         })
         UserDefaults.standard.set(placed.contains(disk.root.lastPathComponent + ".widget-activity"), forKey: "gleam.activityPlaced")
         var hasFeeds = false
-        for item in items where item.valid && item.kind == "web" {
+        for item in items where item.valid && item.kind == .web {
             let id = disk.widgetID(item)
             guard placed.contains(id) else { continue }
             let decoder = JSONDecoder()

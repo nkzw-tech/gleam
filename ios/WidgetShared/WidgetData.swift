@@ -58,12 +58,14 @@ struct WidgetApp: Identifiable, Codable, Equatable, Sendable {
     let accent: String
     let revision: String
     var tiles: [String: Tile]
+    var hiddenChoices: Set<String>?
     var standalone: Bool?
     var schedule: [TimedTile]?
     var url: URL { URL(string: (standalone == true ? "gleam://widget/" : "gleam://app/") + id)! }
 
-    func snapshot(_ key: String, at date: Date) -> Tile? {
-        schedule?.last(where: { $0.at <= date })?.tile ?? tiles[key]
+    func snapshot(_ key: String?, at date: Date) -> Tile? {
+        guard let key else { return Tile(type: .launcher) }
+        return schedule?.last(where: { $0.at <= date })?.tile ?? tiles[key]
     }
 }
 

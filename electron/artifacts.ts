@@ -1,9 +1,9 @@
 import { once } from 'node:events';
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { startMockupServer } from '@nkzw/design/mockup-server';
-import { visualAt } from '../agent/visual.ts';
+import { previewVersion, visualAt } from '../agent/visual.ts';
 import { isMockup, readFeedback, resolveReview, reviewProgress } from '../codex/reviewFiles.ts';
 import type { Artifact, Feedback } from './bridge.ts';
 
@@ -47,6 +47,7 @@ type HostedPage = {
   path: string;
   server: Server;
   timer?: NodeJS.Timeout;
+  version: string;
 };
 
 export class Artifacts {
@@ -127,7 +128,15 @@ export class Artifacts {
     );
     entry.timer.unref();
   }
+  installedSource(url: string) {
+    const entry = this.servers.get(new URL(url).origin);
+    if (!entry?.mounted) {
+      throw Error('Reopen the preview to add it to Apps.');
+    }
+    return { path: entry.path, version: entry.version };
+  }
   private async start(path: string): Promise<Pick<Artifact, 'path' | 'type' | 'url'>> {
+    const version = previewVersion(await stat(path));
     const mock = await isMockup(path);
     const server = mock
       ? await startMockupServer(path, { frameAncestor: appOrigin })
@@ -143,6 +152,7 @@ export class Artifacts {
       mounted: 0,
       path,
       server,
+      version,
     };
     this.servers.set(origin, entry);
     server.on('request', () => {

@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer as ipc, webUtils } from 'electron';
 import type { Gleam } from './bridge.ts';
 if (process.isMainFrame) {
   const bridge: Gleam = {
+    addApp: (url, thread) => ipc.invoke('addApp', url, thread),
     agents: (mode) => ipc.invoke('agents', mode),
     artifact: (path, mounted) => ipc.invoke('artifact', path, mounted),
     attachmentPath: async (file) => {

@@ -105,7 +105,7 @@ Gleam keeps the device, publishing and relay credentials separate from Access. [
 
 ## Pair and run
 
-Run `gleam install ios` to install and pair. Keep this directory’s `bin` on the publishing Mac’s PATH so an agent can read a submitted receipt with `gleam feedback`. Run the relay as the user who runs Codex.
+Run `gleam install ios` to install and pair. Run the relay as the user who runs Codex.
 
 ```sh
 mkdir -p "$HOME/Projects/apps"
@@ -114,19 +114,17 @@ GLEAM_APPS_HOME="$HOME/Projects/apps" gleam relay
 
 The relay stays in the foreground and reconnects after interruptions. Stop it with Control-C. Only run one relay per host. It needs an authenticated Codex CLI and local access to your projects. The configured apps directory becomes the workspace for new app conversations.
 
-The Mac and phone share the chat key. The Worker stores sealed thread directories and messages. App bundles, covers, review data and routing metadata are accessible to the host. Protect the host and publish only trusted code. Live operations such as approvals require a connected relay. Queued messages and submitted reviews survive reconnects.
+The Mac and phone share the chat key. The Worker stores sealed thread directories and messages. App bundles and covers are accessible to the host. Publish only trusted code. Live operations such as approvals require a connected relay. Queued messages survive reconnects.
 
 ## Publish
 
 ```sh
-gleam publish report.html --id performance --title Performance
-gleam publish review.html --id layout --title Layout --kind mockup
+gleam publish "$HOME/Library/Application Support/Gleam/reviews/layout.html"
 gleam publish ./dist --id journal --title Journal --pinned
 gleam list
-gleam inbox
 ```
 
-For Apollo mockups use a standalone export with the local decisions bridge. Publish from the originating Codex thread to register its feedback route. The relay requires a device-authenticated destination even for a review’s original thread. Older unsigned submissions remain in the inbox. Use `--cover image.png` for a preview and `--artwork icon.png` for square app artwork.
+Reports and mockups stay in chat until you choose **Add to Apps** in the expanded preview. That action publishes a web app snapshot to your configured host. Publishing the same review file from its originating chat with the CLI keeps its identity and decisions. Use the same file to publish updates. Use `--cover image.png` for a preview and `--artwork icon.png` for square app artwork.
 
 ## Give a mini app a live API
 

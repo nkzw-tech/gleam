@@ -45,12 +45,6 @@ struct ChatOptions: View {
     var body: some View {
         let unread = store.unread(chat)
         Button(unread ? "Mark as read" : "Mark as unread", systemImage: unread ? "envelope.open" : "envelope") { actions.perform(chat, "mark", store: store, close: close) }
-        if let item = store.library.openMockups(store.feedback)[chat.id] {
-            Button("Mark as resolved", systemImage: "checkmark") { store.resolveReview(item) }
-        }
-        ForEach(store.library.items.filter { store.library.origins?[$0.key] == chat.id && store.library.resolvedReviews?.contains($0.key) == true }) { item in
-            Button("Reopen " + item.title, systemImage: "arrow.uturn.backward") { store.resolveReview(item, reopen: true) }
-        }
         AccentMenu(id: chat.id, chat: true)
         Button("Rename chat", systemImage: "pencil") { actions.titleDraft = chat.title; actions.rename = chat }
         Button("Branch chat", systemImage: "arrow.triangle.branch") { actions.perform(chat, "branch", store: store, open: open) }
@@ -196,15 +190,10 @@ struct ChatsView: View {
     @State private var creating = false
     @State private var open: Conversation?
     @State private var preview: ChatPreview?
-    @State private var review: GleamItem?
     @State private var filter = ChatFilter.all
-    @State private var showingFilters = false
-    @State private var published = false
-    @State private var history = false
     @State private var settings = false
-    @State private var compose = false
-    @State private var editing: GleamItem?
-    @State private var app: GleamItem?
+    @State private var editing: PromptTarget?
+    @State private var app: GleamApp?
     @Namespace private var icons
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var actions = ChatActions()
@@ -213,15 +202,14 @@ struct ChatsView: View {
         ChatOptions(chat: chat, actions: actions, open: { open = $0 })
     }
 
-    private func status(_ chats: [Conversation], mockups: [String: GleamItem]) -> ChatIndicator? {
+    private func status(_ chats: [Conversation]) -> ChatIndicator? {
         if filter != .reviews {
             if chats.contains(where: \.needsReply) { return .reply }
             if chats.contains(where: { $0.active == true || $0.id == actions.busy }) { return .working }
             if let chat = chats.first(where: { $0.blocker != nil }) { return .blocked(chat) }
         }
         for chat in chats {
-            if let item = mockups[chat.id] { return .choices(item) }
-            if let link = chat.mockups?.first { return .desktop(chat.id, link) }
+            if let link = chat.mockups?.first { return .choices(chat.id, link) }
         }
         return chats.contains(where: { store.unread($0) }) ? .unread : nil
     }
@@ -229,55 +217,15 @@ struct ChatsView: View {
     @ViewBuilder private func indicatorButton(_ indicator: ChatIndicator?) -> some View {
         if case .blocked(let chat) = indicator {
             BlockerButton(chat: chat) { actions.perform(chat, "dismissBlocker", store: store) }
-        } else if case .desktop(let thread, let link) = indicator {
+        } else if case .choices(let thread, let link) = indicator {
             Button { preview = ChatPreview(id: link.id, thread: thread) } label: {
                 indicator.frame(width: chatActionWidth, height: 44).contentShape(Rectangle())
             }
             .accessibilityLabel("Open choices in " + link.label)
-        } else if case .choices(let item) = indicator {
-            Button { review = item } label: {
-                indicator.frame(width: chatActionWidth, height: 44).contentShape(Rectangle())
-            }
-            .accessibilityLabel("Open choices in " + item.title)
-            .contextMenu {
-                Button("Open mockup", systemImage: "arrow.up.right") { review = item }
-                Button("Mark as resolved", systemImage: "checkmark") { store.resolveReview(item) }
-            }
         }
     }
 
-    private struct Group: Identifiable {
-        let project: ChatProject?
-        let threads: [Conversation]
-        var id: String { project?.id ?? "ungrouped" }
-    }
-
-    private func groups(_ index: ChatHomeIndex) -> [Group] {
-        guard filter != .drafts && filter != .unsent else { return [] }
-        let projects = store.library.projects ?? []
-        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        let known = Set(projects.map(\.id))
-        let matches = (store.library.conversations ?? []).filter { chat in
-            if filter == .unread && !index.unread.contains(chat.id) { return false }
-            if filter == .reviews && !index.reviews.contains(chat.id) { return false }
-            if query.isEmpty || chat.title.localizedStandardContains(query)
-                || chat.project.localizedStandardContains(query) { return true }
-            return filter == .reviews && (index.mockups[chat.id]?.title.localizedStandardContains(query) == true
-                || chat.mockups?.contains { $0.label.localizedStandardContains(query) } == true)
-        }
-        let byProject = Dictionary(grouping: matches) { chat in
-            chat.projectID.flatMap { known.contains($0) ? $0 : nil } ?? ""
-        }
-        var groups = projects.compactMap { project -> Group? in
-            let threads = byProject[project.id] ?? []
-            guard filter == .all || !threads.isEmpty else { return nil }
-            guard query.isEmpty || !threads.isEmpty || project.name.localizedStandardContains(query)
-            else { return nil }
-            return Group(project: project, threads: threads)
-        }
-        if let others = byProject[""] { groups.append(Group(project: nil, threads: others)) }
-        return groups
-    }
+    private typealias Group = ChatHomeIndex.Group
 
     @AppStorage("gleam.bottomAccent") private var accent = GleamAccent.purple
 
@@ -300,7 +248,7 @@ struct ChatsView: View {
         let expanded = !browsing || store.library.expandedProjects?.contains(group.id) == true
         let title = project?.name ?? "Chats"
         let hidden = single || folded ? group.threads : (expanded ? [] : Array(group.threads.dropFirst(5)))
-        let indicator = status(hidden, mockups: index.mockups)
+        let indicator = status(hidden)
         HStack(spacing: 0) {
             Button {
                 if single { open = group.threads.first }
@@ -359,7 +307,7 @@ struct ChatsView: View {
         .padding(.top, 10)
         if !single && !folded {
             ForEach(group.threads.prefix(expanded ? count : 5)) { chat in
-                let status = status([chat], mockups: index.mockups)
+                let status = status([chat])
                 HStack(spacing: 0) {
                     Button { open = chat } label: {
                         HStack(spacing: 8) {
@@ -418,15 +366,9 @@ struct ChatsView: View {
     }
 
     @ViewBuilder private var headerActions: some View {
-        Menu {
-            Button("Published items", systemImage: "tray") { published = true }
-                .badge(store.library.unreadCount)
-            Button("Sent messages", systemImage: "paperplane") { history = true }
-            Button("New message", systemImage: "envelope") { compose = true }
-            Divider()
-            Button("Settings", systemImage: "gearshape") { settings = true }
-        } label: {
-            headerIcon("More", symbol: "ellipsis")
+        ChatUsageButton()
+        Button { settings = true } label: {
+            headerIcon("Settings", symbol: "gearshape")
         }
         .buttonStyle(.plain)
         Button {
@@ -440,16 +382,13 @@ struct ChatsView: View {
 
     @ViewBuilder private func contents(_ index: ChatHomeIndex) -> some View {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        let sections = groups(index)
+        let sections = index.groups(filter, query: query)
         let messages = index.messages(filter).filter { row in
             query.isEmpty || row.item.title.localizedStandardContains(query) ||
                 row.recipient?.title.localizedStandardContains(query) == true ||
-                row.summary.localizedStandardContains(query)
+                index.summary(row).localizedStandardContains(query)
         }
-        let standalone = filter == .reviews ? index.standalone.filter {
-            query.isEmpty || $0.title.localizedStandardContains(query)
-        } : []
-        if sections.isEmpty && messages.isEmpty && standalone.isEmpty {
+        if sections.isEmpty && messages.isEmpty {
             if filter == .all && query.isEmpty, let refreshProblem {
                 ContentUnavailableView(refreshProblem, systemImage: "wifi.slash")
             } else if filter == .all && store.loadingThreads && store.library.conversations == nil {
@@ -469,35 +408,22 @@ struct ChatsView: View {
                     drop(source, at: group, position: position)
                 })
         }
-        ForEach(standalone) { item in
-            Button { review = item } label: {
-                HStack {
-                    AppIcon(item: item, size: 28)
-                    Text(item.title).lineLimit(1)
-                    Spacer()
-                    ChatIndicator.choices(item)
-                }.frame(minHeight: 44).contentShape(Rectangle())
-            }
-            .contextMenu {
-                Button("Mark as resolved", systemImage: "checkmark") { store.resolveReview(item) }
-            }
-        }
         ForEach(messages) { row in
-            MessageCard(draft: row, editing: $editing, open: $review)
+            MessageCard(draft: row, summary: index.summary(row), editing: $editing)
                 .padding(.top, 12)
         }
     }
 
     private var watchingChats: Bool {
-        phase == .active && selection == .chats && open == nil && app == nil && !published && !history
+        phase == .active && selection == .chats && open == nil && app == nil
     }
 
     var body: some View {
-        let index = ChatHomeIndex(store)
+        let index = store.chatHomeIndex
         ScrollView {
             // Keep the strip and search field mounted when flinging back from deep in the list.
             VStack(spacing: 0) {
-                if store.library.items.contains(where: \.isApp) {
+                if !store.library.items.isEmpty {
                     HomeApps(icons: icons, launch: { item in
                         if store.library.pinned.contains(item.id) { selection = .pinned(item.id) }
                         else { app = item }
@@ -506,7 +432,7 @@ struct ChatsView: View {
                 }
                 HStack(spacing: 10) {
                     searchBar
-                    ChatFilters(filter: filter, unread: index.unread.count, showing: $showingFilters)
+                    ChatFilters(filter: $filter, counts: index.counts)
                 }
                 LazyVStack(spacing: 0) { contents(index) }
             }
@@ -526,8 +452,6 @@ struct ChatsView: View {
             refreshProblem = error
         }
         .modifier(HomeRefresh(label: "Refresh chats", refreshing: $refreshing))
-        .modifier(ChatFilterMenu(filter: $filter, showing: $showingFilters, counts: index.counts))
-        .onDisappear { showingFilters = false }
         .task(id: refreshing) {
             guard refreshing else { return }
             await store.loadThreads()
@@ -541,7 +465,7 @@ struct ChatsView: View {
         }
         .task(id: filter) {
             guard filter == .drafts else { return }
-            for row in store.outbox where row.item.direct && row.queued == nil {
+            for row in store.chatHomeIndex.drafts {
                 guard !Task.isCancelled else { return }
                 await store.syncPrompt(row.item)
             }
@@ -551,11 +475,8 @@ struct ChatsView: View {
             guard let id = AppLauncher.shared.widget else { return }
             defer { if AppLauncher.shared.widget == id { AppLauncher.shared.widget = nil } }
             settings = false
-            published = false
-            history = false
             app = nil
             preview = nil
-            review = nil
             if id == store.chatWidgets.id("activity") {
                 open = nil
                 filter = .all
@@ -569,16 +490,12 @@ struct ChatsView: View {
                 } else { store.operationError = "This chat is no longer available." }
             } else { store.operationError = "This widget isn’t in the current library." }
         }
-        .navigationDestination(isPresented: $published) { LibraryView(apps: false, selection: $selection) }
-        .navigationDestination(isPresented: $history) { SentMessages() }
         .navigationDestination(item: $app) { item in
             if reduceMotion { ContentHost(item: item) }
             else { ContentHost(item: item).navigationTransition(.zoom(sourceID: item.id, in: icons)) }
         }
         .sheet(isPresented: $settings) { GleamSettings() }
-        .sheet(isPresented: $compose) { NewMessage() }
-        .sheet(item: $editing) { FeedbackSheet(item: $0) }
-        .navigationDestination(item: $review) { item in ContentHost(item: item) }
+        .sheet(item: $editing) { DraftEditor(item: $0) }
         .navigationDestination(item: $open) { chat in
             ChatDetail(chat: chat, store: store) { next in open = next }.id(chat.id)
         }
@@ -649,7 +566,7 @@ private struct ThreadBadge: View {
 
 // Match desktop priority for individual chats and hidden project rows.
 private enum ChatIndicator: View, Hashable {
-    case reply, working, blocked(Conversation), choices(GleamItem), desktop(String, DesktopMockup), unread
+    case reply, working, blocked(Conversation), choices(String, DesktopMockup), unread
 
     var hasButton: Bool {
         if case .blocked = self { return true }
@@ -658,7 +575,6 @@ private enum ChatIndicator: View, Hashable {
 
     var isChoice: Bool {
         if case .choices = self { return true }
-        if case .desktop = self { return true }
         return false
     }
 
@@ -689,7 +605,7 @@ private enum ChatIndicator: View, Hashable {
                     Circle().fill(Color.red)
                         .frame(width: 7, height: 7)
                         .frame(width: chatIndicatorSize, height: chatIndicatorSize)
-                case .choices, .desktop, .unread:
+                case .choices, .unread:
                     Circle().fill(kind.isChoice ? Color.openChoices : Color.unreadChat)
                         .frame(width: 7, height: 7)
                         .frame(width: chatIndicatorSize, height: chatIndicatorSize)

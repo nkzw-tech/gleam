@@ -25,7 +25,7 @@ struct Provider: AppIntentTimelineProvider {
         let parts = scope?.components(separatedBy: "/") ?? []
         let app = WidgetCatalog.read().first { $0.id == parts.first }
         let date = Date()
-        var tile = parts.count == 2 ? app?.snapshot(parts[1], at: date) : Tile(type: .launcher)
+        var tile = app?.snapshot(parts.count == 2 ? parts[1] : nil, at: date)
         if let scope, tile?.controls != nil { tile = tile?.applying(WidgetActions.pending(scope)) }
         return Entry(date: date, app: app, tile: tile, scope: scope)
     }
@@ -63,8 +63,8 @@ struct WidgetSurface: View {
             }
             card.privacySensitive().widgetURL(target).containerBackground(for: .widget) { card.backdrop }
         } else {
-            Label("Choose a widget in Edit Widget", systemImage: "square.grid.2x2")
-                .font(.caption).containerBackground(.background, for: .widget)
+            let setup = WidgetSetup(family: family)
+            setup.containerBackground(for: .widget) { setup.backdrop }
         }
     }
 }

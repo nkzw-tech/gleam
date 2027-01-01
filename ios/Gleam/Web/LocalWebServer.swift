@@ -21,10 +21,10 @@ final class LocalWebServer {
                                .path:"/", HTTPCookiePropertyKey("HttpOnly"):"TRUE"])!
     }
 
-    init(directory: URL, appID: String, revision: String, kind: String) throws {
+    init(directory: URL, appID: String, revision: String) throws {
         self.directory = directory.resolvingSymlinksInPath()
         let origin = Pairing.server
-        backend = kind == "web" ? origin?.appending(path: "v1/items/\(appID)/\(revision)") : nil
+        backend = origin?.appending(path: "v1/items/\(appID)/\(revision)")
         token = Pairing.token
         let key = "originPort." + Pairing.namespace + "." + appID
         let prior = UserDefaults.standard.integer(forKey: key)

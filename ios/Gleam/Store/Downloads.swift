@@ -3,23 +3,19 @@ import Foundation
 struct GleamDownloads: Sendable {
     let root: URL
 
-    func directory(_ item: GleamItem) -> URL {
+    func directory(_ item: GleamApp) -> URL {
         root.appending(path: "items/\(item.id)/\(item.revision)", directoryHint: .isDirectory)
     }
 
-    func icon(_ item: GleamItem) -> URL {
+    func icon(_ item: GleamApp) -> URL {
         root.appending(path: "icons/\(item.id).png")
     }
 
-    func cover(_ item: GleamItem) -> URL {
+    func cover(_ item: GleamApp) -> URL {
         root.appending(path: "covers/\(item.id)/\(item.revision)")
     }
 
-    func feedback(_ item: GleamItem) -> URL {
-        root.appending(path: "feedback/\(item.id)/\(item.revision).json")
-    }
-
-    func evict(_ item: GleamItem) throws {
+    func evict(_ item: GleamApp) throws {
         guard item.valid else { throw GleamError.invalid }
         for path in [icon(item), directory(item).deletingLastPathComponent(), cover(item).deletingLastPathComponent(),
                      URL.cachesDirectory.appending(path: "Gleam/\(root.lastPathComponent)/\(item.id)")] {
@@ -29,24 +25,8 @@ struct GleamDownloads: Sendable {
         }
     }
 
-    func hasFiles(_ item: GleamItem) -> Bool {
+    func hasFiles(_ item: GleamApp) -> Bool {
         item.valid && FileManager.default.fileExists(atPath: directory(item).appending(path: item.file).path)
-    }
-
-    func loadFeedback() -> [String: GleamFeedback] {
-        var result = [String: GleamFeedback]()
-        if let paths = FileManager.default.enumerator(
-            at: root.appending(path: "feedback"), includingPropertiesForKeys: nil
-        ) {
-            for case let file as URL in paths where file.pathExtension == "json" {
-                if let bytes = try? Data(contentsOf: file),
-                   let value = try? JSONDecoder().decode(GleamFeedback.self, from: bytes),
-                   value.item.valid {
-                    result[value.id] = value
-                }
-            }
-        }
-        return result
     }
 
     func save(_ data: Data, to url: URL) throws {
@@ -57,7 +37,7 @@ struct GleamDownloads: Sendable {
     private struct BundleContent: Decodable { let files: [String: String] }
 
     /// Only swap in a complete revision. A failed update must leave the offline copy usable.
-    func install(_ data: Data, for item: GleamItem) throws {
+    func install(_ data: Data, for item: GleamApp) throws {
         guard item.valid else { throw GleamError.invalid }
         let files = try JSONDecoder().decode(BundleContent.self, from: data).files
         guard let entry = files[item.file], !entry.isEmpty else { throw GleamError.invalid }

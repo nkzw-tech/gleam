@@ -108,17 +108,7 @@ function publish(id, thread) {
   writeFileSync(home + '/demo.html', '<!DOCTYPE html><p>Test</p>');
   execFileSync(
     process.execPath,
-    [
-      runtime + '/mobile/cli.mjs',
-      'publish',
-      home + '/demo.html',
-      '--kind',
-      'report',
-      '--id',
-      id,
-      '--title',
-      'Demo',
-    ],
+    [runtime + '/mobile/cli.mjs', 'publish', home + '/demo.html', '--id', id, '--title', 'Demo'],
     {
       cwd: import.meta.dirname,
       env: {

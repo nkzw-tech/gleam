@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import { writeFileSync, readFileSync, symlinkSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { writeFileSync, symlinkSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,40 +16,10 @@ const fixture = {
   files: { 'index.html': Buffer.from('mockup').toString('base64') },
   icon: 'snowflake',
   id: 'january',
-  kind: 'mockup',
+  kind: 'web',
   pinned: true,
   subtitle: 'Four days',
-  thread: 'agent-thread-1',
   title: 'January',
-};
-const exportData = {
-  decisions: [
-    { choice: 'alpine', id: 'terrain', note: 'More snow', revision: 'v2', status: 'chosen' },
-  ],
-  records: {
-    'terrain/v1': { revise: true },
-    'terrain/v2': {
-      choice: 'alpine',
-      comments: [
-        {
-          anchor: 'snow',
-          height: 100,
-          id: 'p1',
-          target: 'title',
-          text: 'This section works',
-          u: 0.1,
-          v: 0.4,
-          variant: 'powder',
-          width: 100,
-          x: 10,
-          y: 40,
-        },
-      ],
-      note: 'More snow',
-    },
-  },
-  review: 'winter',
-  schema: 1,
 };
 function folder(t) {
   const path = mkdtempSync(join(tmpdir(), 'gleam-test-'));
@@ -135,55 +105,6 @@ void test('atomic content releases, stable retries, old bundles and cover data',
     db.publish({ ...fixture, files: { ...fixture.files, 'a/../b': 'YQ==' }, kind: 'web' }),
   );
 });
-void test('a draft is private until sent, with exact comments, retries and revisions preserved', async (t) => {
-  const { db, home, request } = await setup(t);
-  const item = db.publish(fixture);
-  const path = route(item) + '/feedback';
-  assert.equal((await request(path)).status, 204);
-  assert.equal((await request(path, 'PUT', exportData)).status, 200);
-  assert.deepEqual(db.inbox(), []);
-  assert.deepEqual(db.feedback(item), null);
-  assert.deepEqual(await (await request(path)).json(), exportData);
-  const send = await (await request(path, 'POST', exportData)).json();
-  assert.equal(db.inbox(fixture.thread)[0].receipt, send.receipt);
-  assert.deepEqual(db.inbox('other'), []);
-  const newer = { ...exportData, records: { 'terrain/v2': { note: 'Second' } } };
-  assert.equal((await request(path, 'PUT', newer)).status, 200);
-  const replay = Object.fromEntries(Object.entries(exportData).reverse());
-  assert.deepEqual(await (await request(path, 'POST', replay)).json(), send);
-  assert.deepEqual(await (await request(path)).json(), newer);
-  assert.equal((await request(path, 'PUT', { ...newer, review: 'other' })).status, 409);
-  assert.equal((await request(path, 'PUT', { review: 'bad' })).status, 400);
-  assert.deepEqual(db.feedback(item), exportData);
-  assert.equal(db.inbox().length, 1);
-  const refreshed = db.publish({ ...fixture, title: 'Newer' });
-  assert.deepEqual(db.feedback(refreshed), null);
-  await request(path, 'POST', newer);
-  assert.equal(db.inbox().length, 2);
-  const args = ['feedback', item.id, '--revision', item.revision, '--receipt', send.receipt];
-  const out = join(home, 'review.decisions.json');
-  cli(home, ...args, '--out', out);
-  assert.deepEqual(JSON.parse(readFileSync(out)), exportData);
-  assert.throws(() => cli(home, ...args, '--out', out), /EEXIST/);
-  assert.deepEqual(JSON.parse(cli(home, 'feedback', item.id, '--revision', item.revision)), newer);
-  assert.deepEqual(JSON.parse(cli(home, 'feedback', item.id)), null);
-});
-void test('report notes and mockup seed survive a server restart', async (t) => {
-  const { db, home, request } = await setup(t);
-  const mock = db.publish({ ...fixture, seed: exportData });
-  assert.deepEqual(db.draft(mock), exportData);
-  assert.deepEqual(db.inbox(), []);
-  const item = db.publish({ ...fixture, id: 'report', kind: 'report' });
-  const path = route(item) + '/feedback';
-  assert.equal((await request(path, 'PUT', exportData)).status, 400);
-  assert.equal((await request(path, 'POST', { note: 'Needs labels.' })).status, 200);
-  const reopened = new Registry(home);
-  try {
-    assert.deepEqual(reopened.feedback(item), { note: 'Needs labels.' });
-  } finally {
-    reopened.close();
-  }
-});
 void test('only declared app APIs see requests and the device credentials stay private', async (t) => {
   const received = [];
   const port = await listen(
@@ -218,38 +139,19 @@ void test('pack static assets only, reject private files, symlinks and broken re
   writeFileSync(join(root, 'index.html'), 'web');
   writeFileSync(join(root, '.env'), 'private');
   writeFileSync(join(root, 'bundle.js.map'), 'source map');
-  const result = await pack(dir, { kind: 'web' });
+  const { args: result, sourceThread } = await pack(dir, { kind: 'web' });
+  assert.equal(sourceThread, undefined);
   assert.deepEqual(Object.keys(result.files), ['index.html']);
   symlinkSync(join(dir, 'server.js'), join(root, 'link'));
   await assert.rejects(pack(dir, {}), /regular file/);
-  await assert.rejects(pack(join(root, 'index.html'), { kind: 'mockup' }), /Apollo/);
+  await assert.rejects(pack(join(root, 'index.html'), { kind: 'mockup' }), /Publish a web/);
   const native = join(dir, 'app.js');
   writeFileSync(native, 'hello');
+  assert.throws(() => cli(dir, 'publish', native, '--artwork', native), /Void-hosted app/);
   assert.equal(JSON.parse(cli(dir, 'publish', native, '--title', 'Hello')).kind, 'native');
   const report = join(dir, 'summary.html');
   writeFileSync(report, 'summary');
-  assert.equal(JSON.parse(cli(dir, 'publish', report)).kind, 'report');
-});
-
-void test('A → B → A is a new send, while retrying A cannot replace a newer draft', async (t) => {
-  const { db, home, request } = await setup(t);
-  const item = db.publish({ ...fixture, kind: 'report' });
-  const path = route(item) + '/feedback';
-  const submit = (note, key) => request(path, 'POST', { note }, { 'Idempotency-Key': key });
-  const first = await (await submit('A', '1')).json();
-  await submit('B', '2');
-  const third = await (await submit('A', '3')).json();
-  assert.notEqual(first.receipt, third.receipt);
-  assert.deepEqual(db.feedback(item), { note: 'A' });
-  await request(path, 'PUT', { note: 'draft' });
-  assert.deepEqual(await (await submit('A', '3')).json(), third);
-  assert.deepEqual(db.draft(item), { note: 'draft' });
-  assert.equal((await submit('different', '3')).status, 409);
-  assert.equal(db.inbox().length, 3);
-  db.publish({ ...fixture, kind: 'report', title: 'Replacement' });
-  assert.deepEqual(JSON.parse(cli(home, 'feedback', item.id, '--receipt', first.receipt)), {
-    note: 'A',
-  });
+  assert.equal(JSON.parse(cli(dir, 'publish', report)).kind, 'web');
 });
 
 void test('archive hides apps and blocks their API until restored, without deleting releases', async (t) => {
@@ -275,7 +177,6 @@ void test('direct messages retry with one receipt and track the relay independen
   assert.match(receipt, /^[0-9a-f]{64}$/);
   assert.deepEqual(await post(), { receipt });
   assert.equal(db.pending().length, 1);
-  assert.equal(db.inbox().length, 0);
   const read = async () => (await request('/v1/messages/' + receipt)).json();
   assert.deepEqual(await read(), { state: 'received' });
   db.acknowledge(receipt, 'queued');
@@ -308,7 +209,7 @@ void test('app artwork is private, cacheable by digest and independent of the re
       .digest('hex'),
   );
   assert.equal(item.revision, items[0].revision);
-  const noArtwork = db.publish({ ...fixture, id: 'packing' });
+  const noArtwork = db.publish({ ...fixture, id: 'no-artwork' });
   assert.equal((await request(route(noArtwork) + '/icon')).status, 404);
 });
 
@@ -333,27 +234,19 @@ void test('personal libraries, deliveries and shared installs enforce membership
     (await request('/v1/catalog', 'GET', undefined, { Authorization: 'Bearer ' + token })).status,
     426,
   );
-  const review = { ...fixture, kind: 'report' };
+  const review = { ...fixture, kind: 'web' };
   const first = db.publish(review);
   assert.equal((await read('items/' + first.id + '/' + first.revision + '/bundle')).status, 404);
   const second = other.publish(review);
   assert.equal(first.revision, second.revision);
-  const a = db.save(first, { note: 'one' }, true, 'same');
-  const b = other.save(second, { note: 'two' }, true, 'same');
-  assert.notEqual(a.receipt, b.receipt);
-  assert.deepEqual(db.draft(first), { note: 'one' });
-  assert.deepEqual(other.draft(second), { note: 'two' });
-  assert.equal(other.feedback({ id: first.id, receipt: a.receipt }), null);
-  assert.deepEqual(
-    other.pending().map((x) => x.receipt),
-    [b.receipt],
-  );
-  assert.throws(() => other.acknowledge(a.receipt, 'started'));
-  assert.equal(other.inbox().length, 1);
   const sealed = 'A'.repeat(64);
   const one = db.message({ sealed });
   const two = other.message({ sealed });
   assert.notEqual(one.receipt, two.receipt);
+  assert.deepEqual(
+    other.pending().map((x) => x.receipt),
+    [two.receipt],
+  );
   assert.throws(() => db.messageState(two.receipt));
   assert.throws(() => db.acknowledge(two.receipt, 'started'));
   other.directory(JSON.stringify({ [device]: 'second' }));
@@ -393,9 +286,8 @@ void test('personal libraries, deliveries and shared installs enforce membership
 void test('opening a pre-scope database twice preserves the owner’s existing state', (t) => {
   const home = folder(t);
   const db = new Registry(home);
-  const item = db.publish({ ...fixture, kind: 'report' });
+  const item = db.publish({ ...fixture, kind: 'web' });
   db.archive(item.id, item.revision, true);
-  const { receipt } = db.save(item, { note: 'offline' }, true, 'once');
   const phone = 'a'.repeat(64);
   db.pairing('register', { id: phone, mode: 'read' });
   const message = db.message({ sealed: 'B'.repeat(64) });
@@ -407,10 +299,9 @@ void test('opening a pre-scope database twice preserves the owner’s existing s
     const reopened = new Registry(home);
     assert.equal(reopened.forDevice(phone).authorizeDevice(phone, 'GET', '/v1/catalog'), 'read');
     assert.deepEqual(reopened.catalog(true).items, [item]);
-    assert.equal(reopened.save(item, { note: 'offline' }, true, 'once').receipt, receipt);
     assert.deepEqual(
       reopened.pending().map((x) => x.receipt),
-      [receipt, message.receipt],
+      [message.receipt],
       String(attempt),
     );
     reopened.close();

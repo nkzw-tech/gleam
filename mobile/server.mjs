@@ -5,13 +5,7 @@ import { pipeline } from 'node:stream/promises';
 import { URL } from 'node:url';
 import { proxyChat } from './chat-channel.mjs';
 import { phone } from './phone.mjs';
-import {
-  Registry,
-  RequestError,
-  maxFeedbackBytes,
-  imageType,
-  privateHeaders,
-} from './registry.mjs';
+import { Registry, RequestError, maxRequestBytes, imageType, privateHeaders } from './registry.mjs';
 
 /** @param {import('node:http').ServerResponse} res @param {number} status @param {unknown} body */
 function send(res, status, body, contentType = 'application/json; charset=utf-8') {
@@ -28,7 +22,7 @@ async function json(req) {
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > maxFeedbackBytes) {
+    if (size > maxRequestBytes) {
       throw new RequestError('Feedback too large.', 413);
     }
     chunks.push(chunk);

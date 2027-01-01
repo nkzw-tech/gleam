@@ -354,7 +354,7 @@ private struct DownloadsView: View {
 
 private struct DownloadRow: View {
     @Environment(GleamStore.self) private var store
-    let item: GleamItem
+    let item: GleamApp
     var showTitle = true
 
     var body: some View {
@@ -390,7 +390,7 @@ private struct DownloadRow: View {
 
 private struct HomeScreenShortcuts: View {
     @Environment(GleamStore.self) private var store
-    var app: GleamItem?
+    var app: GleamApp?
     @State private var icon: IconFile?
     @State private var exporting = false
     @State private var failed = false
@@ -437,7 +437,7 @@ private struct HomeScreenShortcuts: View {
         }
     }
 
-    private func saveIcon(_ item: GleamItem) {
+    private func saveIcon(_ item: GleamApp) {
         let artwork = AppIcon(item: item, size: 512, forExport: true).environment(store)
         let renderer = ImageRenderer(content: artwork)
         guard let data = renderer.uiImage?.pngData() else { failed = true; return }

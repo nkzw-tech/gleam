@@ -5,7 +5,12 @@ import WebKit
 /// staging area to the selected tab. Only downloaded apps can enter the pool.
 @MainActor @Observable
 final class PreparedApp: Identifiable {
-    let item: GleamItem
+    let item: GleamApp
+    struct Source: Decodable {
+        let id, version: String
+        var valid: Bool { [id, version].allSatisfy { $0.count == 64 && $0.allSatisfy(\.isHexDigit) } }
+    }
+    let source: Source?
     let native: NativeSession?
     let web: WKWebView?
     private(set) var immersive: Bool
@@ -19,14 +24,20 @@ final class PreparedApp: Identifiable {
     private var captured = false
     nonisolated var id: String { item.key }
 
-    init(_ item: GleamItem, disk: GleamDownloads) {
+    init(_ item: GleamApp, disk: GleamDownloads) {
         self.item = item
         let directory = disk.directory(item)
-        struct Presentation: Decodable { let header: String }
+        struct Presentation: Decodable { let header: String?; let source: Source? }
         let file = directory.appending(path: "gleam.json")
         let presentation = try? JSONDecoder().decode(Presentation.self, from: Data(contentsOf: file))
-        immersive = item.kind == "web" && presentation?.header == "cover"
-        if item.kind == "native" {
+        source = item.kind == .web ? presentation?.source : nil
+        immersive = source == nil && item.kind == .web && presentation?.header == "cover"
+        if source != nil {
+            // HTML promoted from chat keeps the isolated preview runtime, including its decision store.
+            native = nil
+            web = nil
+            coordinator = nil
+        } else if item.kind == .native {
             let session = NativeSession(appID: item.id, file: directory.appending(path: item.file))
             native = session
             web = nil
@@ -34,7 +45,7 @@ final class PreparedApp: Identifiable {
             Task { await session.load() }
         } else {
             let page = WebAppView(directory: directory, appID: item.id, revision: item.revision,
-                                  kind: item.kind, installation: item.installation, feedback: nil, onFeedback: { _ in })
+                                  installation: item.installation)
             let delegate = page.makeCoordinator()
             native = nil
             coordinator = delegate
@@ -92,7 +103,7 @@ final class PreparedApp: Identifiable {
         coordinator?.server = nil
     }
 
-    private static func previewFile(_ cache: URL, _ item: GleamItem, _ style: UIUserInterfaceStyle) -> URL {
+    private static func previewFile(_ cache: URL, _ item: GleamApp, _ style: UIUserInterfaceStyle) -> URL {
         cache.appending(path: "\(item.revision)-\(style.rawValue).jpg")
     }
 
@@ -121,9 +132,9 @@ final class PreparedApp: Identifiable {
 final class AppPool {
     private(set) var apps = [String: PreparedApp]()
     private(set) var open = Set<String>()
-    private var targets = [GleamItem]()
+    private var targets = [GleamApp]()
 
-    func prepare(_ items: [GleamItem], disk: GleamDownloads) async {
+    func prepare(_ items: [GleamApp], disk: GleamDownloads) async {
         targets = items
         discardIdle(except: items)
         // Let the home screen present first, then stagger startup work across frames.
@@ -134,7 +145,7 @@ final class AppPool {
         }
     }
 
-    func show(_ item: GleamItem, disk: GleamDownloads) {
+    func show(_ item: GleamApp, disk: GleamDownloads) {
         open.insert(item.id)
         if apps[item.id]?.id != item.key || apps[item.id]?.failed == true {
             apps[item.id]?.releaseOrigin()
@@ -159,7 +170,7 @@ final class AppPool {
         }
     }
 
-    func discardIdle(except items: [GleamItem] = []) {
+    func discardIdle(except items: [GleamApp] = []) {
         apps = apps.filter { id, app in
             if open.contains(id) || items.contains(where: { $0.key == app.id }) { return true }
             app.releaseOrigin()
@@ -193,19 +204,52 @@ struct AppWarmup: View {
     }
 }
 
+private struct InstalledPreview: View {
+    @Environment(GleamStore.self) private var store
+    let item: GleamApp
+    let source: PreparedApp.Source
+    @State private var html: String?
+    @State private var failed = false
+
+    var body: some View {
+        Group {
+            if failed {
+                ContentUnavailableView("Couldn’t open this app", systemImage: "doc")
+            } else if let html {
+                let thread = store.library.origins?[item.key] ?? ""
+                let key = store.api.previewKey(thread: thread, id: source.id) + "-" + source.version
+                let file = store.disk.root.appending(path: "review-choices").appending(path: key)
+                ReviewPage(target: ChatPreview(id: source.id, thread: thread), offline: thread.isEmpty,
+                           html: html, file: file, draft: nil, onAdded: nil, inChat: false, onHeight: nil)
+                    .id(key)
+                    .onAppear { store.markViewed(item) }
+            } else { ProgressView() }
+        }
+        .task {
+            guard source.valid else { failed = true; return }
+            let file = store.disk.directory(item).appending(path: item.file)
+            html = await Task.detached { try? String(contentsOf: file, encoding: .utf8) }.value
+            failed = html == nil
+        }
+    }
+}
+
 struct AppDisplay: View {
     @Environment(GleamStore.self) private var store
     @Environment(AppPool.self) private var pool
-    let item: GleamItem
+    let item: GleamApp
     let update: Int
-    let openChat: (GleamItem) -> Void
+    let openChat: (GleamApp) -> Void
     var interactive = true
-    @State private var problem: GleamItem?
+    @State private var problem: GleamApp?
 
     var body: some View {
         Group {
             if pool.open.contains(item.id), let app = pool.apps[item.id] {
-                if app.failed {
+                if let source = app.source {
+                    InstalledPreview(item: app.item, source: source)
+                        .id(app.item.key)
+                } else if app.failed {
                     AppFailure(item: app.item, reason: .web, openChat: openChat) {
                         pool.show(app.item, disk: store.disk)
                     }
@@ -236,7 +280,7 @@ struct AppDisplay: View {
         }
         #endif
         problem = nil
-        let target = store.library.items.first { $0.id == item.id && $0.isApp } ?? item
+        let target = store.library.items.first { $0.id == item.id } ?? item
         if let cached = store.library.installed[item.id], cached.kind == target.kind {
             pool.show(cached, disk: store.disk)
             if cached.key == target.key { return }
@@ -288,7 +332,7 @@ private struct AppSurface: View {
     @Environment(\.displayScale) private var displayScale
     @Environment(\.colorScheme) private var scheme
     let app: PreparedApp
-    var openChat: ((GleamItem) -> Void)?
+    var openChat: ((GleamApp) -> Void)?
 
     var body: some View {
         let color = store.appAccent(app.item) ?? fallback
@@ -362,9 +406,9 @@ struct AppFailure: View {
     }
 
     @Environment(GleamStore.self) private var store
-    let item: GleamItem
+    let item: GleamApp
     let reason: Reason
-    let openChat: ((GleamItem) -> Void)?
+    let openChat: ((GleamApp) -> Void)?
     let retry: () -> Void
     @State private var sent = false
 

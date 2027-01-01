@@ -143,15 +143,6 @@ struct ChatInsight: Decodable {
     let context: Context?
 }
 
-struct ChatLimits: Decodable {
-    struct Window: Decodable {
-        let minutes: Int?
-        let remaining: Double
-        let reset: Double?
-    }
-    let primary, secondary: Window?
-}
-
 struct ChangeGroup: Decodable, Identifiable {
     let scope, label: String
     let additions, deletions, count: Int
@@ -159,6 +150,11 @@ struct ChangeGroup: Decodable, Identifiable {
 }
 
 struct ChatPage: Decodable {
+    struct InstalledApp: Decodable {
+        let id: String
+        let revision: String
+    }
+    let installedApp: InstalledApp?
     struct Excerpt: Decodable {
         let id, searchVersion, searchText: String
     }
@@ -218,6 +214,8 @@ struct ChatPage: Decodable {
     let cursor: String?
     let version: String?
     let error: String?
+    let uploaded: Bool?
+    let received: [Int]?
     let accepted: Bool?
     let unchanged: Bool?
     let live: String?
@@ -239,6 +237,7 @@ struct ChatQuery: Encodable {
     var promptChange: SyncedPrompt?
     var consumeDraft: [String]?
     var action: String?
+    var upload: UploadRequest?
     var projectID: String?
     var before: String?
     var receipt: String?
@@ -351,9 +350,13 @@ extension GleamServer {
         }
     }
 
-    func attachment(thread: String, id: String, offline: Bool = false) async throws -> ChatAttachment {
+    func previewKey(thread: String, id: String) -> String {
         let identity = [origin?.absoluteString ?? "", token, thread, id].joined(separator: "\0")
-        let name = SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
+        return SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    func attachment(thread: String, id: String, offline: Bool = false) async throws -> ChatAttachment {
+        let name = previewKey(thread: thread, id: id)
         let previews = PreviewCache.shared
         var cached = await previews.lookup(name)
         if offline {
@@ -400,11 +403,14 @@ extension GleamServer {
     private func encodeChat(_ query: ChatQuery) throws -> (Data, SymmetricKey) {
         guard let key = Pairing.messagingKey else { throw GleamError.pairing }
         let secret = SymmetricKey(data: key)
+        let encoder = JSONEncoder()
+        // Base64 may contain long runs of slashes. Keep chunks within the transport cap.
+        encoder.outputFormatting = [.withoutEscapingSlashes]
         let box = try AES.GCM.seal(
-            JSONEncoder().encode(query), using: secret,
+            encoder.encode(query), using: secret,
             authenticating: Data("gleam-chat-v1".utf8))
         guard let combined = box.combined else { throw GleamError.invalid }
-        return (try JSONEncoder().encode(Wire(sealed: combined, stream: query.stream)), secret)
+        return (try encoder.encode(Wire(sealed: combined, stream: query.stream)), secret)
     }
 
     private func decodeChat(_ data: Data, secret: SymmetricKey, query: ChatQuery) throws -> ChatPage {
@@ -418,6 +424,7 @@ extension GleamServer {
         return page
     }
 
+    @concurrent
     func chat(_ query: ChatQuery) async throws -> ChatPage {
         let (body, secret) = try encodeChat(query)
         let data = try await request(nil, "chat", method: "POST", body: body, timeout: 15)
@@ -472,68 +479,35 @@ final class ChatTimeline {
     private var live: String?
     private var version: String?
     private var olderLoaded = false
+    private var historyReaders = 0
+    var loadingEarlier: Bool { historyReaders > 0 }
+    private(set) var historyFailed = false
+    // Completed tasks hold at most two pages. Speculation must never render
+    // rows, change the live subscription or advance the durable cursor.
+    @ObservationIgnored private var history = [String: Task<ChatCache.Page, Error>]()
     private var epoch = 0
     private let id: String
-    private let cache: URL
+    private let cache: ChatCache
     private let api: GleamServer
 
     init(_ id: String, store: GleamStore) {
         self.id = id
         api = store.api
         capabilities = store.library.capabilities(for: id)
-        let name = SHA256.hash(data: Data(id.utf8)).map { String(format: "%02x", $0) }.joined()
-        cache = store.disk.root.appending(path: "chats/" + name)
+        cache = store.chatCache
     }
 
-    private static let cacheQueue = DispatchQueue(label: "tech.nakazawa.gleam.chats", qos: .utility)
-    private struct CachedPage: Codable, Sendable {
-        let lines: [ChatLine]
-        let cursor: String?
-    }
-
-    // SwiftUI may construct several candidate views before choosing a timeline.
-    // Read only for the mounted timeline, in order with pending cache writes.
+    // A live response can win the race with disk restoration.
     func restoreCache() async {
         guard !loaded, items.isEmpty, !id.hasPrefix("new:") else { return }
-        let path = cache
-        let page: CachedPage? = await withCheckedContinuation { continuation in
-            Self.cacheQueue.async {
-                guard let bytes = try? Data(contentsOf: path) else {
-                    continuation.resume(returning: nil)
-                    return
-                }
-                let decoder = JSONDecoder()
-                let cached = (try? decoder.decode(CachedPage.self, from: bytes))
-                    ?? (try? decoder.decode([ChatLine].self, from: bytes)).map { CachedPage(lines: $0, cursor: nil) }
-                continuation.resume(returning: cached)
-            }
-        }
-        guard let page, !Task.isCancelled, !loaded, items.isEmpty else { return }
+        guard let page = await cache.load(id), !Task.isCancelled, !loaded, items.isEmpty else { return }
         items = page.lines
         cursor = page.cursor
         olderLoaded = !items.isEmpty
     }
 
     private func save(_ lines: [ChatLine], cursor: String?) {
-        let page = CachedPage(lines: lines, cursor: cursor)
-        let path = cache
-        Self.cacheQueue.async {
-            do {
-                var folder = path.deletingLastPathComponent()
-                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                var values = URLResourceValues()
-                values.isExcludedFromBackup = true
-                try folder.setResourceValues(values)
-                let bytes = try JSONEncoder().encode(page)
-                guard bytes.count <= 8 * 1024 * 1024 else { return }
-                #if os(iOS)
-                try bytes.write(to: path, options: [.atomic, .completeFileProtection])
-                #else
-                // The isolated macOS store tests have no iOS data-protection entitlement.
-                try bytes.write(to: path, options: .atomic)
-                #endif
-            } catch { /* The cache is optional while device storage is locked. */  }
-        }
+        cache.save(lines, cursor: cursor, thread: id)
     }
 
     func changes() async throws -> [ChangeGroup] {
@@ -572,7 +546,67 @@ final class ChatTimeline {
         if !missing.isEmpty && items.count <= 400 { save(items, cursor: cursor) }
     }
 
-    func reload(earlier: Bool = false) async {
+    func cancelHistory() {
+        for task in history.values { task.cancel() }
+        history.removeAll()
+    }
+
+    private func historyPage(_ key: String) async throws -> ChatCache.Page {
+        let task: Task<ChatCache.Page, Error>
+        if let pending = history[key] {
+            task = pending
+        } else {
+            task = Task(priority: .utility) { [api, id] in
+                try Task.checkCancellation()
+                let page = try await api.chat(ChatQuery(thread: id, cursor: key, showQueue: false))
+                guard let lines = page.visibleItems else { throw GleamError.invalid }
+                return ChatCache.Page(lines: lines, cursor: page.cursor == key ? nil : page.cursor)
+            }
+            history[key] = task
+        }
+        do {
+            let page = try await task.value
+            guard history[key] == task else { throw CancellationError() }
+            return page
+        } catch {
+            if history[key] == task { history[key] = nil }
+            throw error
+        }
+    }
+
+    func prefetchHistory() async {
+        guard loaded, !offline, !busy, let start = cursor else { return }
+        var next: String? = start
+        for _ in 0..<2 {
+            guard !Task.isCancelled, !offline, !busy, start == cursor, let key = next,
+                  let page = try? await historyPage(key) else { return }
+            next = page.cursor
+        }
+    }
+
+    func loadEarlier() async {
+        guard !Task.isCancelled, let key = cursor else { return }
+        historyReaders += 1
+        historyFailed = false
+        defer { historyReaders -= 1 }
+        do {
+            let page = try await historyPage(key)
+            guard !Task.isCancelled, cursor == key else { return }
+            history[key] = nil
+            let known = Set(items.map(\.key))
+            let previous = excerpts
+            let lines = page.lines.filter { !known.contains($0.key) }.map { $0.indexed(using: previous) }
+            items.insert(contentsOf: lines, at: 0)
+            olderLoaded = true
+            cursor = page.cursor
+            if items.count <= 400 { save(items, cursor: cursor) }
+        } catch {
+            // History is independent of the live chat. A failed page can be retried.
+            if !Task.isCancelled, cursor == key, !(error is CancellationError) { historyFailed = true }
+        }
+    }
+
+    func reload() async {
         guard !loading, !busy, !id.hasPrefix("new:") else { return }
         let current = epoch
         loading = true
@@ -580,54 +614,45 @@ final class ChatTimeline {
         do {
             let page = try await api.chat(
                 ChatQuery(
-                    thread: id, cursor: earlier ? cursor : nil,
-                    version: earlier ? nil : version, showQueue: capabilities?.sharedQueue != false,
-                    subscribe: !earlier))
+                    thread: id, version: version, showQueue: capabilities?.sharedQueue != false,
+                    subscribe: true))
             guard current == epoch, !Task.isCancelled else { return }
             issue = nil
             offline = false
             loaded = true
-            if !earlier { live = page.live }
+            live = page.live
             if page.unchanged == true { return }
-            if !earlier { unreadRevision = page.unread == true ? page.readRevision : nil }
+            unreadRevision = page.unread == true ? page.readRevision : nil
             guard let incomingLines = page.visibleItems else { throw GleamError.invalid }
             let previous = excerpts
             let lines = incomingLines.map { $0.indexed(using: previous) }
             canReviewChanges = page.canReviewChanges == true
-            if earlier {
-                let known = Set(items.map(\.key))
-                items.insert(contentsOf: lines.filter { !known.contains($0.key) }, at: 0)
-                olderLoaded = true
-                cursor = page.cursor == cursor ? nil : page.cursor
-            } else {
+            if olderLoaded, let first = lines.first,
+               let index = items.firstIndex(where: { $0.key == first.key }), index > 0 {
                 let incoming = Set(lines.map(\.key))
-                if olderLoaded, let first = lines.first,
-                    let index = items.firstIndex(where: { $0.key == first.key })
-                {
-                    items = items.prefix(index).filter { !incoming.contains($0.key) } + lines
-                    if index == 0 {
-                        olderLoaded = false
-                        cursor = page.cursor
-                    }
-                } else {
-                    items = lines
-                    olderLoaded = false
-                    cursor = page.cursor
+                items = items.prefix(index).filter { !incoming.contains($0.key) } + lines
+            } else {
+                if cursor != page.cursor || items.first?.key != lines.first?.key {
+                    cancelHistory()
+                    historyFailed = false
                 }
-                insight = page.insight
-                limits = page.limits
-                active = page.active ?? false
-                turnId = page.turnId
-                requests = page.requests ?? []
-                capabilities = page.provider
-                waitingFor = page.wait
-                sharedQueue = capabilities?.sharedQueue == false ? [] : page.sharedQueue ?? []
-                version = page.version
+                items = lines
+                olderLoaded = false
+                cursor = page.cursor
             }
+            insight = page.insight
+            limits = page.limits
+            active = page.active ?? false
+            turnId = page.turnId
+            requests = page.requests ?? []
+            capabilities = page.provider
+            waitingFor = page.wait
+            sharedQueue = capabilities?.sharedQueue == false ? [] : page.sharedQueue ?? []
+            version = page.version
             // A cursor is only valid for a complete page, never an arbitrary suffix.
             if items.count <= 400 {
                 save(items, cursor: cursor)
-            } else if !earlier {
+            } else {
                 save(lines, cursor: page.cursor)
             }
         } catch {

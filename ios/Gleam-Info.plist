@@ -5,9 +5,13 @@
 <key>UTExportedTypeDeclarations</key><array><dict>
 <key>UTTypeIdentifier</key><string>tech.nakazawa.gleam.sidebar</string>
 <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+</dict><dict>
+<key>UTTypeIdentifier</key><string>tech.nakazawa.gleam.app-order</string>
+<key>UTTypeConformsTo</key><array><string>public.data</string></array>
 </dict></array>
 <key>WidgetGroup</key><string>$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER).widgets</string>
-<key>NSMicrophoneUsageDescription</key><string>Dictate messages into your chat draft on this iPhone.</string>
+<key>NSCameraUsageDescription</key><string>Take photos or record videos to attach to a chat.</string>
+<key>NSMicrophoneUsageDescription</key><string>Dictate messages and record sound for videos you attach to chats.</string>
 <key>CFBundleURLTypes</key><array><dict>
 <key>CFBundleURLName</key><string>Gleam pairing</string>
 <key>CFBundleURLSchemes</key><array><string>gleam</string></array>

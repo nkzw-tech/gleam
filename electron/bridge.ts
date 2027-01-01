@@ -42,6 +42,7 @@ export type ReviewThread = {
   updated: number;
 };
 export type Gleam = {
+  addApp: (url: string, thread: string) => Promise<void>;
   agents: (mode: AgentMode) => Promise<AgentConfig>;
   artifact: (path: string, mounted?: boolean) => Promise<Artifact>;
   attachmentPath: (file: File) => Promise<string>;

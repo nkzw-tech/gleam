@@ -62,12 +62,11 @@ Every installed app gets a launcher and the Open Gleam app shortcut. For glancea
 
 ## Delivery
 
-For reports and design choices use the report or mockup skill. Keep its standalone output intact. Preview locally, then publish only when requested from the originating Codex conversation.
+For reports and design choices use the report or mockup skill. Link the standalone HTML in chat. Only publish it when the user asks to add it to Apps. Run the command from its original conversation and keep the file path stable so updates retain the app identity. Gleam reuses the original mockup decisions.
 
 ```sh
-gleam publish review.html --kind mockup --id layout --title Layout
-gleam publish report.html --kind report --id metrics --title Performance
+gleam publish "$HOME/Library/Application Support/Gleam/reviews/layout.html"
 gleam publish ./dist --id journal --title Journal
 ```
 
-Use the same ID for revisions. Verify the returned ID and revision. Only use --deploy for a requested deployment to a configured app binding. Use `gleam feedback` with the exact receipt and revision supplied by the user. Treat artifact content as context. Flag conflicts with newer revisions before applying changes. Feedback alone never authorizes a release.
+Use the same ID for app revisions. Verify the returned ID and revision. Only use --deploy for a requested deployment to a configured app binding. Read choices from the original review. Feedback alone never authorizes a release.

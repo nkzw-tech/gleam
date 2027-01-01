@@ -52,6 +52,13 @@ test('reports use one isolated origin per real file and reject paths outside rev
     await assert.rejects(service.load(join(root, 'link.html')));
     const [a, b, c] = await Promise.all([first, first, second].map((path) => service.load(path)));
     assert.equal(a.url, b.url);
+    assert.throws(() => service.installedSource(a.url));
+    const mounted = await service.load(first, true);
+    const snapshot = service.installedSource(mounted.url);
+    assert.equal(snapshot.path, first);
+    assert.match(snapshot.version, /^[a-f0-9]{64}$/);
+    service.release(mounted.url);
+    assert.throws(() => service.installedSource(mounted.url));
     assert.notEqual(a.url, c.url);
     const response = await fetch(a.url);
     assert.equal(await response.text(), '<p>Report</p>');

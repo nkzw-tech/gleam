@@ -3,6 +3,7 @@ import { readdirSync } from 'node:fs';
 import { request } from 'node:http';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { capabilitiesFor, protocolVersion, readReceipt, resetsThread } from '../agent/protocol.ts';
 import { dynamicCall, codexEffect, ReviewResolutions, toolItem } from '../agent/tools.ts';
 import {
@@ -18,21 +19,36 @@ import { inspector, picture } from '../codex/inspection.ts';
 import { lifecycleEvent, previewTitle, threadStatus, toItem } from '../codex/protocol.ts';
 import { Ancestry } from '../codex/reliability.ts';
 import { question, sideQuestion, sideReply } from '../codex/requests.ts';
-import { usage } from '../codex/usage.ts';
+import { usage, usageSnapshot } from '../codex/usage.ts';
 import { LiveUpdates } from './live.mjs';
 import { isClaude, listThreads } from './messages.mjs';
-import { phoneLink, PreviewError, previewMetadata } from './phone-links.mjs';
+import { phoneLink, PreviewError, previewID, previewMetadata } from './phone-links.mjs';
 import { readWidget, widgetPath } from './widgets.mjs';
 
 /** @param {string} data */
 const sha = (data) => createHash('sha256').update(data).digest('hex');
-/** @param {string} thread @param {string} raw */
-const previewID = (thread, raw) => sha(thread + String.raw`\n` + raw);
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
 // The desktop can answer requests that only its own app-server connection received.
 // There is no arbitrary RPC passthrough. The companion is optional and local.
-/** @returns {Promise<{insight?:import('../agent/protocol.ts').Insight,limits?:import('../agent/protocol.ts').Usage,extras?:import('../agent/protocol.ts').Item[],ok?:boolean,enabled?:{codex:boolean,claude:boolean},revision?:number,waiting?:string[],threads?:import("./contracts.ts").DesktopThread[],requests?:import("../agent/protocol.ts").Request[],projects?:import("./contracts.ts").Metadata[]}>} @param {object} payload @param {AbortSignal} [signal] */
+/** @typedef {import('../agent/protocol.ts').Usage} Usage */
+/** @typedef {{claude?:Usage,codex?:Usage}} PhoneUsage */
+/**
+ * @typedef {{
+ *   enabled?: {codex:boolean,claude:boolean},
+ *   extras?: import('../agent/protocol.ts').Item[],
+ *   insight?: import('../agent/protocol.ts').Insight,
+ *   limits?: Usage,
+ *   ok?: boolean,
+ *   projects?: import('./contracts.ts').Metadata[],
+ *   requests?: import('../agent/protocol.ts').Request[],
+ *   revision?: number,
+ *   threads?: import('./contracts.ts').DesktopThread[],
+ *   usage?: PhoneUsage,
+ *   waiting?: string[]
+ * }} Companion
+ */
+/** @returns {Promise<Companion>} @param {object} payload @param {AbortSignal} [signal] */
 export async function desktop(payload, signal) {
   const home = join(homedir(), '.gleam-mobile');
   let sockets;
@@ -178,6 +194,13 @@ export async function listedClaude(call, threadId) {
   );
 }
 
+/** @param {Usage|undefined} limits @param {number} now */
+function expired(limits, now) {
+  return [limits?.primary, limits?.secondary].some(
+    (window) => window?.reset && window.reset <= now,
+  );
+}
+
 export class ChatSession {
   /** @type {((id: string, title: string) => string) | undefined} */
   branchTitle;
@@ -201,6 +224,107 @@ export class ChatSession {
   refreshing;
 
   checkedLimitsAt = 0;
+
+  // Only one source owns each agent's limits. Changing sources invalidates
+  // pending reads so a late result cannot restore a disabled account.
+  relayCodex = true;
+  relayClaude = true;
+  nextClaudeRead = 0;
+  claudeDirty = true;
+  /** @type {Promise<Usage>|undefined} */
+  claudeRead;
+
+  /** @param {import('./contracts.ts').RPC | undefined} rpc @param {Companion} companion */
+  accountUsage(rpc, companion) {
+    const codex = companion.enabled?.codex !== false;
+    const claude = companion.enabled?.claude !== false;
+    const relayCodex = !companion.usage && codex && !!rpc;
+    const relayClaude = !companion.usage && claude && !!this.claude;
+    if (this.relayCodex !== relayCodex) {
+      this.refreshing = undefined;
+      this.checkedLimitsAt = 0;
+    }
+    if (this.relayClaude !== relayClaude) {
+      this.claudeRead = undefined;
+      this.nextClaudeRead = 0;
+      this.claudeDirty = true;
+    }
+    // A complete desktop snapshot replaces both accounts. On a handoff,
+    // retain only the windows still owned by the same live connection.
+    const previous = this.streaming.readLimits();
+    const next = {
+      claudeUsage: claude ? companion.usage?.claude : undefined,
+      usage: codex ? companion.usage?.codex : undefined,
+    };
+    if (relayClaude && this.relayClaude) {
+      next.claudeUsage = previous.claudeUsage;
+    }
+    if (relayCodex && this.relayCodex) {
+      next.usage = previous.usage;
+    }
+    if (!isDeepStrictEqual(next, previous)) {
+      this.streaming.updateLimits(next);
+    }
+    this.relayCodex = relayCodex;
+    this.relayClaude = relayClaude;
+    const { claudeUsage, usage } = this.streaming.readLimits();
+    const now = Date.now();
+    if (relayCodex && rpc && (now - this.checkedLimitsAt >= 300_000 || expired(usage, now))) {
+      void this.refreshLimits(rpc);
+    }
+    const call = this.claude;
+    if (
+      relayClaude &&
+      call &&
+      now >= this.nextClaudeRead &&
+      (this.claudeDirty || expired(claudeUsage, now))
+    ) {
+      this.nextClaudeRead = now + 30_000;
+      this.claudeDirty = false;
+      const read = call('usage', {});
+      this.claudeRead = read;
+      void read
+        .then((limits) => {
+          if (this.claudeRead === read && call === this.claude && limits) {
+            this.streaming.updateLimits({ claudeUsage: limits });
+            this.changed?.();
+          }
+        })
+        .catch(() => {});
+    }
+    return usage || claudeUsage ? { claude: claudeUsage, codex: usage } : undefined;
+  }
+
+  // A relay can outlive the desktop. Share one read with the in-chat limit
+  // notice and never hold up delivery of the directory while it completes.
+  /** @param {import('./contracts.ts').RPC} rpc */
+  async refreshLimits(rpc) {
+    if (!this.relayCodex || this.refreshing || Date.now() - this.checkedLimitsAt < 30_000) {
+      return this.refreshing;
+    }
+    this.checkedLimitsAt = Date.now();
+    const before = this.streaming.readLimits().usage;
+    const read = rpc('account/rateLimits/read', { excludeResetCreditDetails: true }, 1800)
+      .then((data) => {
+        if (this.refreshing !== read || !data?.rateLimits) {
+          return;
+        }
+        const limits = data.rateLimitsByLimitId?.codex ?? data.rateLimits;
+        this.streaming.updateLimits({
+          usage: usageSnapshot(limits, before, this.streaming.readLimits().usage),
+        });
+        this.changed?.();
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (this.refreshing === read) {
+          this.refreshing = undefined;
+        }
+      });
+    this.refreshing = read;
+    return read;
+  }
+
   /** @type {Map<string,import('../codex/inspection.ts').Target & {index:number}>} */
   pictures = new Map();
   /** @type {{handle:string,bytes:Buffer,version:string}|undefined} */
@@ -264,6 +388,7 @@ export class ChatSession {
     }
     const { threadId, type } = event;
     if (type === 'completed') {
+      this.claudeDirty = true;
       this.closed.close(threadId, event.turnId);
     }
     if (type === 'delta' && this.closed.has(threadId, event.turnId)) {
@@ -434,6 +559,8 @@ export class ChatSession {
   links = new Map();
   /** @type {((input:Record<string,unknown>)=>Promise<object>)|undefined} */
   exchange;
+  /** @type {((key:Buffer, file:any)=>Promise<object>)|undefined} */
+  upload;
   /** @type {(()=>void)|undefined} */
   changed;
   /** @type {((thread:string,model:string,fast:boolean)=>void)|undefined} */
@@ -564,10 +691,13 @@ export class ChatSession {
     this.activity.clear();
     this.questionHeads.clear();
     this.currentPicture = undefined;
+    this.refreshing = undefined;
     this.checkedLimitsAt = 0;
     this.ancestry = new Ancestry();
     this.requests.clear();
     this.streaming.clear();
+    this.claudeRead = undefined;
+    this.claudeDirty = true;
     this.turnClients.clear();
     this.blockers?.disconnect();
   }
@@ -648,19 +778,25 @@ export class ChatSession {
       this.changed?.();
       return pending.request.id;
     }
-    if (method === 'account/updated') {
+    if (this.relayCodex && method === 'account/updated') {
+      this.refreshing = undefined;
       this.checkedLimitsAt = 0;
-      this.streaming.limits = undefined;
+      this.streaming.updateLimits({ usage: undefined });
+      this.changed?.();
     }
     if (this.activity.receive(method, p)) {
       this.updates.signal(p.threadId);
     }
     if (
+      this.relayCodex &&
       method === 'account/rateLimits/updated' &&
       p.rateLimits &&
       (!p.rateLimits.limitId || p.rateLimits.limitId === 'codex')
     ) {
-      this.streaming.limits = usage(p.rateLimits, this.streaming.limits);
+      this.streaming.updateLimits({
+        usage: usage(p.rateLimits, this.streaming.readLimits().usage),
+      });
+      this.changed?.();
     }
     if (method === 'turn/completed' && p.turn) {
       this.closed.close(p.threadId, p.turn.id);
@@ -785,7 +921,9 @@ export class ChatSession {
         (typeof thread === 'string' && uuid.test(thread)) ||
         isClaude(thread) ||
         (thread === 'directory' &&
-          ((typeof input.directory === 'string' && !input.action) || input.action === 'reorder'))
+          ((typeof input.directory === 'string' && !input.action) ||
+            input.action === 'reorder' ||
+            input.action === 'upload'))
       ) ||
       !uuid.test(id) ||
       !Number.isSafeInteger(time) ||
@@ -811,7 +949,12 @@ export class ChatSession {
       if (claude && !source) {
         result = { error: 'This chat is no longer available.' };
       } else if (thread === 'directory') {
-        if (input.action === 'reorder') {
+        if (input.action === 'upload') {
+          if (!this.upload) {
+            throw Error('Upload unavailable.');
+          }
+          result = await this.upload(key, input.upload);
+        } else if (input.action === 'reorder') {
           const { before, projectID: id } = input;
           if (
             typeof id !== 'string' ||
@@ -926,14 +1069,40 @@ export class ChatSession {
           }
         }
         result = { visuals };
-      } else if (input.action === 'preview' || input.action === 'reviewChoices') {
+      } else if (['preview', 'reviewChoices', 'addApp'].includes(input.action)) {
         if (!/^[a-f0-9]{64}$/.test(input.preview)) {
           throw Error('Invalid preview');
         }
         const handle = thread + ':' + input.preview;
-        await this.restorePreviews(thread, [input.preview], rpc, input.action === 'preview');
+        await this.restorePreviews(thread, [input.preview], rpc, input.action !== 'reviewChoices');
         const raw = this.links.get(handle);
-        if (!raw && this.pictures.has(handle) && !claude && input.action === 'preview') {
+        if (input.action === 'addApp') {
+          if (!raw || typeof input.version !== 'string' || !/^[a-f0-9]{64}$/.test(input.version)) {
+            throw Error('Open the latest preview to add it to Apps.');
+          }
+          const { execFile } = await import('node:child_process');
+          const { promisify } = await import('node:util');
+          const { fileURLToPath } = await import('node:url');
+          // Bundle and upload in a separate process so large HTML files don't block chat streaming.
+          const cli = fileURLToPath(new URL('./cli.mjs', import.meta.url));
+          const { stdout } = await promisify(execFile)(
+            process.execPath,
+            [
+              cli,
+              'publish',
+              '--from-chat',
+              '--thread',
+              thread,
+              '--version',
+              input.version,
+              '--',
+              raw,
+            ],
+            { timeout: 25_000 },
+          );
+          const { id, revision } = JSON.parse(stdout);
+          result = { installedApp: { id, revision } };
+        } else if (!raw && this.pictures.has(handle) && !claude && input.action === 'preview') {
           result = await this.photo(rpc, handle, input);
         } else {
           if (!raw) {
@@ -1045,9 +1214,12 @@ export class ChatSession {
       }
     } catch {
       result = {
-        error: input.action
-          ? 'This request may have changed. Refresh the chat before trying again.'
-          : 'Couldn’t read this chat.',
+        error:
+          input.action === 'addApp'
+            ? 'Couldn’t add this version. Check your Mac’s connection and reopen the latest preview.'
+            : input.action
+              ? 'This request may have changed. Refresh the chat before trying again.'
+              : 'Couldn’t read this chat.',
       };
     }
     return this.sealPage(key, { id, sequence, ...result });
@@ -1195,7 +1367,26 @@ export class ChatSession {
       : action && action !== 'respond'
         ? undefined
         : await this.findQuestion(threadId, page, rpc, !!action);
+    const live = this.streaming.get(threadId);
+    let hideLive = false;
     for (const { item, turnId } of page.data.toReversed()) {
+      // The current answer can already be in history without a status.
+      const matchesLive = live && sameItem(live, { id: item.id, turnId });
+      if (
+        active &&
+        !cursor &&
+        (matchesLive || item === page.data[0]?.item) &&
+        item.type === 'agentMessage' &&
+        item.text &&
+        !item.questions?.length &&
+        !answerText(item.text, item.phase, item.status !== 'completed')
+      ) {
+        // Don't reinsert a hidden row from a partial stream after reconnecting.
+        if (matchesLive && !live.text.startsWith(item.text)) {
+          hideLive = true;
+        }
+        continue;
+      }
       const row = display(item, turnId);
       if (row) {
         delete row.questions;
@@ -1242,26 +1433,16 @@ export class ChatSession {
         : (source.find((s) => s?.error || s?.retry || s?.compacting) ??
           source.find((s) => s?.context || s?.notice) ??
           source[0]);
-    if (
-      insight?.problem === 'limit' &&
-      !this.streaming.limits?.primary &&
-      !this.streaming.limits?.secondary &&
-      !local.limits?.primary &&
-      !local.limits?.secondary &&
-      (this.refreshing || Date.now() - this.checkedLimitsAt > 30_000)
-    ) {
-      this.checkedLimitsAt = Date.now();
-      this.refreshing ??= rpc('account/rateLimits/read', {}, 1800)
-        .then((data) => {
-          if (data?.rateLimits) {
-            this.streaming.limits = usage(data.rateLimitsByLimitId?.codex ?? data.rateLimits);
-          }
-        })
-        .catch(() => {})
-        .finally(() => {
-          this.refreshing = undefined;
-        });
-      await this.refreshing;
+    if (this.relayCodex && insight?.problem === 'limit') {
+      const { usage } = this.streaming.readLimits();
+      if (!usage?.primary && !usage?.secondary) {
+        // Older companions only share Codex limits with an individual chat.
+        if (local.limits?.primary || local.limits?.secondary) {
+          this.streaming.updateLimits({ usage: local.limits });
+        } else {
+          await this.refreshLimits(rpc);
+        }
+      }
     }
     if (active && insight?.compacting && latest) {
       const current = items.find(
@@ -1293,7 +1474,6 @@ export class ChatSession {
         items.splice(items.findLastIndex((i) => i.turnId === entry.turnId) + 1, 0, row);
       }
     }
-    const live = this.streaming.get(threadId);
     const pending = cursor
       ? []
       : [...this.requests.values()].flatMap(({ request }) =>
@@ -1392,12 +1572,6 @@ export class ChatSession {
       cursor: page.nextCursor ?? undefined,
       insight,
       items,
-      limits:
-        insight?.problem === 'limit'
-          ? this.streaming.limits?.primary || this.streaming.limits?.secondary
-            ? this.streaming.limits
-            : local.limits
-          : undefined,
       ...readReceipt(readState),
       requests,
       sharedQueue,
@@ -1405,7 +1579,7 @@ export class ChatSession {
 
       waitingFor: waiting,
     };
-    return this.page(input, subscription, result);
+    return this.page(input, subscription, result, hideLive);
   }
 
   /** @param {{text:string,previews?:{id:string,label:string,kind:string}[],images?:{id:string,label:string}[]}} row @param {string} threadId @param {Record<string,any>} input */
@@ -1492,10 +1666,10 @@ export class ChatSession {
   }
 
   /** @param {Record<string,any>} input @param {string | undefined} subscription @param {import('../agent/workspace.ts').RelayPage} result */
-  async page(input, subscription, result) {
+  async page(input, subscription, result, hideLive = false) {
     const { thread: threadId } = input;
     const snapshot = this.streaming.page(threadId, result, !!input.cursor, (text, phase) =>
-      answerText(text, phase, true),
+      hideLive ? '' : answerText(text, phase, true),
     );
     const { active, items } = snapshot;
     const capabilities = capabilitiesFor(threadId);

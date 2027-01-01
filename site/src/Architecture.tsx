@@ -155,9 +155,7 @@ export function Architecture() {
               install: (
                 <p>Run your catalog on Void with Cloudflare or host it yourself on Mac or Linux.</p>
               ),
-              privacy: (
-                <p>The host can read apps, reviews and routing metadata. Chats stay encrypted.</p>
-              ),
+              privacy: <p>Your host can read published apps and covers. Chats stay encrypted.</p>,
             }}
           />
         </div>

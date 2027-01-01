@@ -590,6 +590,21 @@ void test('phone links only reuse a matching private Serve proxy and preserve th
 
 void test('phone previews transfer only linked files and never combine different revisions', async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'gleam-preview-'));
+  for (const name of ['GLEAM_HOME', 'GLEAM_CLI_HOME', 'GLEAM_RELAY_HOME', 'GLEAM_REMOTE']) {
+    const saved = process.env[name];
+    if (name === 'GLEAM_REMOTE') {
+      delete process.env[name];
+    } else {
+      process.env[name] = home;
+    }
+    t.after(() => {
+      if (saved === undefined) {
+        delete process.env[name];
+      } else {
+        process.env[name] = saved;
+      }
+    });
+  }
   const previous = process.env.HOME;
   process.env.HOME = home;
   t.after(() => {
@@ -710,6 +725,29 @@ void test('phone previews transfer only linked files and never combine different
   assert.ok((await choices(first.version)).error);
   writeFileSync(file, '<meta name="nkzw-mockup-server">');
   const revision = (await get({ previewOffset: 0 })).version;
+  const install = { action: 'addApp', preview, version: revision };
+  assert.ok((await request({ ...install, version: first.version })).error);
+  assert.ok((await request({ ...install, preview: alias })).error);
+  assert.ok(open(await session.handle(seal({ ...query(), ...install }), call, key, true)).error);
+  const { installedApp } = await request(install);
+  const { pack } = await import('../cli.mjs');
+  const { args, sourceThread } = await pack(file, { thread });
+  assert.equal(sourceThread, thread);
+  assert.equal(args.id, installedApp.id);
+  assert.equal(args.kind, 'web');
+  assert.deepEqual(JSON.parse(Buffer.from(args.files['gleam.json'], 'base64').toString()), {
+    source: { id: preview, version: revision },
+  });
+  assert.ok(!JSON.stringify(args).includes(thread));
+  assert.equal((await request(install)).installedApp.revision, installedApp.revision);
+  assert.equal(installedApp.id, 'chat-' + preview.slice(0, 24));
+  const { Routes } = await import('../routes.mjs');
+  const routes = new Routes(home);
+  try {
+    assert.equal(routes.sourceApp(thread, installedApp.revision), installedApp.id);
+  } finally {
+    routes.close();
+  }
   const initial = await choices(revision);
   const choiceBody = JSON.stringify({ decisions: [], records: {}, review: 'Demo', schema: 1 });
   const saved = await choices(revision, { choiceBase: initial.version, choiceBody });
@@ -1342,6 +1380,50 @@ void test('the phone receives Markdown from a scheduled notification without the
   assert(!JSON.stringify(result).includes('daily-security-audit'));
 });
 
+void test('silent scheduled checks leave no phone row while streaming or in history', async () => {
+  const session = new ChatSession(key, async () => ({}));
+  const text = `<heartbeat>
+  <automation_id>daily-security-audit</automation_id>
+  <decision>DONT_NOTIFY</decision>
+  <message>No new actionable findings or material changes to previously reported issues.</message>
+</heartbeat>`;
+  const item = { id: 'silent', phase: 'final_answer', text, type: 'agentMessage' };
+  const page = async (history) => {
+    const reply = open(
+      await session.handle(seal(query()), async (method, params) => {
+        const result = await call(method, params);
+        if (history && method === 'thread/items/list') {
+          result.data.unshift({ item: history, turnId: 'turn' });
+        }
+        return result;
+      }),
+    );
+    assert.deepEqual(
+      reply.items.map((row) => row.id),
+      ['user', 'log', 'answer'],
+    );
+    assert(!JSON.stringify(reply).includes('daily-security-audit'));
+  };
+  let prefix = '';
+  for (const delta of [text.slice(0, 8), text.slice(8, -15), text.slice(-15)]) {
+    prefix += delta;
+    session.receive({
+      method: 'item/agentMessage/delta',
+      params: { delta, itemId: item.id, threadId: thread, turnId: 'turn' },
+    });
+    await page();
+    await page({ ...item, text: prefix });
+  }
+  session.receive({ method: 'item/completed', params: { item, threadId: thread, turnId: 'turn' } });
+  await page(item);
+  // A reconnect may deliver only the tail of a response after history has caught up.
+  session.receive({
+    method: 'item/agentMessage/delta',
+    params: { delta: text.slice(-15), itemId: item.id, threadId: thread, turnId: 'turn' },
+  });
+  await page({ ...item, status: 'completed' });
+});
+
 void test('side questions survive pagination, stale replies and temporary history failures', async () => {
   for (const count of [39, 40, 80]) {
     const session = new ChatSession(key, async () => ({}));
@@ -1841,4 +1923,122 @@ void test('a cold relay restores older cached pictures without scanning the whol
   assert.deepEqual(pages, [undefined, 'older']);
   assert.ok((await request(cold, { ...args, preview: 'a'.repeat(64) })).error);
   assert.deepEqual(pages, [undefined, 'older', undefined, 'older']);
+});
+
+void test('phone limits reuse the desktop snapshot and exclude disabled agents', () => {
+  const session = new ChatSession(key);
+  const claude = { secondary: { minutes: 10_080, remaining: 22, reset: null } };
+  const codex = { primary: { minutes: 300, remaining: 63, reset: null } };
+  const usage = { claude, codex };
+  session.claude = assert.fail;
+  assert.deepEqual(session.accountUsage(assert.fail, { usage }), usage);
+  assert.deepEqual(
+    session.accountUsage(assert.fail, { enabled: { claude: false, codex: true }, usage }),
+    { claude: undefined, codex },
+  );
+  assert.equal(
+    session.accountUsage(assert.fail, { enabled: { claude: false, codex: false } }),
+    undefined,
+  );
+});
+
+void test('standalone limits stay nonblocking, coalesce reads and preserve live updates', async () => {
+  const session = new ChatSession(key);
+  const pending = Promise.withResolvers();
+  const calls = [];
+  const rpc = async (method) => {
+    calls.push(method);
+    return pending.promise;
+  };
+  const secondary = { minutes: 10_080, remaining: 22, reset: null };
+  session.claude = async (method) => {
+    calls.push(method);
+    return { secondary };
+  };
+  assert.equal(session.accountUsage(rpc, {}), undefined);
+  session.accountUsage(rpc, {});
+  const primary = { usedPercent: 100, windowDurationMins: 300 };
+  session.receive({ method: 'account/rateLimits/updated', params: { rateLimits: { primary } } });
+  pending.resolve({
+    rateLimits: {
+      plan: 'private',
+      primary: { ...primary, usedPercent: 1 },
+      secondary: { usedPercent: 18, windowDurationMins: 10_080 },
+    },
+  });
+  await session.refreshLimits(rpc);
+  assert.deepEqual(session.accountUsage(rpc, {}), {
+    claude: { secondary },
+    codex: {
+      primary: { minutes: 300, remaining: 0, reset: null },
+      secondary: { ...secondary, remaining: 82 },
+    },
+  });
+  assert.deepEqual(calls, ['account/rateLimits/read', 'usage']);
+  session.receive({ method: 'account/updated', params: {} });
+  assert.equal(session.streaming.readLimits().usage, undefined);
+});
+
+void test('a late usage read cannot restore a previous account after sign-out', async () => {
+  const session = new ChatSession(key);
+  const account = Promise.withResolvers();
+  const read = session.refreshLimits(() => account.promise);
+  session.receive({ method: 'account/updated', params: {} });
+  account.resolve({ rateLimits: { primary: { usedPercent: 30, windowDurationMins: 300 } } });
+  await read;
+  assert.equal(session.streaming.readLimits().usage, undefined);
+});
+
+void test('desktop limits replace both relay reads and feed the same in-chat notice', async () => {
+  const stale = { primary: { minutes: 300, remaining: 99, reset: null } };
+  const session = new ChatSession(key, async () => ({ limits: stale }));
+  const codex = Promise.withResolvers();
+  const claude = Promise.withResolvers();
+  session.claude = () => claude.promise;
+  session.accountUsage(() => codex.promise, {});
+  const pending = session.refreshing;
+  const usage = {
+    claude: { secondary: { minutes: 10_080, remaining: 12, reset: null } },
+    codex: { primary: { minutes: 300, remaining: 0, reset: null } },
+  };
+  const header = session.accountUsage(assert.fail, { usage });
+  claude.resolve(stale);
+  codex.resolve({ rateLimits: { primary: { usedPercent: 1, windowDurationMins: 300 } } });
+  await pending;
+  session.receive({
+    method: 'account/rateLimits/updated',
+    params: { rateLimits: { primary: { usedPercent: 7, windowDurationMins: 300 } } },
+  });
+  assert.deepEqual(session.streaming.readLimits(), {
+    claudeUsage: usage.claude,
+    usage: usage.codex,
+  });
+  session.receive({
+    method: 'turn/completed',
+    params: {
+      threadId: thread,
+      turn: { error: { codexErrorInfo: 'usageLimitExceeded', message: 'limit' }, id: 'turn' },
+    },
+  });
+  const read = async () => open(await session.handle(seal(query()), call));
+  assert.deepEqual((await read()).limits, header.codex);
+  assert.equal(session.accountUsage(assert.fail, { usage: {} }), undefined);
+  assert.equal((await read()).limits, undefined);
+  assert.equal(session.streaming.readLimits().claudeUsage, undefined);
+  const fresh = { primary: { minutes: 300, remaining: 50, reset: null } };
+  session.claude = async () => fresh;
+  const rpc = async () => ({
+    rateLimits: {
+      primary: {
+        usedPercent: 100 - fresh.primary.remaining,
+        windowDurationMins: fresh.primary.minutes,
+      },
+    },
+  });
+  assert.equal(session.accountUsage(rpc, {}), undefined);
+  await session.refreshing;
+  assert.deepEqual(session.accountUsage(rpc, {}), {
+    claude: fresh,
+    codex: { ...fresh, secondary: undefined },
+  });
 });

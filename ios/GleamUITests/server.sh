@@ -4,6 +4,8 @@ tests=$(cd "$(dirname "$0")" && pwd)
 cd "$tests/../../mobile"
 export GLEAM_TOKEN="$(printf 'test%.0s' {1..12})"
 export GLEAM_HOME="$(mktemp -d /tmp/gleam-ui.XXXXXX)"
+export GLEAM_RELAY_HOME="$GLEAM_HOME"
+export GLEAM_CLI_HOME="$GLEAM_HOME/cli"
 echo "$GLEAM_HOME"
 export GLEAM_STREAM_THREAD=66666666-6666-4666-8666-666666666666
 export GLEAM_REFERENCE_THREAD=99999999-9999-4999-8999-999999999999
@@ -92,21 +94,6 @@ function frame() {
 }
 globalThis.Gleam={mount(raw){items=JSON.parse(raw).items||items;return frame()},dispatch(){items[0].checked=!items[0].checked;return frame();}};
 JS
-cat > "$GLEAM_HOME/review.html" <<'HTML'
-<meta name="nkzw-mockup-server" content="local"><meta name="viewport" content="width=device-width">
-<label><input type="checkbox" role="switch" aria-label="Choose layout" switch>Choose layout</label>
-<script>
-document.querySelector('input').onchange=async()=>{
-  const path='/_nkzw/decisions';
-  const version=(await fetch(path)).headers.get('etag');
-  await fetch(path,{method:'PUT',headers:{'If-Match':version},body:JSON.stringify({
-    schema:1,review:'fixture',decisions:[{title:'Layout',label:'Inline',status:'chosen',note:'',comments:[]}],
-    records:{'layout/v1':{choice:'inline'}}
-  })});
-};
-</script>
-HTML
-node cli.mjs publish --local "$GLEAM_HOME/review.html" --id review-test --kind mockup --title Gleam --subtitle 'Design review' >/dev/null
 node cli.mjs publish --local "$GLEAM_HOME/packing.js" --id packing --kind native --title Packing --icon backpack.fill >/dev/null
 mkdir -p "$GLEAM_HOME/clock"
 cat > "$GLEAM_HOME/clock/index.html" <<'HTML'
@@ -124,11 +111,16 @@ node --input-type=module <<'JS'
 import {Registry} from './registry.mjs';
 import {ChatSession} from './chat.mjs';
 import {sealDirectory} from './messages.mjs';
-const db=new Registry(), review=db.item('review-test')
+const db=new Registry()
 const projectID=process.env.GLEAM_TEST_PROJECT || '22222222-2222-4222-8222-222222222222'
 const updated=Math.floor(Date.now()/1000)
 const efforts=['low','medium','high','xhigh','max','ultra','persistent']
+const span = (remaining,minutes,until) => ({remaining,minutes,reset: Date.now()+until*60000});
 const directory = {
+  usage:{
+    codex:{primary:span(63,300,120),secondary:span(82,10080,5760)},
+    claude:{primary:span(46,300,51),secondary:span(22,10080,7560)}
+  },
   models:[
     {id:'gpt-6.3-astra',name:'GPT-6.3 Astra',fast:true,defaultEffort:'medium',efforts,isDefault:true},
     {id:'gpt-6.2-sol',name:'GPT-6.2 Sol',fast:true,defaultEffort:'medium',efforts:efforts.slice(0,6),isDefault:false},
@@ -139,7 +131,7 @@ const directory = {
   ],
   projects:[{id:projectID,name:'Snow lab'},{id:'maps',name:'Trail maps'},{id:'77777777-7777-4777-8777-777777777777',name:'Journal'}],
   apps:{packing:process.env.CODEX_THREAD_ID},
-  origins:{['review-test:'+review.revision]:process.env.CODEX_THREAD_ID},
+  origins:{},
   threads:[
     {id:process.env.CODEX_THREAD_ID,title:'Ski conditions',model:'gpt-6.3-astra',effort:'high',project:'Snow lab',projectID,updated},
     {id:process.env.GLEAM_TEST_THREAD || '33333333-3333-4333-8333-333333333333',title:'Trip planning',project:'Snow lab',projectID,updated},
@@ -161,7 +153,7 @@ JS
 export GLEAM_PORT=5914
 unset GLEAM_TOKEN_FILE
 mkdir -p "$GLEAM_HOME/Library/Application Support/Gleam/reviews"
-echo '<button onclick="this.textContent=42">Calculate</button>' > "$GLEAM_HOME/Library/Application Support/Gleam/reviews/test.html"
+echo '<title>Trip calculator</title><button onclick="this.textContent=42">Calculate</button>' > "$GLEAM_HOME/Library/Application Support/Gleam/reviews/test.html"
 reviews="$GLEAM_HOME/Library/Application Support/Gleam/reviews"
 cat > "$reviews/packing.widget.json" <<'JSON'
 {"schema":1,"icon":"backpack.fill","accent":"orange","tile":{"type":"list","title":"Ski weekend","controls":[{"key":"goggles","label":"Goggles","kind":"check","value":0},{"key":"gloves","label":"Gloves","kind":"check","value":1},{"key":"socks","label":"Socks","kind":"counter","value":2}]}}

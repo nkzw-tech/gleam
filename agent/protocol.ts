@@ -210,7 +210,6 @@ export type Send = ID &
     pinned?: Array<string>;
     reviews?: Array<{ name: string; token: string }>;
     skills?: Array<{ name: string; path: string }>;
-    submission?: { id: string; receipt: string; revision: string };
     text: string;
     turnId?: string;
   };

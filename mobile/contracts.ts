@@ -13,29 +13,27 @@ export type Options = {
   bundle?: string;
   cover?: string;
   device?: string;
+  'from-chat'?: boolean;
   icon?: string;
   id?: string;
   kind?: string;
   mode?: string;
   pinned?: boolean;
   screenshot?: boolean;
-  seed?: string;
   subtitle?: string;
   team?: string;
   thread?: string;
   title?: string;
   upstream?: string;
+  version?: string;
 };
 export type Job = {
   action: string;
   args: Options & {
     artwork?: Buffer<ArrayBuffer>;
-    draft?: boolean;
     files?: Record<string, string>;
     mode?: string;
     operation?: string;
-    receipt?: string;
-    revision?: string;
   };
 };
 export type Project = { id: string; name: string; roots: Array<{ path: string }> };
@@ -110,7 +108,11 @@ export type RPC = <M extends string>(
       | boolean
       | number
       | null
-      | Array<string | { text: string; text_elements: Array<never>; type: string }>
+      | Array<
+          | string
+          | { path: string; type: string }
+          | { text: string; text_elements: Array<never>; type: string }
+        >
       | undefined;
     cursor?: string;
     limit?: number;
@@ -144,13 +146,9 @@ export type PhoneHandlers<T> = {
 };
 
 export type Delivery = {
-  id: string;
   receipt: string;
-  revision: string;
-  sealed?: string;
+  sealed: string;
   state?: string;
-  target?: string;
-  thread: string;
 };
 
 export type ClaudeThread = Omit<import('../agent/protocol.ts').Thread, 'items'> & {

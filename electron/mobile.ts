@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import type { AgentEvent, Request, AgentAPI } from '../agent/protocol.ts';
+import type { AgentEvent, Request, AgentAPI, Usage } from '../agent/protocol.ts';
 import type { MobileDrop, MobileProject, MobileThread } from './bridge.ts';
 
 const home = join(homedir(), '.gleam-mobile');
@@ -71,7 +71,8 @@ export function desktopCompanion(
   const requests = new Map<string, Request>();
   const insights = new Map<string, import('../agent/protocol.ts').Insight>();
   const events = new Map<string, Array<import('../agent/protocol.ts').Item>>();
-  let limits: import('../agent/protocol.ts').Usage | undefined;
+  let limits: Usage | undefined;
+  let claudeLimits: Usage | undefined;
   // Wake the paired relay for desktop-only changes, including local mockups.
   // The notification carries no message content.
   let revision = 0;
@@ -151,7 +152,12 @@ export function desktopCompanion(
           .filter((r) => !r.questions.some((q) => q.secret))
           .map((r) => r.rootThreadId ?? r.threadId)
           .toArray();
-        res.end(JSON.stringify({ enabled: enabledAgents(), projects, revision, threads, waiting }));
+        const enabled = enabledAgents();
+        const usage = {
+          claude: enabled.claude ? claudeLimits : undefined,
+          codex: enabled.codex ? limits : undefined,
+        };
+        res.end(JSON.stringify({ enabled, projects, revision, threads, usage, waiting }));
         return;
       }
       const current = [...requests.values()].filter(
@@ -246,8 +252,13 @@ export function desktopCompanion(
       if (event.type === 'insight') {
         insights.set(event.threadId, event.insight);
       }
-      if (event.type === 'usage' && event.provider !== 'claude') {
-        limits = event.usage;
+      if (event.type === 'usage') {
+        if (event.provider === 'claude') {
+          claudeLimits = event.usage;
+        } else {
+          limits = event.usage;
+        }
+        changed();
       }
       if (event.type === 'item' && event.item.id.startsWith('gleam:')) {
         const previous = events.get(event.threadId) ?? [];
@@ -256,7 +267,9 @@ export function desktopCompanion(
           event.item,
         ]);
       }
-      if (event.type === 'disconnected' && !event.provider) {
+      if (event.type === 'disconnected' && event.provider === 'claude') {
+        claudeLimits = undefined;
+      } else if (event.type === 'disconnected') {
         insights.clear();
         events.clear();
         limits = undefined;
@@ -295,19 +308,39 @@ export async function mobileDevices(action: string, value?: string, mode?: strin
   if (mode !== undefined && !['read', 'control'].includes(mode)) {
     throw Error('Invalid permissions.');
   }
-  const run = promisify(execFile);
-  const { EnvironmentVariables: env, ProgramArguments: args } = JSON.parse(
-    (await run('/usr/bin/plutil', ['-convert', 'json', '-o', '-', agent])).stdout,
-  );
-  if (!env.GLEAM_CLI_HOME || !args[1].endsWith('/mobile/cli.mjs') || args[2] !== 'relay') {
-    throw Error('Update the Gleam relay to pair devices.');
-  }
   const command = action === 'list' ? ['devices'] : ['pair', '--pairing', action];
   if (value) {
     command.push('--id', value);
   }
   if (mode) {
     command.push('--mode', mode);
+  }
+  return runMobileCommand(command);
+}
+
+export async function addApp(url: string, thread: string, version: string) {
+  if (!available() || !/^(?:claude:)?[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(thread)) {
+    throw Error('Open a conversation with a paired relay to add this app.');
+  }
+  await runMobileCommand([
+    'publish',
+    '--from-chat',
+    '--thread',
+    thread,
+    '--version',
+    version,
+    '--',
+    url,
+  ]);
+}
+
+async function runMobileCommand(command: Array<string>) {
+  const run = promisify(execFile);
+  const { EnvironmentVariables: env, ProgramArguments: args } = JSON.parse(
+    (await run('/usr/bin/plutil', ['-convert', 'json', '-o', '-', agent])).stdout,
+  );
+  if (!env.GLEAM_CLI_HOME || !args[1].endsWith('/mobile/cli.mjs') || args[2] !== 'relay') {
+    throw Error('Update the Gleam relay to pair devices.');
   }
   try {
     const { stdout } = await run(args[0], [args[1], ...command], {

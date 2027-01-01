@@ -8,8 +8,6 @@ import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import parity from '../../agent/fixtures/status.json' with { type: 'json' };
 import { RepositoryTracker } from '../../agent/repositories.ts';
-import { runTool } from '../../agent/tools.ts';
-import { ReviewIndex } from '../../codex/reviewIndex.ts';
 import { ChatSession } from '../chat.mjs';
 import { Registry } from '../registry.mjs';
 import { deliver, watch } from '../relay.mjs';
@@ -38,94 +36,34 @@ function fixture(t) {
     files: { 'index.html': 'eA==' },
     icon: 'square',
     id: 'review',
-    kind: 'report',
+    kind: 'web',
     pinned: false,
     subtitle: '',
-    thread,
     title: 'Review',
   });
   return { db, item, routes, thread };
 }
 
-function reviewTarget({ id, revision }, thread, submission, key) {
-  const nonce = randomBytes(12);
-  const cipher = createCipheriv('aes-256-gcm', key, nonce);
-  cipher.setAAD(Buffer.from('gleam-route-v1'));
-  return Buffer.concat([
-    nonce,
-    cipher.update(JSON.stringify({ id, revision, submission, thread })),
-    cipher.final(),
-    cipher.getAuthTag(),
-  ]).toString('base64');
-}
-void test('only an explicit submission for the published revision can resume a thread', async (t) => {
-  const { db, item, routes, thread } = fixture(t);
-  const reviews = new ReviewIndex(':memory:', [routes.home], () => {});
-  t.after(() => reviews.close());
-  const input = { note: 'private note' };
-  db.save(item, input, false);
-  assert.deepEqual(db.pending(), []);
-  const key = randomBytes(32);
-  const { receipt } = db.save(item, input, true, 'send', reviewTarget(item, thread, 'send', key));
-  const [event] = db.pending();
-  await deliver(routes, event, assert.fail);
-  routes.register(item, thread);
-  await deliver(routes, { ...event, target: undefined }, assert.fail, key);
-  await deliver(routes, { ...event, thread: '12345678-abcd-4567-abcd-123456789fff' }, assert.fail);
-  await deliver(routes, { ...event, revision: 'a'.repeat(64) }, assert.fail);
-  assert.equal(db.delivery(item, receipt).state, 'received');
-  const calls = [];
-  let clientId;
-  async function rpc(method, params) {
-    if (method !== 'thread/list') {
-      assert.equal(params.threadId, thread);
-    }
-    calls.push(method);
-    if (method === 'thread/list') {
-      return { data: [{ id: thread }] };
-    }
-    if (method === 'thread/read') {
-      return { thread: { id: thread, status: { type: 'notLoaded' } } };
-    }
-    if (method === 'thread/queue/list') {
-      return { data: [] };
-    }
-    if (method === 'thread/turns/list') {
-      return { data: clientId ? [{ items: [{ clientId, type: 'userMessage' }] }] : [] };
-    }
-    if (method === 'thread/queue/add') {
-      assert(!params.input[0].text.includes(input.note));
-      assert(!params.input[0].text.includes(receipt));
-      const scope = routes.turnContext(thread, params.clientUserMessageId);
-      const desktop = reviews.phoneScope(thread, params.clientUserMessageId);
-      assert.deepEqual(desktop.submission, scope.submission);
-      const result = await runTool(desktop, 'feedback', {});
-      assert.equal(
-        JSON.parse(result.text).submission.command,
-        `gleam feedback ${item.id} --revision ${item.revision} --receipt ${receipt}`,
-      );
-      assert.equal(routes.turnContext(thread).submission, undefined);
-      assert.equal(routes.turnContext('other', params.clientUserMessageId).submission, undefined);
-      clientId = params.clientUserMessageId;
-    }
-  }
-  db.acknowledge(receipt, await deliver(routes, event, rpc, key, undefined, reviews));
-  assert.equal(db.delivery(item, receipt).state, 'queued');
-  db.acknowledge(receipt, await deliver(routes, db.pending()[0], rpc, key));
-  db.acknowledge(receipt, 'queued');
-  assert.equal(db.delivery(item, receipt).state, 'started');
-  assert.deepEqual(db.pending(), []);
-  assert.equal(await deliver(routes, event, assert.fail, key), 'started');
-  assert.deepEqual(routes.recentStarts(), [receipt]);
-  assert.equal(calls.filter((x) => x === 'thread/queue/add').length, 1);
-  assert.equal(calls.filter((x) => x === 'thread/resume').length, 1);
+void test('a source app is scoped to its conversation and exact revision', (t) => {
+  const { item, routes, thread } = fixture(t);
+  assert(routes.register(item, thread));
+  assert.equal(routes.sourceApp(thread, item.revision), item.id);
+  assert.equal(routes.sourceApp(thread, '0'.repeat(64)), undefined);
+  assert.equal(routes.sourceApp('other', item.revision), undefined);
+  assert.equal(routes.origins()[item.id + ':' + item.revision], thread);
+  routes.registerInput(thread, 'first', item.id, item.revision);
+  assert.deepEqual(routes.turnContext(thread, 'first').app, {
+    id: item.id,
+    revision: item.revision,
+  });
+  assert.equal(routes.turnContext(thread, 'other').app, undefined);
 });
 
 void test('recover a lost queue response without starting a second turn', async (t) => {
   const { db, item, routes, thread } = fixture(t);
   routes.register(item, thread);
   const key = randomBytes(32);
-  db.save(item, { note: 'foo' }, true, 'one', reviewTarget(item, thread, 'one', key));
+  phoneMessage(db, key, { appRevision: item.revision, text: 'foo', thread });
   const [event] = db.pending();
   let adds = 0,
     queued;
@@ -207,73 +145,6 @@ void test('only a paired device can submit a direct turn to a current thread', a
   assert.equal(db.messageState(receipt).state, 'queued');
   db.acknowledge(receipt, 'started');
   assert.deepEqual(db.pending(), []);
-});
-
-void test('review overrides stay on one receipt, never on the published revision', async (t) => {
-  const { db, item, routes, thread } = fixture(t);
-  routes.register(item, thread);
-  const { createCipheriv, randomBytes } = await import('node:crypto');
-  const key = randomBytes(32);
-  const alternate = '22222222-2222-4222-8222-222222222222';
-  const project = '33333333-3333-4333-8333-333333333333';
-  let created = 0,
-    starts = 0,
-    queued = 0;
-  async function rpc(method, params) {
-    if (method === 'project/list') {
-      return { data: [{ id: project, roots: [{ path: '/isolated' }] }] };
-    }
-    if (method === 'thread/start') {
-      created++;
-      assert.equal(params.cwd, '/isolated');
-      assert.equal(params.projectId, project);
-      return { thread: { id: alternate, name: 'Test' } };
-    }
-    if (method === 'thread/list') {
-      return { data: [{ id: alternate }] };
-    }
-    assert.equal(params.threadId, alternate);
-    if (method === 'turn/start') {
-      starts++;
-      return {};
-    }
-    if (method === 'thread/read') {
-      return { thread: { id: alternate, status: { type: 'idle' } } };
-    }
-    if (method === 'thread/queue/add') {
-      queued++;
-      assert.doesNotMatch(params.input[0].text, /--receipt/);
-      assert.ok(routes.turnContext(alternate, params.clientUserMessageId).submission);
-      return {};
-    }
-    return { data: [] };
-  }
-  for (const destination of [alternate, 'new:' + project]) {
-    const nonce = randomBytes(12);
-    const cipher = createCipheriv('aes-256-gcm', key, nonce);
-    cipher.setAAD(Buffer.from('gleam-route-v1'));
-    const submission = crypto.randomUUID();
-    const target = Buffer.concat([
-      nonce,
-      cipher.update(
-        JSON.stringify({ id: item.id, revision: item.revision, submission, thread: destination }),
-      ),
-      cipher.final(),
-      cipher.getAuthTag(),
-    ]).toString('base64');
-    const body = { note: 'Review this' };
-    const { receipt } = db.save(item, body, true, submission, target);
-    assert.throws(() => db.save(item, body, true, submission), /different feedback/);
-    assert.equal(db.save(item, body, true, submission, target).receipt, receipt);
-    const event = db.pending().find((e) => e.receipt === receipt);
-    await assert.rejects(deliver(routes, { ...event, receipt: 'f'.repeat(64) }, rpc, key));
-    const state = await deliver(routes, event, rpc, key);
-    assert.equal(state, destination === alternate ? 'queued' : 'started');
-    db.acknowledge(receipt, state);
-    await deliver(routes, event, rpc, key);
-    assert.equal(routes.origins()[item.id + ':' + item.revision], thread);
-  }
-  assert.deepEqual([created, starts, queued], [1, 1, 1]);
 });
 
 void test('app agents use the local workspace and one chat per app across revisions', async (t) => {
@@ -679,7 +550,7 @@ void test('an ambiguous add is never replayed while its receipt is still missing
   const { db, item, routes, thread } = fixture(t);
   routes.register(item, thread);
   const key = randomBytes(32);
-  db.save(item, { note: 'test' }, true, 'one', reviewTarget(item, thread, 'one', key));
+  phoneMessage(db, key, { appRevision: item.revision, text: 'test', thread });
   const [event] = db.pending();
   let adds = 0,
     visible = false;
@@ -810,6 +681,39 @@ function readDirectory(directory, key) {
     Buffer.concat([decipher.update(bytes.subarray(12, -16)), decipher.final()]).toString(),
   );
 }
+
+void test(
+  'the encrypted directory gains limits without waiting on account discovery',
+  { timeout: 3000 },
+  async (t) => {
+    const { routes } = fixture(t);
+    const key = randomBytes(32);
+    const stdout = new PassThrough();
+    const pending = Promise.withResolvers();
+    const ready = Promise.withResolvers();
+    const updated = Promise.withResolvers();
+    const rpc = async (method) =>
+      method === 'account/rateLimits/read' ? pending.promise : { data: [] };
+    const stdin = {
+      writable: true,
+      write(line) {
+        const directory = readDirectory(JSON.parse(line).directory, key);
+        (directory.usage ? updated : ready).resolve(directory);
+      },
+    };
+    watch({ stdin, stdout }, routes, async () => ({ close() {}, rpc }), key);
+    try {
+      await ready.promise;
+      pending.resolve({
+        rateLimits: { credits: 'private', primary: { usedPercent: 37, windowDurationMins: 300 } },
+      });
+      const { usage } = await updated.promise;
+      assert.deepEqual(usage, { codex: { primary: { minutes: 300, remaining: 63, reset: null } } });
+    } finally {
+      stdout.end();
+    }
+  },
+);
 
 void test(
   'the phone directory publishes routed requests without sharing their contents',
@@ -999,7 +903,7 @@ test('a phone turn tracks both checkouts without Electron and exports only scope
   }
   tracker.bind(thread, roots);
   routes.register(item, thread);
-  db.save(item, { note: 'Edit' }, true, 'one', reviewTarget(item, thread, 'one', key));
+  phoneMessage(db, key, { appRevision: item.revision, text: 'Edit', thread });
   const [event] = db.pending();
   const rpc = async (method) => {
     switch (method) {

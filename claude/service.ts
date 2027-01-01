@@ -47,10 +47,7 @@ type Operations = Pick<
     result: Thread & { nextCursor?: string | null; requests: AgentAPI['requests']['result'] };
   };
   phoneSend: {
-    params: Pick<
-      Send,
-      'app' | 'reviews' | 'submission' | 'model' | 'effort' | 'text' | 'threadId'
-    > & {
+    params: Pick<Send, 'app' | 'reviews' | 'images' | 'model' | 'effort' | 'text' | 'threadId'> & {
       receipt: string;
     };
     result: { turnId: string };
@@ -509,9 +506,9 @@ export class ClaudeService {
               app: p.app,
               device: 'iphone',
               effort: p.model ? p.effort : entry.effort,
+              images: p.images,
               model: p.model ?? entry.model,
               reviews: p.reviews,
-              submission: p.submission,
               text: p.text,
               threadId: id,
             },

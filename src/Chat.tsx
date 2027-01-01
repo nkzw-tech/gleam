@@ -4,10 +4,12 @@ import { ArrowDownIcon } from '@phosphor-icons/react/ArrowDown';
 import { ArrowSquareOutIcon } from '@phosphor-icons/react/ArrowSquareOut';
 import { CaretDownIcon } from '@phosphor-icons/react/CaretDown';
 import { CaretRightIcon } from '@phosphor-icons/react/CaretRight';
+import { CheckIcon } from '@phosphor-icons/react/Check';
 import { FolderOpenIcon } from '@phosphor-icons/react/FolderOpen';
 import { GitBranchIcon } from '@phosphor-icons/react/GitBranch';
 import { GitCommitIcon } from '@phosphor-icons/react/GitCommit';
 import { GitDiffIcon } from '@phosphor-icons/react/GitDiff';
+import { PlusIcon } from '@phosphor-icons/react/Plus';
 import { SidebarSimpleIcon } from '@phosphor-icons/react/SidebarSimple';
 import { XIcon } from '@phosphor-icons/react/X';
 import { Markdown as Stream } from '@pierre/words/react';
@@ -66,6 +68,37 @@ import {
 } from './state.ts';
 import { transition } from './transition.ts';
 import { Icon, Title } from './UI.tsx';
+
+function AddApp({ thread, url }: { thread: string; url: string }) {
+  const [state, setState] = useState<'hidden' | 'ready' | 'adding' | 'added'>('hidden');
+  useEffect(() => {
+    void window.gleam.mobileRelay().then(({ installed }) => {
+      if (installed) {
+        setState('ready');
+      }
+    }, reportError);
+  }, []);
+  if (state === 'hidden') {
+    return null;
+  }
+  return (
+    <Icon
+      disabled={state !== 'ready'}
+      icon={state === 'added' ? <CheckIcon /> : <PlusIcon />}
+      label={state === 'added' ? 'Added to Apps' : 'Add to Apps'}
+      onClick={() => {
+        setState('adding');
+        void window.gleam.addApp(url, thread).then(
+          () => setState('added'),
+          (error) => {
+            setState('ready');
+            reportError(error);
+          },
+        );
+      }}
+    />
+  );
+}
 
 function Repository({
   choose,
@@ -661,6 +694,9 @@ export function Conversation({
                     return null;
                   }
                   const text = streaming ? answerText(item.text, item.phase, true) : item.text;
+                  if (streaming && !text && !item.pictures?.length) {
+                    return null;
+                  }
                   const parts =
                     item.type === 'assistant' && text.includes('](')
                       ? visualParts(text, roots)
@@ -825,6 +861,7 @@ export function Conversation({
                 <>
                   <strong>{preview.label}</strong>
                   <i />
+                  <AddApp key={preview.page.url} thread={id} url={preview.page.url} />
                   <Icon
                     icon={<ArrowSquareOutIcon />}
                     label="Open in browser"

@@ -44,7 +44,7 @@ struct GleamMobile: App {
                         let id = url.lastPathComponent
                         AppLauncher.shared.route = nil
                         if let hash = url.fragment(percentEncoded: false), hash.hasPrefix("/"), hash.utf8.count <= 256,
-                           store.library.orderedApps.contains(where: { $0.kind == "web" && store.disk.widgetID($0) == id }),
+                           store.library.orderedApps.contains(where: { $0.kind == .web && store.disk.widgetID($0) == id }),
                            WidgetCatalog.read().first(where: { $0.id == id })?.tiles.values.contains(where: { $0.route == "#" + hash }) == true {
                             AppLauncher.shared.route = (id, hash)
                         }
@@ -73,9 +73,6 @@ struct GleamMobile: App {
                         await store.refreshWidgets()
                         do { try await Task.sleep(for: .seconds(45)) } catch { return }
                     }
-                }
-                .onChange(of: store.library.unreadCount, initial: true) { _, count in
-                    Task { await InboxAlerts.badge(count) }
                 }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .background { InboxAlerts.schedule() }
@@ -133,7 +130,7 @@ private struct MainTabs: View {
                     }
                 case "apps":
                     Tab("Apps", systemImage: "square.grid.2x2.fill", value: Destination.apps) {
-                        NavigationStack { LibraryView(apps: true, selection: $selection) }
+                        NavigationStack { LibraryView(selection: $selection) }
                     }
                 default:
                     if let item = store.favorites.first(where: { "pin:" + $0.id == key }) { pinnedTab(item) }
@@ -166,7 +163,7 @@ private struct MainTabs: View {
         }
     }
 
-    private func pinnedTab(_ item: GleamItem) -> some TabContent<Destination> {
+    private func pinnedTab(_ item: GleamApp) -> some TabContent<Destination> {
         Tab(item.title, systemImage: item.icon, value: Destination.pinned(item.id)) {
             PinnedApp(item: item, selection: $selection).id(item.id)
         }
@@ -174,7 +171,7 @@ private struct MainTabs: View {
 }
 
 private struct PinnedApp: View {
-    let item: GleamItem
+    let item: GleamApp
     @Binding var selection: Destination
 
     var body: some View {

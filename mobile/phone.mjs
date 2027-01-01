@@ -59,7 +59,7 @@ export async function phone(
     return send(200, db.messageState(direct[1]));
   }
   const match =
-    /^\/v1\/items\/([a-z0-9_-]+)\/([a-f0-9]{64})\/(archive|restore|bundle|cover|icon|feedback|delivery\/[a-f0-9]{64}|api\/.*)$/.exec(
+    /^\/v1\/items\/([a-z0-9_-]+)\/([a-f0-9]{64})\/(archive|restore|bundle|cover|icon|api\/.*)$/.exec(
       req.url,
     );
   if (!match) {
@@ -74,9 +74,6 @@ export async function phone(
     throw new RequestError('Archived app.', 410);
   }
   if (req.method === 'GET') {
-    if (resource.startsWith('delivery/')) {
-      return send(200, db.delivery(item, resource.slice(9)));
-    }
     if (resource === 'bundle') {
       return asset(item, 'bundle');
     }
@@ -95,20 +92,6 @@ export async function phone(
     }
     if (resource.startsWith('api/')) {
       return await proxy(item, '/' + resource);
-    }
-  }
-  if (resource === 'feedback' && ['mockup', 'report'].includes(item.kind)) {
-    if (req.method === 'GET') {
-      const data = db.draft(item);
-      return send(data ? 200 : 204, data || '');
-    }
-    if (req.method === 'PUT' || req.method === 'POST') {
-      const key = req.headers['idempotency-key'];
-      const target = req.headers['x-gleam-target'];
-      if (Array.isArray(key) || Array.isArray(target)) {
-        throw new RequestError('Invalid feedback headers.');
-      }
-      return send(200, db.save(item, await json(), req.method === 'POST', key, target));
     }
   }
   throw new RequestError('Method not allowed.', 405);

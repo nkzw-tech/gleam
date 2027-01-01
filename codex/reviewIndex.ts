@@ -80,7 +80,7 @@ export class ReviewIndex {
       );
       CREATE INDEX IF NOT EXISTS review_path ON reviews(path);
       CREATE TABLE IF NOT EXISTS phone_inputs(
-        thread TEXT, client TEXT, app TEXT, app_revision TEXT, review TEXT, revision TEXT,
+        thread TEXT, client TEXT, app TEXT, app_revision TEXT,
         PRIMARY KEY(thread,client)
       ) STRICT;
       CREATE TABLE IF NOT EXISTS dismissed(thread TEXT, path TEXT, revision TEXT, PRIMARY KEY(thread,path));
@@ -122,30 +122,18 @@ export class ReviewIndex {
   // The desktop can own the Codex writer when the phone enqueues a message.
   // Save the exact authenticated routing metadata before dispatch, even if
   // Codex starts the turn immediately or after the relay has disconnected.
-  sharePhoneInput(
-    thread: string,
-    client: string,
-    { app, submission }: Pick<ToolScope, 'app' | 'submission'>,
-  ) {
-    if (!app && !submission) {
+  sharePhoneInput(thread: string, client: string, { app }: Pick<ToolScope, 'app'>) {
+    if (!app) {
       return;
     }
-    if (
-      !/^gleam-[a-f0-9]{64}$/.test(client) ||
-      (submission && client !== 'gleam-' + submission.receipt)
-    ) {
+    if (!/^gleam-[a-f0-9]{64}$/.test(client)) {
       throw Error('Invalid phone message.');
     }
     this.db
-      .prepare('INSERT OR IGNORE INTO phone_inputs VALUES(?, ?, ?, ?, ?, ?)')
-      .run(
-        thread,
-        client,
-        app?.id ?? null,
-        app?.revision ?? null,
-        submission?.id ?? null,
-        submission?.revision ?? null,
-      );
+      .prepare(
+        'INSERT OR IGNORE INTO phone_inputs(thread,client,app,app_revision) VALUES(?, ?, ?, ?)',
+      )
+      .run(thread, client, app.id, app.revision ?? null);
   }
 
   phoneScope(thread: string, client: string): ToolScope {
@@ -161,13 +149,6 @@ export class ReviewIndex {
         scope.app = {
           id: String(row.app),
           revision: row.app_revision ? String(row.app_revision) : undefined,
-        };
-      }
-      if (row?.review && row.revision) {
-        scope.submission = {
-          id: String(row.review),
-          receipt: client.slice('gleam-'.length),
-          revision: String(row.revision),
         };
       }
       scope.reviews = this.tokens(thread);

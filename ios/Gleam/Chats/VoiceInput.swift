@@ -113,6 +113,7 @@ final class VoiceInput {
     private(set) var phase = Phase.idle
     private(set) var preview = ""
     var problem: String?
+    private(set) var missed = 0
     private var engine: AVAudioEngine?
     private var continuation: AsyncStream<AVAudioPCMBuffer>.Continuation?
     private var task: Task<Void, Never>?
@@ -152,6 +153,8 @@ final class VoiceInput {
                 }
                 try Task.checkCancellation()
                 guard !preview.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw VoiceError.empty }
+            } catch VoiceError.empty {
+                if !Task.isCancelled { missed += 1 }
             } catch {
                 if !Task.isCancelled { problem = error.localizedDescription }
             }

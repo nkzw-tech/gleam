@@ -73,6 +73,8 @@ Each build copies Apollo’s design, mockup and report skills into the bundle. G
 
 Each file runs on its own loopback origin in a sandboxed frame without the desktop bridge. Expanding the frame retains the current interaction. External browser previews use the same local server while Gleam is running. Apollo writes mockup decisions beside the HTML. Apply choices sends the continuation to the active agent. Saving a choice by itself does not start a turn.
 
+With a paired relay, expand a report or mockup and choose **Add to Apps** to save that version on your configured host. Open it from Apps on iPhone to use it offline or return to the original chat. Mockup choices stay in sync with the same review.
+
 See [how Gleam fits together](ARCHITECTURE.md) for the path from a local review to a queued reply and back to Codex.
 
 ## Development

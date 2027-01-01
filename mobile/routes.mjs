@@ -1,4 +1,4 @@
-// Reviews use local routes. Direct messages require a separately paired key.
+// App origins and turn context stay on the paired Mac.
 import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -27,8 +27,8 @@ export class Routes {
       CREATE TABLE IF NOT EXISTS app_chats (
         app TEXT PRIMARY KEY, thread TEXT NOT NULL
       ) STRICT;
-      CREATE TABLE IF NOT EXISTS turn_inputs (
-        client_id TEXT PRIMARY KEY, thread TEXT NOT NULL, kind TEXT NOT NULL, id TEXT NOT NULL, revision TEXT NOT NULL
+      CREATE TABLE IF NOT EXISTS app_inputs (
+        client_id TEXT PRIMARY KEY, thread TEXT NOT NULL, id TEXT NOT NULL, revision TEXT NOT NULL
       ) STRICT;
       CREATE TABLE IF NOT EXISTS fast_models (
         thread TEXT PRIMARY KEY, model TEXT NOT NULL
@@ -40,7 +40,7 @@ export class Routes {
   /** @param {Pick<import("./contracts.ts").Item,"id"|"kind"|"revision">} options @param {string} thread */
   register({ id, kind, revision }, thread) {
     if (
-      !['report', 'mockup'].includes(kind) ||
+      !['web', 'native'].includes(kind) ||
       !validID.test(id) ||
       !hash.test(revision) ||
       !threadId.test(thread)
@@ -49,17 +49,6 @@ export class Routes {
     }
     this.db.prepare('INSERT OR IGNORE INTO routes VALUES(?,?,?)').run(id, revision, thread);
     return true;
-  }
-  /** @param {import("./contracts.ts").Delivery} options */
-  allows({ id, receipt, revision, thread }) {
-    return (
-      validID.test(id) &&
-      hash.test(revision) &&
-      threadId.test(thread) &&
-      hash.test(receipt) &&
-      this.db.prepare('SELECT thread FROM routes WHERE id=? AND revision=?').get(id, revision)
-        ?.thread === thread
-    );
   }
   // thread/list omits service tier. Keep the last confirmed priority model.
   fastModels() {
@@ -99,36 +88,32 @@ export class Routes {
     return this.db.prepare('SELECT thread FROM new_chats WHERE receipt=?').get(receipt)?.thread;
   }
   // Keep immutable metadata for Codex's queue without storing the prompt or feedback.
-  /** @param {string} thread @param {string} clientId @param {'app'|'feedback'} kind @param {string} id @param {string} revision */
-  registerInput(thread, clientId, kind, id, revision) {
+  /** @param {string} thread @param {string} clientId @param {string} id @param {string} revision */
+  registerInput(thread, clientId, id, revision) {
     this.db
-      .prepare('INSERT OR IGNORE INTO turn_inputs VALUES(?,?,?,?,?)')
-      .run(clientId, thread, kind, id, revision);
+      .prepare('INSERT OR IGNORE INTO app_inputs VALUES(?,?,?,?)')
+      .run(clientId, thread, id, revision);
   }
   /** @param {string} thread @param {string} [clientId] */
   turnContext(thread, clientId) {
-    const row = clientId
-      ? this.db
-          .prepare('SELECT * FROM turn_inputs WHERE thread=? AND client_id=?')
-          .get(thread, clientId)
-      : undefined;
-    const app = this.db.prepare('SELECT app FROM app_chats WHERE thread=?').get(thread)?.app;
+    const row =
+      clientId &&
+      this.db
+        .prepare('SELECT id,revision FROM app_inputs WHERE thread=? AND client_id=?')
+        .get(thread, clientId);
+    const app = row
+      ? row.id
+      : this.db.prepare('SELECT app FROM app_chats WHERE thread=?').get(thread)?.app;
     return {
-      app: app
-        ? {
-            id: String(app),
-            revision: row?.kind === 'app' && row.id === app ? String(row.revision) : undefined,
-          }
-        : undefined,
-      submission:
-        row?.kind === 'feedback' && clientId
-          ? {
-              id: String(row.id),
-              receipt: clientId.slice('gleam-'.length),
-              revision: String(row.revision),
-            }
-          : undefined,
+      app: app ? { id: String(app), revision: row ? String(row.revision) : undefined } : undefined,
     };
+  }
+  /** @param {string} thread @param {string} revision */
+  sourceApp(thread, revision) {
+    const row = this.db
+      .prepare('SELECT id FROM routes WHERE thread=? AND revision=?')
+      .get(thread, revision);
+    return row ? String(row.id) : undefined;
   }
   appChats() {
     return Object.fromEntries(

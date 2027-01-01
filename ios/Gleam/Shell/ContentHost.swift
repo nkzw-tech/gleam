@@ -5,64 +5,28 @@ import SwiftUI
 struct ContentHost: View {
     @Environment(GleamStore.self) private var store
     @Environment(AppPool.self) private var pool
-    let item: GleamItem
+    let item: GleamApp
     @AppStorage("gleam.bottomAccent") private var accent = GleamAccent.purple
-    @State private var agent: GleamItem?
+    @State private var agent: GleamApp?
     var active = true
     var pinned = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var update = 0
     @State private var fullChat = false
-    @State private var ready: GleamItem?
-    @State private var problem: String?
-    @State private var feedbackSheet = false
-
     var body: some View {
         Group {
-            if item.isApp {
-                if active {
-                    AppDisplay(item: item, update: update, openChat: openChat, interactive: agent == nil)
-                } else {
-                    Color.clear
-                }
-            } else if let ready {
-                WebAppView(directory: store.disk.directory(ready), appID: ready.id,
-                           revision: ready.revision, kind: ready.kind, installation: ready.installation,
-                           feedback: store.feedback[ready.key].flatMap { $0.discarded == true ? nil : $0.body },
-                           onFeedback: { store.edit(ready, data: $0) })
-                    .id(ready.key)
-                    .ignoresSafeArea(.container, edges: .bottom)
-            } else if let problem {
-                ContentUnavailableView {
-                    Label("Couldn’t open \(item.title)", systemImage: "icloud.slash")
-                } description: {
-                    Text(problem)
-                } actions: {
-                    Button("Try again") { Task { await load() } }
-                }
+            if active {
+                AppDisplay(item: item, update: update, openChat: openChat, interactive: agent == nil)
             } else {
-                ProgressView()
+                Color.clear
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(GleamBackground())
         .navigationTitle(item.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .tabBar)
-        .toolbar(item.isApp ? .hidden : .visible, for: .navigationBar)
-        .toolbar {
-            if let ready, ready.acceptsFeedback {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        feedbackSheet = true
-                    } label: {
-                        Image(systemName: ready.kind == "report" ? "bubble.and.pencil" : "paperplane")
-                    }
-                    .accessibilityLabel("Review feedback")
-                }
-            }
-        }
+        .toolbar(.hidden, for: .navigationBar)
         .onChange(of: latest.key) {
             // A live app may contain unsaved edits. Only swap automatically behind chat.
             if active && (agent != nil || !pool.open.contains(item.id)) { update += 1 }
@@ -71,7 +35,7 @@ struct ContentHost: View {
             if agent != nil { prepareUpdate() }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
-            if item.isApp && !immersive { controls }
+            if !immersive { controls }
         }
         .overlay(alignment: .top) {
             if immersive { controls }
@@ -94,28 +58,6 @@ struct ContentHost: View {
         }
         .animation(reduced ? nil : .snappy(duration:0.23),value:agent != nil)
         .animation(reduced ? nil : .snappy(duration:0.2),value:fullChat)
-        .sheet(isPresented: $feedbackSheet) {
-            if let ready { FeedbackSheet(item: ready) }
-        }
-        .overlay(alignment: .top) {
-            // A review's decisions are scoped to its exact revision. Never silently
-            // redirect input from a cached review into a newer one.
-            if let ready, ready.acceptsFeedback, item.key != ready.key {
-                Button {
-                    Task { await load(force: true) }
-                } label: {
-                    Label(problem == nil ? "Earlier review · Open latest" : "Update failed · Retry",
-                          systemImage: "arrow.clockwise")
-                        .font(.subheadline.weight(.medium))
-                }
-                .disabled(store.transferring.contains(item.key))
-                .buttonStyle(.glass)
-                .padding(.top, 8)
-            }
-        }
-        .task {
-            if item.acceptsFeedback, ready == nil { await load() }
-        }
     }
 
     private var immersive: Bool { pool.apps[item.id]?.immersive == true }
@@ -163,11 +105,11 @@ struct ContentHost: View {
         .animation(reduced ? nil : .easeOut(duration: 0.15), value: compact)
     }
 
-    private var latest: GleamItem {
-        store.library.items.first { $0.id == item.id && $0.isApp } ?? item
+    private var latest: GleamApp {
+        store.library.items.first { $0.id == item.id } ?? item
     }
 
-    private func openChat(_ app: GleamItem) {
+    private func openChat(_ app: GleamApp) {
         fullChat = false
         agent = app
     }
@@ -205,36 +147,12 @@ struct ContentHost: View {
         pool.show(installed, disk: store.disk)
     }
 
-    private func load(force: Bool = false) async {
-        problem = nil
-        let target: GleamItem
-        if store.disk.hasFiles(item) {
-            target = item
-            if target.acceptsFeedback { await store.loadFeedback(target) }
-        } else if !force, let cached = store.library.installed[item.id], cached.kind == item.kind {
-            target = cached
-            if target.acceptsFeedback { await store.loadFeedback(target) }
-        } else if await store.download(item) {
-            target = item
-        } else {
-            problem = store.downloadErrors[item.key] ?? "Download this item when you’re back online."
-            return
-        }
-        if Task.isCancelled { return }
-        if ready?.key != target.key, ready != nil {
-            ready = nil
-            await Task.yield()
-        }
-        guard !Task.isCancelled else { return }
-        ready = target
-        store.markViewed(target)
-    }
 }
 
 private struct AppChat: View {
     @Environment(GleamStore.self) private var store
     @Environment(\.dismiss) private var dismiss
-    let app: GleamItem
+    let app: GleamApp
     @Environment(AppPool.self) private var pool
     @Environment(\.scenePhase) private var phase
     let initial: Conversation
@@ -293,21 +211,17 @@ private struct AppChat: View {
     }
 }
 
-struct FeedbackSheet: View {
+struct DraftEditor: View {
     @Environment(GleamStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @FocusState private var focus: Bool
     @State private var selected: Conversation?
     @State private var choosing = false
     @State private var detent = PresentationDetent.medium
-    let item: GleamItem
+    let item: PromptTarget
 
-    private var draft: GleamFeedback? { store.feedback[item.key] }
+    private var draft: ChatDraft? { store.chatDrafts[item.key] }
     private var recipient: Conversation? { selected ?? draft?.recipient ?? store.originalChat(item) }
-    private var editable: Bool {
-        item.kind != "mockup" || (draft != nil && draft?.discarded != true)
-    }
-
     var body: some View {
         NavigationStack {
             Form {
@@ -337,40 +251,31 @@ struct FeedbackSheet: View {
                     .disabled(draft?.queued != nil)
                 }
                 Section {
-                    if !item.direct { Text(item.title).font(.headline) }
-                    if editable {
-                        if let draft, !draft.references.isEmpty, let thread = item.threadID {
-                            ReferenceStrip(references: draft.references, thread: thread) { id in
-                                store.updateReferences(item, removing: id)
-                            }.disabled(draft.queued != nil)
-                        }
-                        TextField(ChatDetail.messagePlaceholder, text: Binding(
-                            get: { draft?.message ?? "" },
-                            set: {
-                                store.editMessage(item, text: $0)
-                                if let selected { store.address(item, to: selected) }
-                            }
-                        ), axis: .vertical)
-                        .lineLimit(3...12)
-                        .focused($focus)
-                        .accessibilityIdentifier("agent-message")
-                        .disabled(draft?.queued != nil)
-                        if draft?.overLimit == true {
-                            Text("Keep the message and references under 32 KB.").foregroundStyle(.secondary)
-                        }
-                    } else {
-                        Text("Choose a design or leave a comment in the review.")
-                            .foregroundStyle(.secondary)
+                    if let draft, !draft.references.isEmpty {
+                        ReferenceStrip(references: draft.references, thread: item.threadID) { id in
+                            store.updateReferences(item, removing: id)
+                        }.disabled(draft.queued != nil)
                     }
-                }
-                if let draft, !draft.choices.isEmpty {
-                    Section("Review") { Text(draft.choices).textSelection(.enabled) }
+                    TextField(ChatDetail.messagePlaceholder, text: Binding(
+                        get: { draft?.message ?? "" },
+                        set: {
+                            store.editMessage(item, text: $0)
+                            if let selected { store.address(item, to: selected) }
+                        }
+                    ), axis: .vertical)
+                    .lineLimit(3...12)
+                    .focused($focus)
+                    .accessibilityIdentifier("agent-message")
+                    .disabled(draft?.queued != nil)
+                    if draft?.overLimit == true {
+                        Text("Keep the message and references under 32 KB.").foregroundStyle(.secondary)
+                    }
                 }
                 if let draft, draft.queued != nil || draft.sent {
                     Section { DeliveryLabel(draft: draft) }
                 }
             }
-            .navigationTitle(item.direct ? "Message" : "Feedback")
+            .navigationTitle("Message")
             .navigationDestination(isPresented: $choosing) {
                 ConversationPicker(selected: recipient) { chat in
                     selected = chat
@@ -378,7 +283,6 @@ struct FeedbackSheet: View {
                     choosing = false
                 }
             }
-            .task { if !item.direct { await store.loadThreads() } }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -392,7 +296,7 @@ struct FeedbackSheet: View {
                     .disabled(draft?.canSend != true || recipient == nil)
                 }
             }
-            .onAppear { focus = editable && item.kind != "mockup" }
+            .onAppear { focus = true }
         }
         .presentationDetents([.medium, .large], selection: $detent)
         .presentationDragIndicator(.visible)

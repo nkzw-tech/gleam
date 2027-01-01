@@ -458,7 +458,6 @@ trust_level = "trusted"
       const [review] = shared.tokens(threadId);
       shared.sharePhoneInput(threadId, clientUserMessageId, {
         app: { id: 'packing', revision },
-        submission: { id: 'demo', receipt, revision },
       });
       tools.push(
         { input: {}, name: 'gleam_feedback' },
@@ -493,10 +492,6 @@ trust_level = "trusted"
         JSON.parse(completed.items.find((item) => item.tool === tool).contentItems[0].text);
       assert.deepEqual(result('gleam_app').app, { id: 'packing', revision });
       assert.deepEqual(result('gleam_feedback').reviews, [review]);
-      assert.equal(
-        result('gleam_feedback').submission.command,
-        `gleam feedback demo --revision ${revision} --receipt ${receipt}`,
-      );
       const read = () =>
         writer.evaluate((threadId) => window.gleam.codex('read', { threadId }), threadId);
       assert.equal((await read()).blocker, 'Waiting for review');

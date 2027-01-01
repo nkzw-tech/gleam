@@ -72,6 +72,7 @@ try {
     'live.mjs',
     'local.mjs',
     'messages.mjs',
+    'uploads.mjs',
     'parts.mjs',
     'phone-links.mjs',
     'phone.mjs',

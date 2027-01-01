@@ -73,7 +73,7 @@ const server = createServer((socket) => {
           params.folders = [workspace];
         }
       }
-      if (workspace && method === 'usage') {
+      if (method === 'usage') {
         void discoverUsage(binary).then((result) =>
           socket.write(JSON.stringify({ id, result }) + '\n'),
         );

@@ -73,8 +73,8 @@ final class NativeSession: ObservableObject {
 
 struct NativeAppView: View {
     @ObservedObject var session: NativeSession
-    let item: GleamItem
-    let openChat: ((GleamItem) -> Void)?
+    let item: GleamApp
+    let openChat: ((GleamApp) -> Void)?
     @Environment(GleamStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 

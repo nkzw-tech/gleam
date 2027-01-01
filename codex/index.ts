@@ -45,7 +45,7 @@ import { question, sideQuestion, sideReply, type PendingQuestion } from './reque
 import { readReviewPage, type ReviewIndex } from './reviewIndex.ts';
 import { runner } from './runner.ts';
 import { AppServer, type ID } from './transport.ts';
-import { usage, type Limits, type UsageResponse } from './usage.ts';
+import { usage, usageSnapshot, type Limits, type UsageResponse } from './usage.ts';
 
 type Options = {
   binary?: string;
@@ -348,13 +348,7 @@ export class Codex {
     }
     const limits = result.rateLimitsByLimitId?.codex ?? result.rateLimits;
     this.limitId = limits.limitId ?? 'codex';
-    // A live update can arrive for just one window while this read is in flight.
-    const snapshot = usage(limits);
-    this.usage = {
-      primary: before.primary === this.usage.primary ? snapshot.primary : this.usage.primary,
-      secondary:
-        before.secondary === this.usage.secondary ? snapshot.secondary : this.usage.secondary,
-    };
+    this.usage = usageSnapshot(limits, before, this.usage);
     this.emit({ type: 'usage', usage: this.usage });
   }
   private notify(method: string, p: Incoming) {

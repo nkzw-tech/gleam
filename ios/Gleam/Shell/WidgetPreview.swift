@@ -14,7 +14,7 @@ private enum PreviewSize: String, CaseIterable {
 
 private struct WidgetPreview: View {
     let app: WidgetApp
-    var key = "main"
+    var key: String? = "main"
     var pending: [WidgetEdit] = []
     var edit: ((WidgetEdit) -> Void)?
     var expanded: (() -> Void)?
@@ -107,8 +107,8 @@ private struct WidgetInstructions: View {
             VStack(alignment: .leading, spacing: 20) {
                 Label("Touch and hold an empty area on your Home Screen.", systemImage: "hand.tap")
                 Label("Tap Edit, then Add Widget and find Gleam.", systemImage: "plus")
-                Label("Add Gleam apps in your preferred size.", systemImage: "rectangle.grid.1x2")
-                Label("Touch and hold the widget, tap Edit Widget and choose **\(title)**.", systemImage: "checkmark")
+                Label("Add **Gleam apps** in your preferred size and tap **Done**.", systemImage: "rectangle.grid.1x2")
+                Label("Touch and hold the widget, tap **Edit Widget** and choose **\(title)**.", systemImage: "checkmark")
             }
             .labelStyle(.titleAndIcon).padding(24)
             .navigationTitle("Add to Home Screen").navigationBarTitleDisplayMode(.inline)
@@ -140,22 +140,33 @@ struct ManageWidgets: View {
                     }
                 }
             }
-            ForEach(apps) { app in
+            ForEach(apps.filter { !$0.tiles.isEmpty }) { app in
                 Section(app.name) {
                     AppWidgetLinks(app: app)
                 }
             }
+            if !apps.isEmpty {
+                Section("App shortcuts") {
+                    ForEach(apps) { app in
+                        WidgetLink(app: app, key: nil)
+                            .accessibilityIdentifier("widget-shortcut-\(app.name)")
+                    }
+                }
+            }
         }
         .navigationTitle("Widgets")
-        .task { reload() }
+        .task { await reload() }
         .refreshable {
             for item in widgets.saved { await widgets.fetch(item.handle, thread: item.thread, store: store, force: true) }
-            reload()
+            await reload()
         }
     }
 
-    private func reload() {
-        apps = WidgetCatalog.read().filter { $0.standalone != true && !$0.tiles.isEmpty }
+    private func reload() async {
+        do {
+            try await WidgetPublisher.shared.sync(WidgetIndex(store))
+            apps = WidgetCatalog.read().filter { $0.standalone != true }
+        } catch { store.operationError = error.localizedDescription }
     }
 }
 
@@ -172,10 +183,11 @@ struct AppWidgetLinks: View {
 private struct WidgetLink: View {
     @Environment(GleamStore.self) private var store
     let app: WidgetApp
-    let key: String
+    let key: String?
 
     var body: some View {
-        let name = app.standalone == true ? app.name : app.tiles[key]?.title ?? app.name
+        let name = app.standalone == true ? app.name : key.flatMap { app.tiles[$0]?.title } ?? app.name
+        let id = app.choiceID(key)
         return NavigationLink {
             if let item = store.chatWidgets.saved.first(where: { $0.id == app.id }) {
                 ScrollView {
@@ -185,25 +197,47 @@ private struct WidgetLink: View {
                 WidgetExample(app: app, key: key, title: name)
             }
         } label: {
-            Label(name, systemImage: app.icon)
+            HStack {
+                Label(name, systemImage: app.icon)
+                if store.library.hiddenWidgetIDs?.contains(id) == true {
+                    Spacer()
+                    Image(systemName: "eye.slash").foregroundStyle(.secondary)
+                        .accessibilityLabel("Hidden from picker")
+                }
+            }
+        }
+        .swipeActions {
+            if app.standalone != true { PickerVisibility(id: id) }
+        }
+    }
+}
+
+private struct PickerVisibility: View {
+    @Environment(GleamStore.self) private var store
+    let id: String
+
+    var body: some View {
+        let hidden = store.library.hiddenWidgetIDs?.contains(id) == true
+        Button(hidden ? "Show in picker" : "Hide from picker", systemImage: hidden ? "eye" : "eye.slash") {
+            store.setWidgetHidden(!hidden, id: id)
         }
     }
 }
 
 private struct WidgetExample: View {
     let app: WidgetApp
-    let key: String
+    let key: String?
     let title: String
     @State private var instructions = false
     @State private var pending = [WidgetEdit]()
     @Environment(GleamStore.self) private var store
 
     var body: some View {
-        let scope = app.id + "/" + key
+        let scope = app.choiceID(key)
         ScrollView {
             VStack(spacing: 20) {
                 WidgetPreview(app: app, key: key, pending: pending, edit: { edit in
-                    guard let control = app.tiles[key]?.controls?.first(where: { $0.key == edit.key }) else { return }
+                    guard let key, let control = app.tiles[key]?.controls?.first(where: { $0.key == edit.key }) else { return }
                     Task {
                         do {
                             _ = try await ChangeWidget(scope, control: control, value: edit.value).perform()
@@ -212,8 +246,13 @@ private struct WidgetExample: View {
                         } catch { store.operationError = error.localizedDescription }
                     }
                 }).onAppear { pending = WidgetActions.pending(scope) }
-                Button("Add to Home Screen", systemImage: "plus.square.on.square") { instructions = true }
-                    .buttonStyle(.glass)
+                if store.library.hiddenWidgetIDs?.contains(scope) != true {
+                    Button("Add to Home Screen", systemImage: "plus.square.on.square") { instructions = true }
+                        .buttonStyle(.glass)
+                }
+                if app.standalone != true {
+                    PickerVisibility(id: scope)
+                }
             }.padding(20)
         }
         .navigationTitle(title).navigationBarTitleDisplayMode(.inline)

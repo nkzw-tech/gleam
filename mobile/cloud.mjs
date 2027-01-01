@@ -1,6 +1,6 @@
 import { Buffer } from 'node:buffer';
 import { timingSafeEqual } from 'node:crypto';
-import { maxFeedbackBytes, RequestError, privateHeaders, validID } from './catalog.mjs';
+import { maxRequestBytes, RequestError, privateHeaders, validID } from './catalog.mjs';
 
 /** @param {Request} request @param {Record<string,unknown>} env */
 export function authorize(request, env) {
@@ -44,7 +44,7 @@ export function failure(error) {
 }
 
 /** @param {Request} req */
-export async function json(req, limit = maxFeedbackBytes) {
+export async function json(req, limit = maxRequestBytes) {
   if (!/^application\/json(?:;|$)/i.test(req.headers.get('content-type') || '')) {
     throw new RequestError('Expected JSON.', 415);
   }

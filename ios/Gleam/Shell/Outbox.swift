@@ -2,7 +2,7 @@ import SwiftUI
 
 struct DeliveryLabel: View {
     @Environment(GleamStore.self) private var store
-    let draft: GleamFeedback
+    let draft: ChatDraft
     var turnId: String?
     @State private var steering = false
 
@@ -18,7 +18,7 @@ struct DeliveryLabel: View {
     var body: some View {
         Group {
             if draft.queued != nil {
-                Label(draft.draft ? "Earlier feedback queued" : "Queued on iPhone", systemImage: "clock")
+                Label(draft.draft ? "Earlier message queued" : "Queued on iPhone", systemImage: "clock")
             } else if draft.sent {
                 switch draft.delivery {
                 case .started:
@@ -26,8 +26,8 @@ struct DeliveryLabel: View {
                 case .rejected:
                     Label("Couldn’t send", systemImage: "exclamationmark.circle")
                 case .queued:
+                    let thread = draft.deliveredRecipient?.id ?? draft.item.threadID
                     if !store.readOnly, let receipt = draft.receipt,
-                       let thread = draft.deliveredRecipient?.id ?? store.originalChat(draft.item)?.id,
                        UUID(uuidString: thread) != nil, store.library.capabilities(for: thread)?.steer != false {
                         Button {
                             guard !steering else { return }
@@ -72,35 +72,11 @@ struct DeliveryLabel: View {
     }
 }
 
-struct SentMessages: View {
-    @Environment(GleamStore.self) private var store
-
-    var body: some View {
-        ScrollView {
-            LazyVStack(spacing: 16) {
-                if store.sent.isEmpty {
-                    ContentUnavailableView("No sent messages", systemImage: "archivebox")
-                }
-                ForEach(store.sent, id: \.receipt) { entry in
-                    MessageCard(draft: entry, editing: .constant(nil), open: .constant(nil))
-                }
-            }
-            .padding(18)
-            .frame(maxWidth: 680)
-            .frame(maxWidth: .infinity)
-        }
-        .background(GleamBackground())
-        .navigationTitle("Sent messages")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.visible, for: .navigationBar)
-    }
-}
-
 struct MessageCard: View {
     @Environment(GleamStore.self) private var store
-    let draft: GleamFeedback
-    @Binding var editing: GleamItem?
-    @Binding var open: GleamItem?
+    let draft: ChatDraft
+    let summary: String
+    @Binding var editing: PromptTarget?
     @State private var deleting = false
     @State private var stopRetrying = false
     @State private var expanded = false
@@ -108,25 +84,17 @@ struct MessageCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
-                AppIcon(item: draft.item, size: 40)
+                Image(systemName: "bubble.left.and.text.bubble.right.fill")
+                    .font(.title2).foregroundStyle(.secondary).frame(width: 40, height: 40)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(draft.item.direct ? draft.recipient?.title ?? draft.item.title : draft.item.title)
-                        .font(.headline).lineLimit(2)
-                    if let chat = draft.recipient ?? store.originalChat(draft.item) {
-                        let name = draft.item.direct ? chat.project : chat.title
-                        if !name.isEmpty { Text(name).font(.subheadline).foregroundStyle(.secondary).lineLimit(1) }
-                    }
+                    let chat = draft.recipient ?? store.originalChat(draft.item)
+                    Text(chat.title).font(.headline).lineLimit(2)
+                    if !chat.project.isEmpty { Text(chat.project).font(.subheadline).foregroundStyle(.secondary).lineLimit(1) }
                     Text(draft.modified, format: .relative(presentation: .named))
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Menu {
-                    if draft.sent && draft.delivery == .rejected {
-                        Button("Copy message", systemImage: "doc.on.doc") { UIPasteboard.general.string = draft.summary }
-                    }
-                    if !draft.sent && draft.item.kind == "mockup" {
-                        Button("Open review", systemImage: "doc.text.magnifyingglass") { open = draft.item }
-                    }
                     if draft.queued != nil {
                         Button("Edit", systemImage: "pencil") { stopRetrying = true }
                             .disabled(store.sending.contains(draft.id))
@@ -144,20 +112,20 @@ struct MessageCard: View {
                 } message: {
                     Text("If Gleam already received the original, it may still reach Codex.")
                 }
-                .confirmationDialog(draft.sent ? "Delete from archive?" : "Delete this message?",
+                .confirmationDialog("Delete this message?",
                                     isPresented: $deleting, titleVisibility: .visible) {
                     Button("Delete", role: .destructive) { store.remove(draft) }
                 } message: {
-                    if draft.sent || draft.queued != nil {
+                    if draft.queued != nil {
                         Text("This removes the local copy. It can’t recall a message already received by Gleam.")
                     }
                 }
             }
             Button {
-                if draft.sent || draft.queued != nil { expanded.toggle() }
+                if draft.queued != nil { expanded.toggle() }
                 else { editing = draft.item }
             } label: {
-                Text(draft.summary)
+                Text(summary)
                     .font(.subheadline).lineLimit(expanded ? nil : 6)
                     .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
             }
@@ -168,11 +136,11 @@ struct MessageCard: View {
                 if draft.queued != nil {
                     if store.sending.contains(draft.id) { Image(systemName: "arrow.up.circle").accessibilityLabel("Sending") }
                     else { Button("Retry") { store.flush(draft.id) }.buttonStyle(.glass) }
-                } else if !draft.sent {
+                } else {
                     Button("Edit") { editing = draft.item }.buttonStyle(.glass)
                 }
             }
-            if !draft.sent, let error = store.deliveryErrors[draft.id] {
+            if let error = store.deliveryErrors[draft.id] {
                 Text(error).font(.footnote).foregroundStyle(.secondary)
             }
         }

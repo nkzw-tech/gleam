@@ -132,6 +132,14 @@ test('only a complete scheduled notification becomes a Markdown answer', () => {
   for (let i = 1; i < notification.length; i++) {
     assert.equal(answerText(notification.slice(0, i), undefined, true), '');
   }
+  const silent = notification.replace('NOTIFY', 'DONT_NOTIFY');
+  assert.equal(answerText(silent, 'final_answer'), '');
+  assert.equal(answerText('  ' + silent + '\n'), '');
+  assert.equal(answerText(silent.replace('<message>' + body + '</message>', '')), '');
+  for (let i = 1; i <= silent.length; i++) {
+    assert.equal(answerText(silent.slice(0, i), undefined, true), '');
+  }
+  assert.equal(answerText(silent, 'commentary'), silent);
   assert.equal(answerText(notification, 'commentary'), notification);
   assert.equal(
     toItem(
@@ -147,6 +155,10 @@ test('only a complete scheduled notification becomes a Markdown answer', () => {
     '~~~\n' + notification + '\n~~~',
     notification + '\nMore',
     notification.slice(0, -1),
+    silent.slice(0, -1),
+    silent + notification,
+    'Example: ' + silent,
+    silent.replace('DONT_NOTIFY', 'UNKNOWN'),
   ]) {
     assert.equal(answerText(example), example);
   }

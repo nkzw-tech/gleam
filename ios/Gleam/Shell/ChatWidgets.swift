@@ -135,10 +135,10 @@ struct SavedWidget: Codable, Identifiable, Equatable {
 
     func activity(_ store: GleamStore) -> WidgetApp {
         let chats = store.library.conversations ?? []
-        let index = ChatHomeIndex(store)
+        let index = store.chatHomeIndex
         let working = chats.filter { $0.active == true && !$0.needsReply }.count
         let waiting = chats.filter { $0.needsReply || $0.blocker != nil }.count
-        let reviews = index.reviews.count + index.standalone.count
+        let reviews = index.reviews.count
         let tile = Tile(type: .list, title: "Gleam", value: "\(waiting) waiting",
                         labels: ["Working", "Need input", "To review"],
                         values: [Double(working), Double(waiting), Double(reviews)])

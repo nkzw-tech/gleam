@@ -61,7 +61,7 @@ gleam skills
 test -f "$CODEX_HOME/skills/gleam/SKILL.md"
 test -f "$CODEX_HOME/skills/visualize/SKILL.md"
 echo '<h1>Report</h1>' > report.html
-gleam publish report.html --id fixture --kind report
+gleam publish report.html --id fixture --kind web
 gleam list | grep '"id": "fixture"'
 cd "$tmp"/cli/*/mobile
 # Load the installed relay and its Fate runtime outside the checkout.

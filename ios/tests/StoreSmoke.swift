@@ -9,7 +9,7 @@ enum Pairing {
 
 @main @MainActor
 private enum StoreSmoke {
-    static func awaitDelivery(_ app: GleamStore, _ report: GleamItem) async throws {
+    static func awaitDelivery(_ app: GleamStore, _ report: PromptTarget) async throws {
         for _ in 0..<200 {
             if !app.sending.contains(report.key) { return }
             try await Task.sleep(for: .milliseconds(25))
@@ -28,7 +28,9 @@ private enum StoreSmoke {
         await restored.restoreCache()
         precondition(restored.items == timeline.items && restored.cursor == "older")
         if !observer {
-            await timeline.reload(earlier: true)
+            await timeline.prefetchHistory()
+            precondition(timeline.items == restored.items && timeline.cursor == "older")
+            await timeline.loadEarlier()
             precondition(timeline.cursor == nil && timeline.active)
             precondition(timeline.sharedQueue.map(\.text) == ["Next"])
             precondition(timeline.items.map(\.text) == ["Earlier", "Where?", "Hello"])
@@ -83,6 +85,30 @@ private enum StoreSmoke {
         await timeline.reload()
         precondition(timeline.requests.isEmpty && timeline.items.count == 2)
         precondition(timeline.items.last?.searchMatch("glacier") != nil)
+
+        // Two readers share their requests. A warm page must not become visible
+        // or move the saved cursor until the user actually reaches it.
+        let initial = timeline.items
+        async let warm: Void = timeline.prefetchHistory()
+        await timeline.prefetchHistory()
+        await warm
+        precondition(timeline.items == initial && timeline.cursor == "first")
+        let restored = ChatTimeline(trace.thread, store: store)
+        await restored.restoreCache()
+        precondition(restored.items == initial && restored.cursor == "first")
+        await timeline.loadEarlier()
+        precondition(timeline.items.first?.text == "first" && timeline.cursor == "second")
+        // Refilling the buffer fails once. This must not take the conversation offline.
+        await timeline.prefetchHistory()
+        precondition(!timeline.historyFailed && !timeline.offline)
+        await timeline.loadEarlier()
+        precondition(timeline.items.first?.text == "second" && timeline.cursor == "third")
+        await timeline.loadEarlier()
+        precondition(timeline.historyFailed && !timeline.offline && timeline.cursor == "third")
+        await timeline.loadEarlier()
+        precondition(!timeline.historyFailed && timeline.cursor == nil)
+        precondition(timeline.items.prefix(3).map(\.text) == ["third", "second", "first"])
+        precondition(timeline.items.suffix(initial.count) == initial[...])
     }
 
     static func typing(_ storage: URL) async throws {
@@ -93,14 +119,19 @@ private enum StoreSmoke {
         store.typePrompt(first, text: "Old")
         store.typePrompt(second, text: "Keep this separate")
         store.typePrompt(first, text: text)
-        precondition(store.feedback.isEmpty)
+        precondition(store.chatDrafts.isEmpty)
+        let empty = store.chatHomeIndex
+        precondition(empty.drafts.isEmpty && store.chatHomeIndex === empty)
         precondition(store.flushPrompt(second))
-        precondition(store.feedback[first.key] == nil)
-        precondition(store.feedback[second.key]?.message == "Keep this separate")
+        let saved = store.chatHomeIndex
+        precondition(saved !== empty && saved.drafts.map(\.id) == [second.key])
+        precondition(saved.summary(saved.drafts[0]) == "Keep this separate")
+        precondition(store.chatDrafts[first.key] == nil)
+        precondition(store.chatDrafts[second.key]?.message == "Keep this separate")
 
         // Pausing also saves new chats that don't yet have a remote thread.
         for _ in 0..<100 {
-            if store.feedback[first.key] != nil { break }
+            if store.chatDrafts[first.key] != nil { break }
             try await Task.sleep(for: .milliseconds(20))
         }
         let reopened = GleamStore(storage: storage, observeNetwork: false)
@@ -115,7 +146,12 @@ private enum StoreSmoke {
         let chat = Conversation(id: thread, title: "Draft", project: "Test", updated: 0)
         let item = chat.draft
         let store = GleamStore(storage: storage, observeNetwork: false)
+        let before = store.chatHomeIndex
         await store.loadThreads()
+        let after = store.chatHomeIndex
+        precondition(before !== after && store.chatHomeIndex === after)
+        precondition(after.groups(.all, query: "").flatMap(\.threads).first?.id == thread)
+        precondition(after.groups(.all, query: "No such thread").isEmpty)
         precondition(store.library.conversations?.first?.id == thread)
         let versioned = ProcessInfo.processInfo.environment["GLEAM_PROTOCOL"] == "1"
         if versioned {
@@ -150,7 +186,7 @@ private enum StoreSmoke {
         let remote = SyncedPrompt(revision: UUID().uuidString, text: "**From desktop**", base: "")
         _ = try await store.api.chat(ChatQuery(thread: thread, promptChange: remote, action: "promptDraft"))
         await store.syncPrompt(item)
-        precondition(store.feedback[item.key]?.message == remote.text)
+        precondition(store.chatDrafts[item.key]?.message == remote.text)
         let line = ChatLine(previews: [.init(id: "local", label: "ridge", kind: "page",
                                                 presentation: "inline", height: 120, searchText: "Hakuba snow depth")], images: nil,
                             id: "one", turnId: "turn", type: "assistant",
@@ -174,14 +210,14 @@ private enum StoreSmoke {
         store.updateReferences(item, adding: reply)
         // Rapid typing stays out of the shared feedback store until a
         // checkpoint. Sync must publish the last character with both references.
-        let saved = store.feedback[item.key]?.modified
+        let saved = store.chatDrafts[item.key]?.modified
         for count in 1...180 {
             store.typePrompt(item, text: String(repeating: "x", count: count))
         }
         store.typePrompt(item, text: "Continue on phone")
         precondition(store.promptText(item) == "Continue on phone")
-        precondition(store.feedback[item.key]?.modified == saved)
-        precondition(store.feedback[item.key]?.references == [reply, picture])
+        precondition(store.chatDrafts[item.key]?.modified == saved)
+        precondition(store.chatDrafts[item.key]?.references == [reply, picture])
         await store.syncPrompt(item)
         let page = try await store.api.chat(ChatQuery(thread: thread, action: "promptDraft"))
         precondition(page.promptDraft?.text == "Continue on phone")
@@ -189,33 +225,33 @@ private enum StoreSmoke {
         _ = try await store.api.chat(ChatQuery(thread: thread, consumeDraft: [sent], action: "promptDraft"))
         let reopened = GleamStore(storage: storage, observeNetwork: false)
         await reopened.syncPrompt(item)
-        precondition(reopened.feedback[item.key]?.message == "")
+        precondition(reopened.chatDrafts[item.key]?.message == "")
         precondition(reopened.localPrompt(thread)?.references == [reply, picture])
-        precondition(reopened.feedback[item.key]?.canSend == false)
+        precondition(reopened.chatDrafts[item.key]?.canSend == false)
         reopened.updateReferences(item, removing: reply.id)
         // A second device clears an older draft during an interruption.
         reopened.editMessage(item, text: "Plan the route")
         await reopened.syncPrompt(item)
-        let previous = reopened.feedback[item.key]!
+        let previous = reopened.chatDrafts[item.key]!
         reopened.typePrompt(item, text: "Plan the route via Kyoto")
         _ = try await store.api.chat(ChatQuery(thread: thread, consumeDraft: previous.promptTokens, action: "promptDraft"))
         await reopened.syncPrompt(item)
         precondition(reopened.localPrompt(thread)?.message == "Plan the route via Kyoto")
-        precondition(reopened.feedback[item.key]?.promptConflict == nil)
+        precondition(reopened.chatDrafts[item.key]?.promptConflict == nil)
         await reopened.syncPrompt(item)
         let synced = try await store.api.chat(ChatQuery(thread: thread, action: "promptDraft"))
         precondition(synced.promptDraft?.text == "Plan the route via Kyoto")
-        let base = reopened.feedback[item.key]!.promptBase!
+        let base = reopened.chatDrafts[item.key]!.promptBase!
         reopened.typePrompt(item, text: "Offline")
         let concurrent = SyncedPrompt(revision: UUID().uuidString, text: "Newer", base: base)
         _ = try await store.api.chat(ChatQuery(thread: thread, promptChange: concurrent, action: "promptDraft"))
         await reopened.syncPrompt(item)
-        precondition(reopened.feedback[item.key]?.promptConflict == "Offline")
-        precondition(reopened.feedback[item.key]?.message == "Newer")
+        precondition(reopened.chatDrafts[item.key]?.promptConflict == "Offline")
+        precondition(reopened.chatDrafts[item.key]?.message == "Newer")
         reopened.restorePrompt(item)
-        precondition(reopened.feedback[item.key]?.message == "Newer\n\nOffline")
+        precondition(reopened.chatDrafts[item.key]?.message == "Newer\n\nOffline")
 
-        precondition(reopened.feedback[item.key]?.references == [picture])
+        precondition(reopened.chatDrafts[item.key]?.references == [picture])
 
         let model = ChatModel(id: "claude:opus", name: "Claude Opus", efforts: ["medium", "high"],
                               defaultEffort: "medium", isDefault: true)
@@ -233,14 +269,31 @@ private enum StoreSmoke {
         precondition(!reopened.send(message))
         reopened.typePrompt(message, text: String(repeating: "a", count: 32768))
         precondition(!reopened.send(message))
+        if ProcessInfo.processInfo.environment["GLEAM_TEST_TITLES"] == "true" {
+            let url = storage.appending(path: "Trip clip.mov")
+            try Data(repeating: 255, count: 4 * PromptFile.chunk + 25).write(to: url)
+            let discarded = Conversation.withoutProject.draft
+            let copy = try PromptFile.stage(url, in: reopened.disk.root)
+            precondition(reopened.updateFiles(discarded, adding: [copy]))
+            let row = reopened.chatDrafts[discarded.key]!
+            precondition(row.message.isEmpty && row.canSend)
+            reopened.remove(row)
+            precondition(!FileManager.default.fileExists(atPath: copy.url(in: reopened.disk.root).path))
+
+            let file = try PromptFile.stage(url, in: reopened.disk.root)
+            precondition(reopened.updateFiles(message, adding: [file]))
+            reopened.updateReferences(message, adding: picture)
+            let resume = GleamStore(storage: storage, observeNetwork: false)
+            precondition(resume.localPrompt("new:unassigned")?.files == [file])
+        }
         reopened.typePrompt(message, text: "Compare the routes")
         precondition(reopened.send(message, choice: model.choice("high")))
         try await awaitDelivery(reopened, message)
-        precondition(reopened.feedback[message.key]?.receipt != nil)
+        precondition(reopened.chatDrafts[message.key]?.receipt != nil, reopened.deliveryErrors[message.key] ?? "Missing receipt")
         precondition(reopened.localPrompt("new:unassigned") == nil)
-        precondition(reopened.sent.first?.references == [reply, picture])
-        precondition(reopened.sent.first?.message == "Compare the routes")
-        let receipt = reopened.feedback[message.key]!.receipt!
+        precondition(reopened.chatDrafts[message.key]?.references == [reply, picture])
+        precondition(reopened.chatDrafts[message.key]?.message == "Compare the routes")
+        let receipt = reopened.chatDrafts[message.key]!.receipt!
         let branchID = reopened.library.conversations?.first?.id
         await reopened.loadThreads()
         if versioned {
@@ -248,26 +301,26 @@ private enum StoreSmoke {
             precondition(reopened.library.conversations?.first?.id == branchID)
             if ProcessInfo.processInfo.environment["GLEAM_TEST_TITLES"] == "true" { precondition(reopened.library.conversations?.first?.title == "Draft 1") }
         }
-        let rejected = reopened.feedback[message.key]!
+        let rejected = reopened.chatDrafts[message.key]!
         precondition(rejected.delivery == .rejected && rejected.entries.last?.state == .rejected)
         let polling = await reopened.checkDelivery(message.key, receipt: receipt)
         precondition(!polling && rejected.delivery?.advancing(to: .received) == .rejected)
         precondition(rejected.delivery?.advancing(to: .queued) == .rejected)
         let restored = GleamStore(storage: storage, observeNetwork: false)
-        precondition(restored.feedback[message.key]?.delivery == .rejected)
+        precondition(restored.chatDrafts[message.key]?.delivery == .rejected)
         restored.reconcileDelivery(ChatDirectory(rejected: [receipt], started: [receipt], threads: [], projects: [], origins: [:]))
-        precondition(restored.feedback[message.key]?.delivery == .started)
+        precondition(restored.chatDrafts[message.key]?.delivery == .started)
         restored.reconcileDelivery(ChatDirectory(rejected: [receipt], threads: [], projects: [], origins: [:]))
-        precondition(restored.feedback[message.key]?.delivery == .started)
+        precondition(restored.chatDrafts[message.key]?.delivery == .started)
         let correction = Conversation.withoutProject.draft
         reopened.editMessage(correction, text: "Next message")
         precondition(!reopened.restoreRejected(rejected, into: correction))
-        precondition(reopened.feedback[correction.key]?.message == "Next message")
+        precondition(reopened.chatDrafts[correction.key]?.message == "Next message")
         reopened.editMessage(correction, text: "")
         precondition(reopened.restoreRejected(rejected, into: correction))
-        precondition(reopened.feedback[correction.key]?.body == rejected.body)
-        precondition(reopened.feedback[correction.key]?.canSend == true)
-        precondition(reopened.feedback[message.key] == nil)
+        precondition(reopened.chatDrafts[correction.key]?.body == rejected.body)
+        precondition(reopened.chatDrafts[correction.key]?.canSend == true)
+        precondition(reopened.chatDrafts[message.key] == nil)
     }
 
     static func main() async throws {
@@ -288,13 +341,14 @@ private enum StoreSmoke {
             _ = await liveChat(thread, store: observer, observer: true)
             return
         }
+        try await checkStorage(storage.appending(path: "migration"))
         try await typing(storage.appending(path: "typing-test"))
         try await prompts(storage.appending(path: "prompt-test"))
         let app = GleamStore(storage: storage, observeNetwork: false)
         await app.refresh()
         precondition(app.library.items.count == 2)
         precondition(app.favorites.map(\.id) == ["checklist"])
-        let report = app.library.items.first { $0.kind == "report" }!
+        let report = app.library.items.first { $0.kind == .web }!
         await app.downloadAll()
         precondition(app.library.items.allSatisfy(app.current))
         precondition(app.disk.hasFiles(report))
@@ -329,11 +383,11 @@ private enum StoreSmoke {
         precondition(shelf.completedChats(directory).isEmpty)
 
         let copies = (1...7).map { index in
-            GleamItem(id: "app-\(index)", title: "Test", subtitle: "", kind: "web",
+            GleamApp(id: "app-\(index)", title: "Test", subtitle: "", kind: .web,
                       revision: "installed", icon: "square", updatedAt: 0, pinned: false, cover: false)
         }
         let previous = copies[0]
-        let update = GleamItem(id: previous.id, title: previous.title, subtitle: "", kind: "web",
+        let update = GleamApp(id: previous.id, title: previous.title, subtitle: "", kind: .web,
                                revision: "new", icon: "square", updatedAt: 1, pinned: false, cover: false)
         precondition(!shelf.hasUpdate(previous))
         shelf.installed[previous.id] = previous
@@ -344,11 +398,10 @@ private enum StoreSmoke {
         shelf.viewed.insert(update.key)
         precondition(!shelf.hasUpdate(update))
         shelf.installed[previous.id] = nil
-        shelf.items = [report] + copies
+        shelf.items = copies
         for item in copies.dropFirst() { shelf.installed[item.id] = item }
         shelf.pinned = ["app-7", "app-4"]
         precondition(shelf.preloadItems.map(\.id) == ["app-7", "app-4", "app-2", "app-3", "app-5"])
-        precondition(shelf.preloadItems.allSatisfy(\.isApp))
         precondition(shelf.tabs == ["chats", "pin:app-7", "pin:app-4", "apps"])
         shelf.tabOrder = ["chats", "pin:missing", "inbox", "apps"]
         precondition(shelf.tabs == ["chats", "pin:app-7", "pin:app-4", "apps"])
@@ -372,24 +425,27 @@ private enum StoreSmoke {
             fatalError("Invalid file path accepted")
         } catch GleamError.invalid {}
 
-        func note(_ text: String) -> Data { Data("{\"note\":\"\(text)\"}".utf8) }
-        app.edit(report, data: note("A"))
-        precondition(app.send(report))
-        // The fixture commits the first POST and returns 503 before acknowledging it.
-        try await awaitDelivery(app, report)
-        precondition(app.feedback[report.key]?.queued == note("A"))
-        precondition(app.deliveryErrors[report.key] != nil)
+        Pairing.messagingKey = Data(repeating: 7, count: 32)
+        let message = Conversation.withoutProject.draft
+        app.editMessage(message, text: "A")
+        precondition(app.send(message))
+        try await awaitDelivery(app, message)
+        precondition(app.chatDrafts[message.key]?.queued != nil && app.deliveryErrors[message.key] != nil)
 
         // Test editing a queued message on a separate copy of the phone store,
         // leaving the original submission available for its idempotent retry.
         let isolated = storage.appending(path: "isolated")
-        let scratch = GleamStore(storage: isolated, observeNetwork: false)
-        try scratch.disk.save(JSONEncoder().encode(app.feedback[report.key]!), to: scratch.disk.feedback(report))
+        let scratch = GleamDownloads(root: isolated.appending(path: "Gleam/" + app.disk.root.lastPathComponent))
+        let queued = app.chatDrafts[message.key]!
+        let file = scratch.root.appending(path: "feedback/" + message.id + "/direct.json")
+        try scratch.save(JSONEncoder().encode(queued), to: file)
         let offline = GleamStore(storage: isolated, observeNetwork: false)
+        precondition(offline.storageError == nil)
         let pending = offline.outbox[0]
+        precondition(pending.submission == queued.submission && pending.queued == queued.queued && pending.envelope == queued.envelope)
         precondition(offline.returnToDraft(pending))
         precondition(!offline.returnToDraft(pending))
-        offline.editMessage(report, text: "Revised")
+        offline.editMessage(message, text: "Revised")
         precondition(offline.outbox[0].canSend && offline.outbox[0].message == "Revised")
         offline.remove(offline.outbox[0])
         let recipient = Conversation(id: UUID().uuidString, title: "Example", project: "Project", updated: 0).draft
@@ -401,7 +457,7 @@ private enum StoreSmoke {
         precondition(restoredDraft.outbox[0].item.key == recipient.key)
         precondition(restoredDraft.outbox[0].message == "Local only")
         restoredDraft.remove(restoredDraft.outbox[0])
-        precondition(!FileManager.default.fileExists(atPath: restoredDraft.disk.feedback(recipient).path))
+        precondition(restoredDraft.chatDrafts[recipient.key] == nil)
         precondition(GleamStore(storage: isolated, observeNetwork: false).outbox.isEmpty)
 
         app.setAccent("green", for: "checklist", chat: false)
@@ -415,66 +471,20 @@ private enum StoreSmoke {
         precondition(reopened.favorites.isEmpty)
         precondition(reopened.library.viewed.contains(report.key))
         precondition(reopened.library.items.allSatisfy(reopened.current))
-        precondition(reopened.feedback[report.key]?.queued == note("A"))
-        reopened.edit(report, data: note("B"))
-        reopened.flush(report.key)
-        try await awaitDelivery(reopened, report)
-        precondition(reopened.feedback[report.key]?.delivered == note("A"))
-        precondition(reopened.feedback[report.key]?.body == note("B"))
-        precondition(reopened.feedback[report.key]?.dirty == false)
-        for text in ["B", "A"] {
-            reopened.edit(report, data: note(text))
-            precondition(reopened.send(report))
-            try await awaitDelivery(reopened, report)
-            precondition(reopened.feedback[report.key]?.sent == true)
-            let receipt = reopened.feedback[report.key]!.receipt!
-            let pending = await reopened.checkDelivery(report.key, receipt: receipt)
-            precondition(!pending && reopened.feedback[report.key]?.delivery == .started)
-        }
-        precondition(reopened.outbox.isEmpty && reopened.sent.count == 3)
-        reopened.address(report, to: alternate)
-        precondition(reopened.outbox.first?.message == "A")
-        precondition(reopened.outbox.first?.canSend == true)
-        precondition(reopened.sent.allSatisfy { $0.recipient == nil })
-        reopened.address(report, to: ChatProject(id: UUID().uuidString, name: "Trips").newChat)
-        precondition(reopened.outbox.first?.recipient?.id.hasPrefix("new:") == true)
-        precondition(reopened.sent.count == 3)
-        reopened.remove(reopened.sent[0])
-        precondition(reopened.sent.count == 2 && reopened.outbox.count == 1)
-        reopened.editMessage(report, text: "Delete me")
-        reopened.remove(reopened.outbox[0])
+        precondition(reopened.chatDrafts[message.key]?.envelope == queued.envelope)
+        reopened.flush(message.key)
+        try await awaitDelivery(reopened, message)
         let restored = GleamStore(storage: storage, observeNetwork: false)
-        await restored.loadFeedback(report)
-        precondition(restored.outbox.isEmpty && restored.sent.count == 2)
-        precondition(restored.library.unreadCount == 1)
-        let appItem = restored.library.items.first(where: \.isApp)!
+        precondition(restored.outbox.isEmpty && restored.chatDrafts[message.key]?.entries.count == 1)
+        let appItem = restored.library.items.first(where: { $0.id == "checklist" })!
         await restored.setArchived(appItem, true)
         await restored.loadArchive()
-        precondition(restored.library.archived?.first == appItem && restored.library.unreadCount == 0)
+        precondition(restored.library.archived?.first == appItem)
         precondition(!restored.disk.hasFiles(appItem) && restored.disk.hasFiles(report))
         await restored.setArchived(appItem, false)
         precondition(restored.library.items.contains(appItem))
         precondition(restored.library.archived?.isEmpty == true)
-        let mock = GleamItem(id: "mock", title: "Test", subtitle: "", kind: "mockup", revision: "draft",
-                             icon: "square", updatedAt: 0, pinned: false, cover: false)
-        shelf.items = [mock, report]
-        precondition(shelf.pendingMockups([:]) == [mock])
-        precondition(shelf.openMockups([:]).isEmpty)
-        shelf.origins = [mock.key: chat.id, report.key: "other"]
-        precondition(shelf.openMockups([:]) == [chat.id: mock])
-        shelf.resolvedReviews = [mock.key]
-        precondition(shelf.openMockups([:]).isEmpty)
-        shelf.resolvedReviews = ["previous-revision"]
-        precondition(shelf.openMockups([:]) == [chat.id: mock])
-        var answer = GleamFeedback(item: mock, body: Data(#"{"decisions":[{"status":"chosen"},{"status":"updated"}]}"#.utf8))
-        precondition(shelf.openMockups([mock.key: answer])[chat.id] == mock)
-        answer.body = Data(#"{"decisions":[{"status":"chosen"}]}"#.utf8)
-        precondition(shelf.openMockups([mock.key: answer]).isEmpty)
-        restored.edit(mock, data: Data(#"{"decisions":[]}"#.utf8))
-        restored.editMessage(mock, text: "Keep the first version")
-        restored.edit(mock, data: Data(#"{"decisions":[],"records":{}}"#.utf8))
-        precondition(restored.outbox.first?.message == "Keep the first version")
-        restored.remove(restored.outbox[0])
+        precondition(restored.library.orderedApps.contains(report))
         print("Library restore, archive, draft recovery, deletion and resubmission passed.")
     }
 }

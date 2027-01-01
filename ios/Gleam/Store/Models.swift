@@ -26,11 +26,12 @@ struct GleamInstallation: Codable, Sendable, Hashable {
     }
 }
 
-struct GleamItem: Codable, Identifiable, Hashable, Sendable {
+struct GleamApp: Codable, Identifiable, Hashable, Sendable {
     let id: String
     let title: String
     let subtitle: String
-    let kind: String
+    enum Kind: String, Codable, Sendable { case native, web }
+    let kind: Kind
     let revision: String
     let icon: String
     let updatedAt: Int64
@@ -39,11 +40,7 @@ struct GleamItem: Codable, Identifiable, Hashable, Sendable {
 
     var installation: GleamInstallation?
     var artwork: String?
-    var threadID: String?
-    var direct: Bool { kind == "message" && threadID != nil }
-    var isApp: Bool { kind == "web" || kind == "native" }
-    var acceptsFeedback: Bool { kind == "mockup" || kind == "report" }
-    var file: String { kind == "native" ? "index.js" : "index.html" }
+    var file: String { kind == .native ? "index.js" : "index.html" }
     var key: String { id + ":" + revision }
 
     // Identifiers appear both in the HTTP route and in revision-specific directories.
@@ -57,14 +54,14 @@ struct GleamItem: Codable, Identifiable, Hashable, Sendable {
                 }
             }
         }
-        return installation?.valid != false && isComponent(id) && isComponent(revision) && (isApp || acceptsFeedback || direct)
+        return installation?.valid != false && isComponent(id) && isComponent(revision)
     }
 }
 
 struct GleamCatalog: Codable, Sendable {
     var context: GleamContext?
     var readOnly: Bool?
-    let items: [GleamItem]
+    let items: [GleamApp]
 }
 
 // Keep excerpts on the phone until send. Only the user's own words participate
@@ -106,11 +103,22 @@ struct ChatReference: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
-struct GleamFeedback: Codable, Identifiable, Sendable {
-    let item: GleamItem
+// A pending message belongs to a conversation, independently of any installed app.
+struct PromptTarget: Codable, Identifiable, Hashable, Sendable {
+    let id: String
+    let threadID: String
+    let title: String
+    let subtitle: String
+    let updatedAt: Int64
+
+    var key: String { id + ":direct" }
+    var valid: Bool { UUID(uuidString: id) != nil && !threadID.isEmpty }
+}
+
+struct ChatDraft: Codable, Identifiable, Sendable {
+    let item: PromptTarget
     var body: Data
     var modified = Date()
-    var dirty = false
     var queued: Data?
     var submission: UUID?
     var delivered: Data?
@@ -144,11 +152,6 @@ struct GleamFeedback: Codable, Identifiable, Sendable {
         return [Sent(id: receipt, body: delivered, date: modified, state: delivery ?? .received)]
     }
 
-    func snapshot(_ entry: Sent) -> Self {
-        Self(item: item, body: entry.body, modified: entry.date, delivered: entry.body,
-             receipt: entry.id, delivery: entry.state, recipient: entry.recipient, deliveredRecipient: entry.recipient)
-    }
-
     enum Delivery: String, Codable {
         case received, queued, rejected, started
 
@@ -167,10 +170,7 @@ struct GleamFeedback: Codable, Identifiable, Sendable {
     var sent: Bool { queued == nil && delivered == body && recipient?.id == deliveredRecipient?.id }
     var canSend: Bool {
         guard queued == nil && draft else { return false }
-        if item.direct {
-            return !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !overLimit
-        }
-        return !summary.isEmpty
+        return (!message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty) && !overLimit
     }
 
     // Each quoted reference is separated from the prompt by two newlines.
@@ -178,36 +178,25 @@ struct GleamFeedback: Codable, Identifiable, Sendable {
         references.reduce(32768) { $0 - 2 - $1.quoted.utf8.count }
     }
 
-    var overLimit: Bool { item.direct && message.utf8.count > Self.promptByteLimit(with: references) }
+    var overLimit: Bool { message.utf8.count > Self.promptByteLimit(with: references) }
 
-    struct Decision: Decodable {
-        let title: String
-        let label: String?
-        let status: String
-        let note: String
-        let comments: [Comment]
-        struct Comment: Decodable {
-            let text: String
-        }
-    }
-
-    struct Export: Decodable {
-        let decisions: [Decision]
-    }
-
-    struct Report: Codable {
+    struct Prompt: Codable {
         var note: String
         var references: [ChatReference]?
+        var files: [PromptFile]?
+    }
+
+    var files: [PromptFile] {
+        return (try? JSONDecoder().decode(Prompt.self, from: body).files) ?? []
     }
 
     var references: [ChatReference] {
-        guard item.direct else { return [] }
-        return (try? JSONDecoder().decode(Report.self, from: body).references) ?? []
+        return (try? JSONDecoder().decode(Prompt.self, from: body).references) ?? []
     }
 
     func promptBody(text: String) throws -> Data {
         let refs = references
-        return try JSONEncoder().encode(Report(note: text, references: refs.isEmpty ? nil : refs))
+        return try JSONEncoder().encode(Prompt(note: text, references: refs.isEmpty ? nil : refs, files: files.isEmpty ? nil : files))
     }
 
     var outgoingMessage: String {
@@ -215,33 +204,12 @@ struct GleamFeedback: Codable, Identifiable, Sendable {
     }
 
     var message: String {
-        if item.kind == "mockup" {
-            let data = try? JSONSerialization.jsonObject(with: body) as? [String: Any]
-            return data?["agentMessage"] as? String ?? ""
-        }
-        return (try? JSONDecoder().decode(Report.self, from: body).note) ?? ""
+        (try? JSONDecoder().decode(Prompt.self, from: body).note) ?? ""
     }
 
     var summary: String {
-        if item.kind == "report" || item.direct {
-            let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
-            return text.isEmpty ? references.map(\.label).joined(separator: ", ") : text
-        }
-        return [message, choices].filter { !$0.isEmpty }.joined(separator: "\n\n")
-    }
-
-    var choices: String {
-        guard let review = try? JSONDecoder().decode(Export.self, from: body) else { return "" }
-        return review.decisions.compactMap { decision in
-            var parts = [String]()
-            if decision.status == "revise" {
-                parts.append("Changes requested")
-            } else if let label = decision.label {
-                parts.append(label)
-            }
-            parts += ([decision.note] + decision.comments.map(\.text)).filter { !$0.isEmpty }
-            return parts.isEmpty ? nil : decision.title + " — " + parts.joined(separator: "\n")
-        }.joined(separator: "\n\n")
+        let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? (references.map(\.label) + files.map(\.name)).joined(separator: ", ") : text
     }
 }
 
@@ -283,10 +251,8 @@ struct Conversation: Codable, Identifiable, Hashable {
 
     static let withoutProject = Conversation(id: "new:unassigned", title: "New chat", project: "", updated: 0)
 
-    var draft: GleamItem {
-        GleamItem(id: UUID().uuidString, title: title, subtitle: project, kind: "message",
-                  revision: "direct", icon: "bubble.left.and.text.bubble.right.fill", updatedAt: updated,
-                  pinned: false, cover: false, threadID: id)
+    var draft: PromptTarget {
+        PromptTarget(id: UUID().uuidString, threadID: id, title: title, subtitle: project, updatedAt: updated)
     }
 }
 
@@ -339,7 +305,21 @@ struct ChatCapabilities: Codable, Equatable {
     let imageHistory: Bool?
 }
 
+struct ChatLimits: Codable, Equatable {
+    struct Window: Codable, Equatable {
+        let minutes: Int?
+        let remaining: Double
+        let reset: Double?
+    }
+    let primary, secondary: Window?
+}
+
+struct ChatUsage: Codable, Equatable {
+    let codex, claude: ChatLimits?
+}
+
 struct ChatDirectory: Codable {
+    var usage: ChatUsage?
     var protocolVersion: Int?
     var capabilities: [String: ChatCapabilities]?
     var rejected: Set<String>?
@@ -386,12 +366,11 @@ struct GleamLibrary: Codable {
     var foldedProjects: Set<String>?
     var expandedProjects: Set<String>?
     var origins: [String: String]?
-    var lastChat: String?
     var createdChats: [String: String]?
     var chatAccents: [String: String]?
     var appAccents: [String: String]?
     var appChats: [String: String]?
-    var archived: [GleamItem]?
+    var archived: [GleamApp]?
     var conversations: [Conversation]?
     var models: [ChatModel]?
     var newChatAgent: String?
@@ -410,46 +389,18 @@ struct GleamLibrary: Codable {
         let agent = provider(chat.id)
         return (models ?? []).filter { agent == nil || $0.agent == agent }
     }
-    // Dismissal is scoped to the exact published revision, independent of feedback.
-    var resolvedReviews: Set<String>?
-    func openMockups(_ feedback: [String: GleamFeedback]) -> [String: GleamItem] {
-        var result = [String: GleamItem]()
-        for item in pendingMockups(feedback) {
-            if let thread = origins?[item.key], result[thread] == nil { result[thread] = item }
-        }
-        return result
-    }
 
-    func pendingMockups(_ feedback: [String: GleamFeedback]) -> [GleamItem] {
-        struct Review: Decodable {
-            struct Choice: Decodable { let status: String }
-            let decisions: [Choice]
-        }
-        var result = [GleamItem]()
-        for item in items where item.kind == "mockup" && resolvedReviews?.contains(item.key) != true {
-            if let draft = feedback[item.key] {
-                if draft.discarded == true { continue }
-                if let review = try? JSONDecoder().decode(Review.self, from: draft.body),
-                   review.decisions.allSatisfy({ $0.status == "chosen" }) { continue }
-            }
-            result.append(item)
-        }
-        return result
-    }
-
-    var unreadCount: Int { items.filter { !viewed.contains($0.key) }.count }
-
-    var items = [GleamItem]()
-    var installed = [String: GleamItem]()
+    var items = [GleamApp]()
+    var installed = [String: GleamApp]()
+    var hiddenWidgetIDs: Set<String>?
     var appOrder: [String]?
     var tabOrder: [String]?
     var pinned = [String]()
 
-    var orderedApps: [GleamItem] {
-        let apps = items.filter(\.isApp)
-        let order = appOrder ?? []
-        let known = Set(order)
-        return order.compactMap { id in apps.first { $0.id == id } } + apps.filter { !known.contains($0.id) }
+    var orderedApps: [GleamApp] {
+        guard let order = appOrder, !order.isEmpty else { return items }
+        var remaining = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return order.compactMap { remaining.removeValue(forKey: $0) } + items.filter { remaining[$0.id] != nil }
     }
 
     // Only reorder the visible slots so searching never moves unrelated apps.
@@ -483,8 +434,8 @@ struct GleamLibrary: Codable {
         }
         return result
     }
-    func hasUpdate(_ item: GleamItem) -> Bool {
-        guard item.isApp, !viewed.contains(item.key) else { return false }
+    func hasUpdate(_ item: GleamApp) -> Bool {
+        guard !viewed.contains(item.key) else { return false }
         // A background download can replace the installed copy before the user opens it.
         return installed[item.id].map { $0.key != item.key } == true ||
             viewed.contains { $0.hasPrefix(item.id + ":") }
@@ -494,10 +445,9 @@ struct GleamLibrary: Codable {
     var autoDownload = true
 
     // Pins in tab order, then the newest downloaded apps in catalog order.
-    var preloadItems: [GleamItem] {
-        let apps = items.filter(\.isApp)
-        let favorites = pinned.compactMap { id in apps.first { $0.id == id } }
-        let ordered = favorites + apps.filter { !pinned.contains($0.id) }
+    var preloadItems: [GleamApp] {
+        let favorites = pinned.compactMap { id in items.first { $0.id == id } }
+        let ordered = favorites + items.filter { !pinned.contains($0.id) }
         return Array(ordered.compactMap { item in
             guard let copy = installed[item.id], copy.kind == item.kind else { return nil }
             return copy

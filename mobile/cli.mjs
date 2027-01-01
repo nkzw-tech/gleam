@@ -1,15 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync, spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import {
-  existsSync,
-  lstatSync,
-  readdirSync,
-  readFileSync,
-  realpathSync,
-  writeFileSync,
-  renameSync,
-} from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, extname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -21,7 +12,7 @@ import {
   currentAgent,
   Registry,
   maxBundleBytes,
-  maxFeedbackBytes,
+  maxRequestBytes,
 } from './registry.mjs';
 
 const help = `gleam setup [--mac] [--ios] [--host] [--skills]
@@ -39,13 +30,10 @@ gleam pair [device] [--access]
 gleam devices [<id> --mode read|control]
 gleam unpair <id>
 gleam relay
-gleam publish <file or folder> --id <slug> --title <title> [--kind web|native|mockup|report]
+gleam publish <file or folder> [--id <slug>] [--title <title>] [--kind web|native]
               [--subtitle <text>] [--icon <SF Symbol>] [--cover <image> | --screenshot]
-              [--pinned] [--upstream <app.localhost or Void alias>] [--deploy] [--artwork <png>] [--thread <id>] [--seed <decisions.json>]
+              [--pinned] [--upstream <app.localhost or Void alias>] [--deploy] [--artwork <png>] [--thread <id>]
 gleam list
-gleam inbox [--thread <id>]
-gleam feedback <id> [--revision <revision>] [--receipt <receipt>] [--draft]
-               [--out <path> [--replace]]
 Use --remote <ssh-host> for SSH or --local for the local catalog. Use --host to configure hosting and start the relay at login.`;
 
 /** @type {Record<string,string>} */
@@ -90,26 +78,43 @@ async function screenshot(path) {
 
 /** @param {string} target @param {import('./contracts.ts').Options} values */
 export async function pack(target, values) {
+  const thread = values.thread || process.env.GLEAM_CLAUDE_THREAD_ID || process.env.CODEX_THREAD_ID;
   const path = resolve(target);
-  const isDir = lstatSync(path).isDirectory();
-  const single = isDir ? Buffer.alloc(0) : file(path);
-  const kind =
-    values.kind ||
-    (isDir
-      ? 'web'
-      : extname(path) === '.js'
-        ? 'native'
-        : single.includes('nkzw-mockup-server')
-          ? 'mockup'
-          : 'report');
-  const id = values.id || basename(path, extname(path));
-  const title = values.title || id;
-  if (isDir !== (kind === 'web')) {
-    throw Error('Provide a build directory for web or one standalone file for other kinds.');
+  const preview =
+    values['from-chat'] || (thread && /\.html?$/i.test(path))
+      ? await import('./phone-links.mjs')
+      : null;
+  const fromChat = values['from-chat'] || preview?.previewRoot(path);
+  if (
+    fromChat &&
+    !/^(?:claude:)?[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(thread ?? '')
+  ) {
+    throw Error('Choose a conversation before adding an app.');
   }
-  if (kind === 'mockup' && !single.includes('nkzw-mockup-server')) {
-    throw Error('Rebuild with an Apollo version that supports local mockup saves.');
+  const snapshot =
+    fromChat && thread && preview
+      ? await preview.appSnapshot(values['from-chat'] ? target : path, thread, values.version)
+      : null;
+  const isDir = !snapshot && lstatSync(path).isDirectory();
+  const single = snapshot?.bytes ?? (isDir ? Buffer.alloc(0) : file(path));
+  const html = !!snapshot || (!isDir && /^\.html?$/i.test(extname(path)));
+  const kind = isDir || html ? 'web' : 'native';
+  if ((!isDir && !html && extname(path) !== '.js') || (values.kind && values.kind !== kind)) {
+    throw Error(
+      'Publish a web build directory, a standalone HTML file or a native JavaScript bundle.',
+    );
   }
+  const id =
+    values.id ||
+    (snapshot ? 'chat-' + snapshot.source.id.slice(0, 24) : basename(path, extname(path)));
+  const heading =
+    html &&
+    single
+      .subarray(0, 16_384)
+      .toString()
+      .match(/<title[^>]*>([^<>]+)<\/title>/i)?.[1]
+      ?.trim();
+  const title = values.title || (heading || basename(path, extname(path))).slice(0, 120);
   const files = Object.create(null);
   if (isDir) {
     const assets = join(path, '.cloudflare/output/v1/workers/default/assets');
@@ -154,31 +159,36 @@ export async function pack(target, values) {
   } else {
     files[kind === 'native' ? 'index.js' : 'index.html'] = single.toString('base64');
   }
-  if (values.screenshot && (values.cover || !['mockup', 'report'].includes(kind))) {
+  if (snapshot) {
+    files['gleam.json'] = Buffer.from(JSON.stringify({ source: snapshot.source })).toString(
+      'base64',
+    );
+  }
+  if (values.screenshot && (values.cover || !html)) {
     throw Error('Use --screenshot for standalone HTML or --cover for an existing image.');
   }
   const cover = values.screenshot
     ? await screenshot(path)
     : values.cover
-      ? file(values.cover, maxFeedbackBytes)
+      ? file(values.cover, maxRequestBytes)
       : null;
-  const seed = values.seed
-    ? JSON.parse(file(values.seed, maxFeedbackBytes).toString('utf8'))
-    : undefined;
   return {
-    cover: cover?.toString('base64'),
-    dataScope: 'private',
-    files,
-    icon: values.icon || iconFor[kind],
-    id,
-    kind,
-    manifestVersion: 1,
-    pinned: !!values.pinned,
-    seed,
-    subtitle: values.subtitle || '',
-    thread: values.thread || process.env.GLEAM_CLAUDE_THREAD_ID || process.env.CODEX_THREAD_ID,
-    title,
-    upstream: values.upstream,
+    args: {
+      cover: cover?.toString('base64'),
+      dataScope: 'private',
+      files,
+      icon:
+        values.icon ||
+        iconFor[html ? (single.includes('nkzw-mockup-server') ? 'mockup' : 'report') : kind],
+      id,
+      kind,
+      manifestVersion: 1,
+      pinned: !!values.pinned,
+      subtitle: values.subtitle || '',
+      title,
+      upstream: values.upstream,
+    },
+    sourceThread: snapshot ? thread : undefined,
   };
 }
 
@@ -198,10 +208,6 @@ function run({ action, args }) {
         return db.publish(args);
       case 'list':
         return db.catalog();
-      case 'inbox':
-        return db.inbox(args.thread);
-      case 'feedback':
-        return db.feedback(args);
       default:
         throw Error(help);
     }
@@ -278,7 +284,7 @@ async function main() {
       cover: string,
       deploy: boolean,
       device: string,
-      draft: boolean,
+      'from-chat': boolean,
       help: boolean,
       host: boolean,
       icon: string,
@@ -289,17 +295,12 @@ async function main() {
       mac: boolean,
       mode: string,
       origin: string,
-      out: string,
       pairing: string,
       pinned: boolean,
       platform: string,
       project: string,
-      receipt: string,
       remote: string,
-      replace: boolean,
-      revision: string,
       screenshot: boolean,
-      seed: string,
       skills: boolean,
       subtitle: string,
       team: string,
@@ -559,16 +560,13 @@ async function main() {
   }
   if (
     extra.length ||
-    !['publish', 'feedback', 'list', 'inbox'].includes(action) ||
-    !!target !== ['publish', 'feedback'].includes(action) ||
-    (v.out && action !== 'feedback')
+    !['publish', 'list'].includes(action) ||
+    !!target !== (action === 'publish')
   ) {
     throw Error(help);
   }
-  const args =
-    action === 'publish'
-      ? await pack(target, v)
-      : { draft: v.draft, id: target, receipt: v.receipt, revision: v.revision, thread: v.thread };
+  const { args, sourceThread } =
+    action === 'publish' ? await pack(target, v) : { args: {}, sourceThread: undefined };
   if (v.artwork) {
     if (!cloud || !('kind' in args) || !['web', 'native'].includes(args.kind)) {
       throw Error('Choose a Void-hosted app for --artwork.');
@@ -590,41 +588,19 @@ async function main() {
     : host
       ? await remote(host, { action, args })
       : run({ action, args });
-  if (
-    'kind' in args &&
-    (host || selected || process.env.GLEAM_RUNNER_ROOT) &&
-    ['mockup', 'report'].includes(args.kind)
-  ) {
+  // Only the paired relay needs to know which conversation owns the app.
+  if (sourceThread) {
     const { Routes } = await import('./routes.mjs');
-    const routes = new Routes(cloud?.directory);
+    const routes = new Routes(selected?.directory);
     try {
-      if (
-        !args.thread ||
-        args.thread !== (process.env.GLEAM_CLAUDE_THREAD_ID || process.env.CODEX_THREAD_ID) ||
-        !routes.register(result, args.thread)
-      ) {
-        console.error('This review has no linked chat. Submitted feedback stays in the inbox.');
+      if (!routes.register(result, sourceThread)) {
+        throw Error('Could not link the app to its conversation.');
       }
     } finally {
       routes.close();
     }
   }
-  if (!v.out) {
-    return console.log(JSON.stringify(result, null, 2));
-  }
-  if (!result) {
-    throw Error('No matching feedback.');
-  }
-  const text = JSON.stringify(result, null, 2) + '\n';
-  const destination = resolve(v.out);
-  if (v.replace) {
-    const temp = destination + '.' + randomUUID();
-    writeFileSync(temp, text, { flag: 'wx' });
-    renameSync(temp, destination);
-  } else {
-    writeFileSync(destination, text, { flag: 'wx' });
-  }
-  console.log('Saved ' + destination);
+  console.log(JSON.stringify(result, null, 2));
 }
 if (import.meta.main) {
   try {

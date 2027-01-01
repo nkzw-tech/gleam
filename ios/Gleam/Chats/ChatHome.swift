@@ -1,154 +1,41 @@
 import SwiftUI
 
-enum ChatFilter: String, CaseIterable {
-    case all = "All chats"
-    case unread = "Unread"
-    case reviews = "Reviews"
-    case drafts = "Drafts"
-    case unsent = "Unsent"
-
-    var prompt: String {
-        switch self {
-        case .all: "Search chats"
-        case .unread: "Search unread"
-        case .reviews: "Search reviews"
-        case .drafts: "Search drafts"
-        case .unsent: "Search unsent"
-        }
-    }
-
-    var color: Color {
-        switch self {
-        case .unread: .unreadChat
-        case .reviews: .openChoices
-        case .unsent: .red
-        default: .secondary
-        }
-    }
-
-    var empty: String {
-        switch self {
-        case .all: "No chats"
-        case .unread: "You’re all caught up"
-        case .reviews: "No open reviews"
-        case .drafts: "No drafts"
-        case .unsent: "All messages sent"
-        }
-    }
-}
-
 struct ChatFilters: View {
-    let filter: ChatFilter
-    let unread: Int
-    @Binding var showing: Bool
+    @Binding var filter: ChatFilter
+    let counts: [ChatFilter: Int]
 
     var body: some View {
-        Image(systemName: filter == .all ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill")
-            .font(.title3.weight(.medium))
-            .frame(width: 44, height: 44)
-            .foregroundStyle(.tint)
-            .glassEffect(.regular.interactive(), in: Circle())
-            .contentShape(Rectangle())
-            .overlay(alignment: .topTrailing) {
-                if unread > 0 {
-                    Circle().fill(Color.unreadChat)
-                        .frame(width: 10, height: 10)
-                        .overlay(Circle().stroke(Color(uiColor: .systemBackground), lineWidth: 2))
-                        .padding(2).allowsHitTesting(false)
-                }
-            }
-            .onTapGesture { showing.toggle() }
-            .accessibilityAddTraits(.isButton)
-            .accessibilityLabel("Filter chats")
-            .accessibilityAction { showing.toggle() }
-            .accessibilityValue("\(filter.rawValue), \(unread) unread")
-            .anchorPreference(key: FilterAnchor.self, value: .bounds) { $0 }
-    }
-}
-
-private struct FilterAnchor: PreferenceKey {
-    static let defaultValue: Anchor<CGRect>? = nil
-    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
-        value = nextValue() ?? value
-    }
-}
-
-// Keep dismissal and reopening in the same view hierarchy. A system popover
-// can still own the next tap while its presentation is changing.
-struct ChatFilterMenu: ViewModifier {
-    @Binding var filter: ChatFilter
-    @Binding var showing: Bool
-    let counts: [ChatFilter: Int]
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    func body(content: Content) -> some View {
-        content.overlayPreferenceValue(FilterAnchor.self) { anchor in
-            if let anchor {
-                GeometryReader { proxy in
-                    ZStack(alignment: .topTrailing) {
-                        if showing {
-                            let button = proxy[anchor]
-                            // Keep the trigger tappable even during the opening animation.
-                            let outside = Path { path in
-                                path.addRect(CGRect(origin: .zero, size: proxy.size))
-                                path.addRect(button)
-                            }
-                            Color.clear.contentShape(outside, eoFill: true)
-                                .transition(.identity)
-                                .onTapGesture { showing = false }
-                                .accessibilityHidden(true)
-                            panel
-                                .padding(.top, max(0, button.maxY + 8))
-                                .padding(.trailing, max(0, proxy.size.width - button.maxX))
-                        }
+        let unread = counts[.unread, default: 0]
+        Menu {
+            Picker("Filter chats", selection: $filter) {
+                ForEach(ChatFilter.allCases, id: \.self) { option in
+                    if let count = counts[option] {
+                        Text("\(option.rawValue) (\(count, format: .number))").tag(option)
+                    } else {
+                        Text(option.rawValue).tag(option)
                     }
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: showing)
-                    .allowsHitTesting(showing)
                 }
             }
-        }
-    }
-
-    private var panel: some View {
-        ViewThatFits(in: .vertical) {
-            options.fixedSize(horizontal: false, vertical: true)
-            ScrollView { options }
-        }
-        .frame(maxWidth: 220)
-        .glassEffect(.regular, in: .rect(cornerRadius: 24))
-        .shadow(color: .black.opacity(0.08), radius: 12, y: 5)
-        .accessibilityElement(children: .contain)
-        .accessibilityAddTraits(.isModal)
-        .accessibilityAction(.escape) { showing = false }
-        .transition(.scale(scale: 0.94, anchor: .topTrailing).combined(with: .opacity))
-    }
-
-    private var options: some View {
-        VStack(spacing: 0) {
-            ForEach(ChatFilter.allCases, id: \.self) { option in
-                Button {
-                    filter = option
-                    showing = false
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: "checkmark").font(.subheadline.bold()).foregroundStyle(.tint)
-                            .opacity(filter == option ? 1 : 0).accessibilityHidden(true)
-                        Text(option.rawValue)
-                        Spacer(minLength: 16)
-                        if let count = counts[option] {
-                            Text(count, format: .number)
-                                .font(.callout.weight(.semibold)).monospacedDigit()
-                                .foregroundStyle(count == 0 ? Color.secondary : option.color)
-                        }
+            .pickerStyle(.inline)
+        } label: {
+            Image(systemName: filter == .all ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill")
+                .font(.title3.weight(.medium))
+                .frame(width: 44, height: 44)
+                .foregroundStyle(.tint)
+                .glassEffect(.regular.interactive(), in: Circle())
+                .contentShape(Rectangle())
+                .overlay(alignment: .topTrailing) {
+                    if unread > 0 {
+                        Circle().fill(Color.unreadChat)
+                            .frame(width: 10, height: 10)
+                            .overlay(Circle().stroke(Color(uiColor: .systemBackground), lineWidth: 2))
+                            .padding(2).allowsHitTesting(false).accessibilityHidden(true)
                     }
-                    .padding(.horizontal, 16).frame(minHeight: 44).contentShape(Rectangle())
                 }
-                .accessibilityAddTraits(filter == option ? .isSelected : [])
-                .accessibilityIdentifier("filter-" + option.rawValue)
-            }
         }
-        .buttonStyle(.plain)
-        .padding(.vertical, 6)
+        .menuOrder(.fixed)
+        .accessibilityLabel("Filter chats")
+        .accessibilityValue("\(filter.rawValue), \(unread) unread")
     }
 }
 
@@ -228,7 +115,7 @@ struct HomeApps: View {
     @Environment(GleamStore.self) private var store
     @Environment(\.dynamicTypeSize) private var type
     let icons: Namespace.ID
-    let launch: (GleamItem) -> Void
+    let launch: (GleamApp) -> Void
     let showAll: () -> Void
 
     var body: some View {
@@ -272,53 +159,5 @@ struct HomeApps: View {
         .scrollTargetBehavior(.viewAligned)
         .scrollIndicators(.hidden)
         .accessibilityIdentifier("app-strip")
-    }
-}
-
-// Counts describe the rows in each filter. Reading a thread never resolves a review.
-@MainActor struct ChatHomeIndex {
-    let unread: Set<String>
-    let reviews: Set<String>
-    let mockups: [String: GleamItem]
-    let standalone: [GleamItem]
-    let drafts: [GleamFeedback]
-    let unsent: [GleamFeedback]
-    let draftThreads: Set<String>
-    let unsentThreads: Set<String>
-
-    init(_ store: GleamStore) {
-        let chats = store.library.conversations ?? []
-        let known = Set(chats.map(\.id))
-        unread = Set(chats.filter { store.unread($0) }.map(\.id))
-        var linked = [String: GleamItem]()
-        var other = [GleamItem]()
-        for item in store.library.pendingMockups(store.feedback) {
-            if let id = store.library.origins?[item.key], known.contains(id) {
-                if linked[id] == nil { linked[id] = item }
-            } else {
-                other.append(item)
-            }
-        }
-        mockups = linked
-        standalone = other
-        reviews = Set(chats.filter { $0.mockups?.isEmpty == false }.map(\.id)).union(linked.keys)
-        let pending = store.outbox
-        drafts = pending.filter { $0.queued == nil }
-        unsent = pending.filter { $0.queued != nil }
-        draftThreads = Set(drafts.compactMap { $0.recipient?.id ?? $0.item.threadID })
-        unsentThreads = Set(unsent.compactMap { $0.queuedRecipient?.id ?? $0.recipient?.id ?? $0.item.threadID })
-    }
-
-    var counts: [ChatFilter: Int] {
-        [.unread: unread.count, .reviews: reviews.count + standalone.count,
-         .drafts: drafts.count, .unsent: unsent.count]
-    }
-
-    func messages(_ filter: ChatFilter) -> [GleamFeedback] {
-        switch filter {
-        case .drafts: drafts
-        case .unsent: unsent
-        default: []
-        }
     }
 }

@@ -64,21 +64,18 @@ test('phone routing is immutable and bound to the exact client and thread', asyn
     const revision = 'b'.repeat(64);
     const client = 'gleam-' + receipt;
     const other = 'gleam-' + 'c'.repeat(64);
-    const submission = { id: 'review', receipt, revision };
+    const source = { id: 'review', revision };
     await relay.record('chat', 'item', text);
-    relay.sharePhoneInput('chat', client, { submission });
-    relay.sharePhoneInput('chat', client, { submission: { ...submission, id: 'different' } });
+    relay.sharePhoneInput('chat', client, { app: source });
+    relay.sharePhoneInput('chat', client, { app: { ...source, id: 'different' } });
     relay.sharePhoneInput('chat', other, { app: { id: 'demo', revision } });
-    assert.deepEqual(app.phoneScope('chat', client).submission, submission);
+    assert.deepEqual(app.phoneScope('chat', client).app, source);
     assert.deepEqual(app.phoneScope('chat', client).reviews, relay.tokens('chat'));
-    assert.equal(app.phoneScope('chat', client).app, undefined);
-    assert.equal(app.phoneScope('chat', other).submission, undefined);
     assert.deepEqual(app.phoneScope('chat', other).app, { id: 'demo', revision });
-    assert.equal(app.phoneScope('other', client).submission, undefined);
-    assert.equal(app.phoneScope('other', other).app, undefined);
-    assert.throws(() => relay.sharePhoneInput('chat', other, { submission }));
+    assert.equal(app.phoneScope('other', client).app, undefined);
+    assert.throws(() => relay.sharePhoneInput('chat', 'invalid', { app: source }));
     relay.forget('chat');
-    assert.equal(app.phoneScope('chat', client).submission, undefined);
+    assert.equal(app.phoneScope('chat', client).app, undefined);
   } finally {
     await close();
   }

@@ -1,7 +1,7 @@
 import { Buffer } from 'node:buffer';
 import { DurableObject } from 'cloudflare:workers';
 import { defineDurableObject } from 'void/durable';
-import { Catalog, RequestError, maxFeedbackBytes } from '../catalog.mjs';
+import { Catalog, RequestError, maxRequestBytes } from '../catalog.mjs';
 import { privateHeaders } from '../catalog.mjs';
 import { database, failure, json, send } from '../cloud.mjs';
 import { phone } from '../phone.mjs';
@@ -114,7 +114,7 @@ class CatalogObject extends DurableObject {
         return this.attachRelay(this.db.forAgent(agent.id));
       }
       if (role === 'PUBLISH') {
-        const { action, args, assets } = await json(request, maxFeedbackBytes + 65_536);
+        const { action, args, assets } = await json(request, maxRequestBytes + 65_536);
         const db = this.db.forAgent(args?.agent ?? 'primary');
         if (action === 'scope') {
           return send(200, db.manageScope(args));
@@ -132,10 +132,6 @@ class CatalogObject extends DurableObject {
           }
           case 'list':
             return send(200, db.catalog());
-          case 'inbox':
-            return send(200, db.inbox(args.thread));
-          case 'feedback':
-            return send(200, db.feedback(args) ?? null);
           default:
             throw new RequestError('Unknown action.');
         }
@@ -204,10 +200,7 @@ class CatalogObject extends DurableObject {
         },
         request.headers.get('x-gleam-device') ?? 'legacy',
       );
-      if (
-        method === 'POST' &&
-        (url.pathname.endsWith('/feedback') || url.pathname === '/v1/messages')
-      ) {
+      if (method === 'POST' && url.pathname === '/v1/messages') {
         this.notify(db);
       }
       return result;

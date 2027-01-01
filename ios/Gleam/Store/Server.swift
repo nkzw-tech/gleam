@@ -18,19 +18,17 @@ struct GleamServer: Sendable {
     let token: String
 
     func request(
-        _ item: GleamItem?, _ leaf: String, method: String = "GET",
-        body: Data? = nil, submission: UUID? = nil, target: Data? = nil, timeout: TimeInterval = 10, accessToken: String? = nil
+        _ item: GleamApp?, _ leaf: String, method: String = "GET",
+        body: Data? = nil, timeout: TimeInterval = 10, accessToken: String? = nil
     ) async throws -> Data {
-        let request = try makeRequest(item, leaf, method: method, body: body, submission: submission,
-                                      target: target, timeout: timeout, accessToken: accessToken)
+        let request = try makeRequest(item, leaf, method: method, body: body, timeout: timeout, accessToken: accessToken)
         let (data, response) = try await Self.session.data(for: request)
         try validate(response)
         return data
     }
 
     func makeRequest(
-        _ item: GleamItem?, _ leaf: String, method: String, body: Data?, submission: UUID? = nil,
-        target: Data? = nil, timeout: TimeInterval, accessToken: String? = nil
+        _ item: GleamApp?, _ leaf: String, method: String, body: Data?, timeout: TimeInterval, accessToken: String? = nil
     ) throws -> URLRequest {
         guard let origin, !token.isEmpty else { throw GleamError.pairing }
         var url = origin.appending(path: "v1")
@@ -46,12 +44,6 @@ struct GleamServer: Sendable {
         #if os(iOS)
         request.setValue(accessToken ?? Access.token(for:url),forHTTPHeaderField:"CF-Access-Token")
         #endif
-        if let target {
-            request.setValue(target.base64EncodedString(), forHTTPHeaderField: "X-Gleam-Target")
-        }
-        if let submission {
-            request.setValue(submission.uuidString, forHTTPHeaderField: "Idempotency-Key")
-        }
         if let body {
             request.httpBody = body
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -85,7 +77,7 @@ struct GleamServer: Sendable {
         }
         return catalog
     }
-    func catalog() async throws -> [GleamItem] {
+    func catalog() async throws -> [GleamApp] {
         try await catalogWithAccess().items
     }
 }

@@ -42,6 +42,8 @@ if(local){
   process.env.CODEX_HOME = root;
   await mkdir(join(root, 'visualizations'));
   await writeFile(chart, '<meta name="gleam-presentation" content="workspace"><h1>Glacier depth</h1>');
+  const {receiveUpload} = await service('uploads.mjs');
+  session.upload = (key, file) => receiveUpload(root,key,file);
   const {RepositoryTracker} = await service('../agent/repositories.ts');
   session.repositories = new RepositoryTracker(root);
   const checkout = join(root, 'Forecast');
@@ -60,6 +62,7 @@ if(local){
 let frames = 0;
 let snapshots = 0;
 let history = 0;
+const pages = [];
 const rpc = async (method, params) => {
   if(local && params?.includedThreadIds?.includes(failures.thread))return {data:[{id:failures.thread}]};
   if(local && params?.threadId===failures.thread){
@@ -67,7 +70,16 @@ const rpc = async (method, params) => {
     if(method==='thread/read')return {thread:{id:failures.thread,status:statuses.idle}};
     if(method==='thread/queue/list')return {data:[]};
     assert.equal(method,'thread/items/list');
-    return {data:[{turnId:interrupted.turnId,item:{id:'chart',type:'agentMessage',text:'[Chart](<'+chart+'>)'}},
+    if (params.cursor) {
+      const key = params.cursor;
+      pages.push(key);
+      if (key === 'third' && pages.filter(page => page === key).length <= 2) {
+        throw Error('History temporarily unavailable');
+      }
+      return {data: [{turnId:key,item:{id:'older',type:'agentMessage',text:key}}],
+        nextCursor: {first:'second', second:'third'}[key]};
+    }
+    return {nextCursor:'first',data:[{turnId:interrupted.turnId,item:{id:'chart',type:'agentMessage',text:'[Chart](<'+chart+'>)'}},
       {turnId:interrupted.turnId,item:{id:'original',type:'userMessage',
       clientId:'gleam-'+delivery.receipt,content:[{type:'text',text:delivery.text}]}}]};
   }
@@ -158,23 +170,27 @@ try {
   };
   const executable = join(root, "store");
   await run("swiftc", [
-    "-swift-version", "5", "Gleam/Store/Downloads.swift", "Gleam/Store/Models.swift",
-    "Gleam/Store/GleamStore.swift", "Gleam/Chats/ChatClient.swift", "WidgetShared/WidgetEdit.swift", "Gleam/Store/Server.swift", "tests/StoreSmoke.swift",
+    "-swift-version", "5", "Gleam/Store/SQLite.swift", "Gleam/Store/ChatCache.swift", "Gleam/Store/GleamDatabase.swift",
+    "Gleam/Store/Downloads.swift", "Gleam/Store/Models.swift", "Gleam/Store/Uploads.swift", "Gleam/Chats/ChatHomeIndex.swift",
+    "Gleam/Store/GleamStore.swift", "Gleam/Chats/ChatClient.swift", "WidgetShared/WidgetEdit.swift", "Gleam/Store/Server.swift", "tests/StorageSmoke.swift", "tests/StoreSmoke.swift",
     "-o", executable,
   ]).catch(e => { throw Error(e.stderr || e.message) });
   const base = {icon:"square", subtitle:"", pinned:false};
   db.publish({...base, id:"checklist", title:"Checklist", kind:"native", pinned:true,
               files:{"index.js":"dGVzdA=="}});
-  db.publish({...base, id:"stats", title:"Stats", kind:"report", files:{"index.html":"dGVzdA=="}});
-  const save = db.save.bind(db);
+  db.publish({...base, id:"stats", title:"Stats", kind:"web", files:{"index.html":"dGVzdA=="}});
+  // Lose one acknowledgement after committing a real encrypted chat message.
+  const commitMessage = db.message.bind(db);
+  const {readCommand} = await service("messages.mjs");
   let lost = false;
-  db.save = (...args) => {
-    const result = save(...args);
-    if (args[2] && !lost) {
+  db.message = body => {
+    const result = commitMessage(body);
+    if (readCommand({...body, receipt:result.receipt}, Buffer.alloc(32,7)).text !== "A") return result;
+    if (!lost) {
       lost = true;
       throw new RequestError("Simulated lost acknowledgement", 503);
     }
-    if (args[2]) db.acknowledge(result.receipt, "started");
+    db.acknowledge(result.receipt, "started");
     return result;
   };
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
@@ -184,21 +200,28 @@ try {
     run(executable, [origin, root, thread], {env}),
     run(executable, [origin, join(root, 'observer'), thread, 'observer'], {env}),
   ]);
-  const {readCommand} = await service('messages.mjs');
   const message = db.pending().find(event => event.sealed);
   const command = readCommand(message, Buffer.alloc(32, 7));
   assert.equal(command.thread, 'new:unassigned');
   assert.equal(command.text, 'Compare the routes\n\n> Earlier reply\n> **Route**\n> Take the ridge.\n\n> Earlier screenshot\n> Image 2 of 2 · River');
+  if (local) {
+    const {resolveUploads} = await service('uploads.mjs');
+    const {links} = await resolveUploads(root,Buffer.alloc(32,7),command.files);
+    assert.equal(links.length,1);
+    assert.match(links[0], /Trip-clip\.mov/);
+    assert.deepEqual(await readFile(links[0].split('<')[1].split('>')[0]), Buffer.alloc(4*65536+25,255));
+  }
   assert.equal(command.model, 'claude:opus');
   assert.equal(command.effort, 'high');
   if(local)assert.equal(replies.length,failures.approval.expectedReplies);
   assert.equal(frames, 6);
   assert.equal(listeners, 2);
   assert.equal(history, 1);
+  if (local) assert.deepEqual(pages, ['first', 'second', 'third', 'third', 'third']);
   // Two snapshots plus one explicit refresh, with no polling during streaming.
   assert.equal(snapshots, directory.protocolVersion === 1 ? 3 : 2);
-  assert.equal(db.inbox().length, 3);
-  assert.equal(db.draft(db.item("stats")).note, "A");
+  assert.equal(lost, true);
+  assert.equal(db.pending().filter(event => event.sealed).length, 1);
   console.log(result.stdout.trim());
 } finally {
   server.close();

@@ -1,7 +1,7 @@
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 export const maxBundleBytes = 64 * 1024 * 1024;
-export const maxFeedbackBytes = 4 * 1024 * 1024;
+export const maxRequestBytes = 4 * 1024 * 1024;
 export const validID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 export const privateHeaders = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' };
 /** @param {unknown} value @returns {value is Record<string,any>} */
@@ -14,11 +14,6 @@ const hash = (text) => createHash('sha256').update(text).digest('hex');
 export function messageReceipt(agent, sealed) {
   return hash(agent === 'primary' ? sealed : agent + ':' + sealed);
 }
-/** @param {string} agent @param {string} id @param {string} revision @param {unknown} submission */
-export function feedbackReceipt(agent, id, revision, submission) {
-  return hash(JSON.stringify([agent === 'primary' ? id : agent + '/' + id, revision, submission]));
-}
-
 // Older hosts ignore unknown fields. Use a distinct action so they cannot
 // accidentally register a second phone or publish an app as the original owner.
 /** @param {string} action @param {string} [agent] */
@@ -45,58 +40,6 @@ function check(ok, message) {
   }
 }
 
-/** @param {unknown} value @returns {unknown} */
-function canonical(value, depth = 0) {
-  check(depth < 80, 'Feedback nesting is too deep.');
-  if (Array.isArray(value)) {
-    return value.map((item) => canonical(item, depth + 1));
-  }
-  if (!isObject(value)) {
-    return value;
-  }
-  return Object.fromEntries(
-    Object.keys(value)
-      .sort()
-      .map((key) => [key, canonical(value[key], depth + 1)]),
-  );
-}
-
-/** @param {string} kind @param {Record<string,any>} data */
-export function validateFeedback(kind, data) {
-  check(isObject(data), 'Expected a JSON object.');
-  if (kind === 'report') {
-    check(typeof data.note === 'string', 'Expected a report note.');
-  } else {
-    check(
-      kind === 'mockup' &&
-        data.schema === 1 &&
-        typeof data.review === 'string' &&
-        data.review &&
-        Array.isArray(data.decisions) &&
-        isObject(data.records),
-      'Expected a complete Apollo decisions export.',
-    );
-    for (const [key, item] of Object.entries(data.records)) {
-      check(
-        /^[\w-]+\/[\w-]+$/.test(key) &&
-          isObject(item) &&
-          (item.note === undefined || typeof item.note === 'string') &&
-          (item.choice === undefined || (typeof item.choice === 'string' && !item.revise)) &&
-          (item.comments === undefined ||
-            (Array.isArray(item.comments) &&
-              item.comments.every(
-                (/** @type {{text?:unknown,variant?:unknown}} */ c) =>
-                  typeof c?.text === 'string' && typeof c.variant === 'string',
-              ))),
-        'Invalid review record.',
-      );
-    }
-  }
-  const json = JSON.stringify(data);
-  check(Buffer.byteLength(json) <= maxFeedbackBytes, 'Feedback too large.');
-  return json;
-}
-
 /** @param {Buffer} bytes */
 export function imageType(bytes) {
   if (bytes?.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) {
@@ -113,14 +56,14 @@ export function imageType(bytes) {
 
 /** @param {Record<string,any>} options */
 export function validateRelease(
-  { cover, files, icon, id, kind, pinned, subtitle, thread, title, upstream },
+  { cover, files, icon, id, kind, pinned, subtitle, title, upstream },
   external = false,
 ) {
   check(
     typeof id === 'string' && validID.test(id),
     'Use a lowercase app ID with letters, numbers, hyphens or underscores.',
   );
-  check(['native', 'web', 'mockup', 'report'].includes(kind), 'Unknown kind.');
+  check(['native', 'web'].includes(kind), 'Unknown kind.');
   check(
     typeof title === 'string' &&
       title.trim() &&
@@ -132,10 +75,6 @@ export function validateRelease(
   check(
     typeof icon === 'string' && /^[\w.-]{1,96}$/.test(icon) && typeof pinned === 'boolean',
     'Invalid icon or pin.',
-  );
-  check(
-    !thread || (typeof thread === 'string' && /^(?:claude:)?[\w.-]{1,160}$/.test(thread)),
-    'Invalid thread ID.',
   );
   check(
     !upstream ||
@@ -174,7 +113,7 @@ export function validateRelease(
   check(bytes <= maxBundleBytes, 'Bundle exceeds 64 MiB.');
   if (cover) {
     check(
-      typeof cover === 'string' && Buffer.byteLength(cover, 'base64') <= maxFeedbackBytes,
+      typeof cover === 'string' && Buffer.byteLength(cover, 'base64') <= maxRequestBytes,
       'Cover exceeds 4 MiB.',
     );
     imageType(Buffer.from(cover, 'base64'));
@@ -224,33 +163,17 @@ export class Catalog {
       CREATE TABLE IF NOT EXISTS releases (
         id TEXT NOT NULL, revision TEXT NOT NULL, title TEXT NOT NULL, subtitle TEXT NOT NULL, icon TEXT NOT NULL,
         pinned INTEGER NOT NULL, kind TEXT NOT NULL, updatedAt INTEGER NOT NULL,
-        thread TEXT, upstream TEXT, cover BLOB, bundle TEXT NOT NULL, PRIMARY KEY(id,revision)
+        upstream TEXT, cover BLOB, bundle TEXT NOT NULL, PRIMARY KEY(id,revision)
       ) STRICT;
       CREATE TABLE IF NOT EXISTS active (
         id TEXT PRIMARY KEY,revision TEXT NOT NULL,
         FOREIGN KEY(id,revision) REFERENCES releases(id,revision)
-      ) STRICT;
-      CREATE TABLE IF NOT EXISTS drafts (
-        id TEXT NOT NULL,revision TEXT NOT NULL,body TEXT NOT NULL,PRIMARY KEY(id,revision),
-        FOREIGN KEY(id,revision) REFERENCES releases(id,revision)
-      ) STRICT;
-      CREATE TABLE IF NOT EXISTS submissions (
-        receipt TEXT PRIMARY KEY,id TEXT NOT NULL,revision TEXT NOT NULL,submittedAt INTEGER NOT NULL,body TEXT NOT NULL,
-        FOREIGN KEY(id,revision) REFERENCES releases(id,revision)
-      ) STRICT;
-      CREATE TABLE IF NOT EXISTS targets (
-        receipt TEXT PRIMARY KEY REFERENCES submissions(receipt), sealed TEXT NOT NULL
-      ) STRICT;
-      CREATE TABLE IF NOT EXISTS codex_delivery (
-        receipt TEXT PRIMARY KEY REFERENCES submissions(receipt),
-        state TEXT NOT NULL CHECK(state IN ('queued','started'))
       ) STRICT;
       CREATE TABLE IF NOT EXISTS archive(id TEXT PRIMARY KEY) STRICT;
       CREATE TABLE IF NOT EXISTS directory(id INTEGER PRIMARY KEY, sealed TEXT NOT NULL) STRICT;
       CREATE TABLE IF NOT EXISTS messages(
         receipt TEXT PRIMARY KEY, sealed TEXT NOT NULL, state TEXT CHECK(state IN ('queued','started'))
       ) STRICT;
-      CREATE INDEX IF NOT EXISTS by_item ON submissions(id,revision,submittedAt);
     `);
     // Old releases keep their original keys. Backfill once, in the same transaction as the version marker.
     this.db.exec(`
@@ -530,7 +453,7 @@ export class Catalog {
       'Unsupported app manifest.',
     );
     validateRelease(args, !!assets);
-    const { cover, files, icon, id, kind, pinned, seed, subtitle, thread, title, upstream } = args;
+    const { cover, files, icon, id, kind, pinned, subtitle, title, upstream } = args;
     check(!upstream || this.agent === 'primary', 'Secondary agents require an isolated upstream.');
     const bundle = assets ? assets.bundle : JSON.stringify({ files });
     const revision = hash(
@@ -541,13 +464,11 @@ export class Catalog {
         kind,
         icon,
         pinned,
-        thread,
         upstream,
         assets ? assets.cover : cover,
         assets ? bundle : hash(bundle),
       ]),
     );
-    const initial = seed ? validateFeedback(kind, seed) : undefined;
     return this.transaction(() => {
       const key = this.key(id);
       this.db
@@ -556,7 +477,7 @@ export class Catalog {
       check(this.installation(id).space === this.space, 'Cannot replace a shared installation.');
       this.db
         .prepare(`INSERT OR IGNORE INTO releases
-        (id,revision,title,subtitle,icon,pinned,kind,updatedAt,thread,upstream,cover,bundle) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`)
+        (id,revision,title,subtitle,icon,pinned,kind,updatedAt,upstream,cover,bundle) VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
         .run(
           key,
           revision,
@@ -566,7 +487,6 @@ export class Catalog {
           +pinned,
           kind,
           Date.now(),
-          thread || null,
           upstream || null,
           assets
             ? assets.cover
@@ -577,9 +497,6 @@ export class Catalog {
               : null,
           bundle,
         );
-      if (initial) {
-        this.db.prepare('INSERT OR IGNORE INTO drafts VALUES (?,?,?)').run(key, revision, initial);
-      }
       this.db.prepare('INSERT OR REPLACE INTO active VALUES (?,?)').run(key, revision);
       return publicItem(this.item(id, revision));
     });
@@ -660,7 +577,7 @@ export class Catalog {
     return {
       items: this.db
         .prepare(`SELECT ${fields},i.slug,i.application,i.space FROM active JOIN releases r USING(id,revision)
-      JOIN installations i ON i.key=r.id JOIN members m ON m.space=i.space WHERE i.agent=? AND m.identity=? AND r.id ${archived ? 'IN' : 'NOT IN'} (SELECT id FROM archive)
+      JOIN installations i ON i.key=r.id JOIN members m ON m.space=i.space WHERE i.agent=? AND m.identity=? AND r.kind IN ('native','web') AND r.id ${archived ? 'IN' : 'NOT IN'} (SELECT id FROM archive)
       ORDER BY r.updatedAt DESC,r.rowid DESC`)
         .all(this.agent, this.identity)
         .map((row) => {
@@ -703,158 +620,25 @@ export class Catalog {
         .get(this.key(id), revision).cover,
     );
   }
-  /** @param {{id:string,revision:string}} options */
-  draft({ id, revision }) {
-    const row = this.db
-      .prepare('SELECT body FROM drafts WHERE id=? AND revision=?')
-      .get(this.key(id), revision);
-    return row ? JSON.parse(row.body) : null;
-  }
-
-  /** @param {import("./contracts.ts").Item} item @param {Record<string,any>} data @param {boolean} submit @param {string|undefined} key @param {string|undefined} target */
-  save(item, data, submit, key, target) {
-    if (target !== undefined) {
-      check(
-        submit &&
-          key &&
-          typeof target === 'string' &&
-          target.length <= 2048 &&
-          /^[A-Za-z0-9+/]{40,}={0,2}$/.test(target),
-        'Invalid destination.',
-      );
-    }
-    const { id, kind, revision } = item;
-    const body = validateFeedback(kind, data);
-    if (key !== undefined) {
-      check(/^[\w.-]{1,128}$/.test(key), 'Invalid submission ID.');
-    }
-    const receipt = feedbackReceipt(this.agent, id, revision, key ?? canonical(data));
-    return this.transaction(() => {
-      if (submit) {
-        // A lost response can cause a retry after a newer draft. Do not overwrite that draft.
-        const previous = this.db
-          .prepare(
-            'SELECT submittedAt,body,sealed FROM submissions LEFT JOIN targets USING(receipt) WHERE receipt=?',
-          )
-          .get(receipt);
-        if (previous) {
-          if (
-            (previous.sealed ?? undefined) !== target ||
-            JSON.stringify(canonical(JSON.parse(previous.body))) !== JSON.stringify(canonical(data))
-          ) {
-            throw new RequestError('Submission ID was already used with different feedback.', 409);
-          }
-          return { receipt, submittedAt: previous.submittedAt };
-        }
-      }
-      const current = this.draft(item);
-      if (current?.review && current.review !== data.review) {
-        throw new RequestError('This feedback belongs to a different review.', 409);
-      }
-      this.db
-        .prepare('INSERT OR REPLACE INTO drafts VALUES (?,?,?)')
-        .run(this.key(id), revision, body);
-      if (!submit) {
-        return { saved: true };
-      }
-      const submittedAt = Date.now();
-      this.db
-        .prepare('INSERT INTO submissions VALUES (?,?,?,?,?)')
-        .run(receipt, this.key(id), revision, submittedAt, body);
-      if (target) {
-        this.db.prepare('INSERT INTO targets VALUES(?,?)').run(receipt, target);
-      }
-      return { receipt, submittedAt };
-    });
-  }
-
-  /** @param {import("./contracts.ts").Item} item @param {string} receipt */
-  delivery(item, receipt) {
-    const row = this.db
-      .prepare(`SELECT state FROM submissions
-      LEFT JOIN codex_delivery USING(receipt) WHERE receipt=? AND id=? AND revision=?`)
-      .get(receipt, this.key(item.id), item.revision);
-    if (!row) {
-      throw new RequestError('Unknown submission.', 404);
-    }
-    return { state: row.state ?? 'received' };
-  }
-
   /** @param {string} receipt @param {string} state */
   acknowledge(receipt, state) {
     if (
       !this.db
-        .prepare(
-          'SELECT 1 FROM message_routes WHERE agent=? AND receipt=? UNION ALL SELECT 1 FROM submissions s JOIN installations i ON i.key=s.id WHERE i.agent=? AND s.receipt=?',
-        )
-        .get(this.agent, receipt, this.agent, receipt)
+        .prepare('SELECT 1 FROM message_routes WHERE agent=? AND receipt=?')
+        .get(this.agent, receipt)
     ) {
       throw new RequestError('Unknown delivery.', 404);
     }
-    if (
-      this.db
-        .prepare("UPDATE messages SET state=? WHERE receipt=? AND state IS NOT 'started'")
-        .run(state, receipt).changes
-    ) {
-      return;
-    }
-    if (
-      this.db
-        .prepare(
-          'SELECT 1 FROM messages JOIN message_routes USING(receipt) WHERE receipt=? AND agent=?',
-        )
-        .get(receipt, this.agent)
-    ) {
-      return;
-    }
     this.db
-      .prepare(`INSERT INTO codex_delivery VALUES(?,?)
-      ON CONFLICT(receipt) DO UPDATE SET state=excluded.state WHERE codex_delivery.state='queued'`)
-      .run(receipt, state);
+      .prepare("UPDATE messages SET state=? WHERE receipt=? AND state IS NOT 'started'")
+      .run(state, receipt);
   }
 
   pending() {
     return this.db
-      .prepare(`SELECT i.slug AS id,s.revision,s.receipt,r.thread,r.kind,d.state,t.sealed AS target FROM submissions s
-      JOIN releases r USING(id,revision) JOIN installations i ON i.key=s.id LEFT JOIN codex_delivery d USING(receipt)
-      LEFT JOIN targets t USING(receipt) WHERE i.agent=? AND (r.thread IS NOT NULL OR t.sealed IS NOT NULL) AND d.state IS NOT 'started'
-      ORDER BY s.submittedAt,s.rowid`)
-      .all(this.agent)
-      .concat(
-        this.db
-          .prepare(
-            "SELECT receipt,sealed,state FROM messages JOIN message_routes USING(receipt) WHERE agent=? AND state IS NOT 'started' ORDER BY messages.rowid",
-          )
-          .all(this.agent),
-      );
-  }
-
-  /** @param {string|null} [thread] */
-  inbox(thread = null) {
-    return this.db
-      .prepare(`SELECT s.receipt,i.slug AS id,s.revision,s.submittedAt,r.kind,r.title,r.thread
-      FROM submissions s JOIN releases r USING(id,revision)
-      JOIN installations i ON i.key=s.id WHERE i.agent=? AND (? IS NULL OR r.thread=?) ORDER BY s.submittedAt DESC,s.rowid DESC`)
-      .all(this.agent, thread, thread);
-  }
-
-  /** @param {Record<string,any>} options */
-  feedback({ draft, id, receipt, revision }) {
-    if (receipt) {
-      check(!draft, 'Use either --receipt or --draft.');
-      const row = this.db
-        .prepare('SELECT body,revision FROM submissions WHERE id=? AND receipt=?')
-        .get(this.key(id), receipt);
-      return row && (!revision || row.revision === revision) ? JSON.parse(row.body) : null;
-    }
-    const item = this.item(id, revision);
-    if (draft) {
-      return this.draft(item);
-    }
-    const row = this.db
-      .prepare(`SELECT body FROM submissions WHERE id=? AND revision=?
-      ORDER BY submittedAt DESC,rowid DESC LIMIT 1`)
-      .get(this.key(id), item.revision);
-    return row ? JSON.parse(row.body) : null;
+      .prepare(
+        "SELECT receipt,sealed,state FROM messages JOIN message_routes USING(receipt) WHERE agent=? AND state IS NOT 'started' ORDER BY messages.rowid",
+      )
+      .all(this.agent);
   }
 }

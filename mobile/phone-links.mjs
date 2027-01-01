@@ -6,7 +6,8 @@ import { homedir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { readVisual } from '../agent/visual.ts';
+import { previewVersion, readVisual } from '../agent/visual.ts';
+import { maxBundleBytes } from './catalog.mjs';
 
 const loopback = new Set(['localhost', '127.0.0.1', '[::1]']);
 
@@ -51,6 +52,38 @@ export class PreviewError extends Error {}
 const hash = (text) => createHash('sha256').update(text).digest('hex');
 const chunkSize = 1_500_000;
 
+/** @param {string} thread @param {string} raw */
+export const previewID = (thread, raw) => hash(thread + String.raw`\n` + raw);
+
+/** Read the authorized file once. Never turn a URL or an image into an installed web app.
+ * @param {string} raw @param {string} thread @param {string} [version] */
+export async function appSnapshot(raw, thread, version) {
+  const { file, picture, stat, video } = await openLocal(raw);
+  try {
+    const stamp = previewVersion(stat);
+    if (picture || video || stat.size > maxBundleBytes || (version && version !== stamp)) {
+      throw new PreviewError('Open the latest standalone HTML preview to add it to Apps.');
+    }
+    const bytes = await file.readFile();
+    if (previewVersion(await file.stat()) !== stamp) {
+      throw new PreviewError('The preview changed. Open it again.');
+    }
+    return { bytes, source: { id: previewID(thread, raw), version: stamp } };
+  } finally {
+    await file.close();
+  }
+}
+
+const reviewDirectory = () => join(homedir(), 'Library', 'Application Support', 'Gleam', 'reviews');
+
+/** @param {string} path */
+export function previewRoot(path) {
+  return [
+    reviewDirectory(),
+    join(process.env.CODEX_HOME || join(homedir(), '.codex'), 'visualizations'),
+  ].find((base) => path.startsWith(base + sep));
+}
+
 /** @param {string} raw */
 async function openLocal(raw) {
   const target = raw.split(/[?#]/, 1)[0];
@@ -58,12 +91,8 @@ async function openLocal(raw) {
   const path = decoded.startsWith('~/') ? join(homedir(), decoded.slice(2)) : decoded;
   const video = /\.(mp4|mov|m4v)$/i.exec(path)?.[1]?.toLowerCase();
   const picture = /\.(?:png|jpe?g|webp)$/i.test(path);
-  const reviews = join(homedir(), 'Library', 'Application Support', 'Gleam', 'reviews');
-  const roots = [
-    reviews,
-    join(process.env.CODEX_HOME || join(homedir(), '.codex'), 'visualizations'),
-  ];
-  const root = roots.find((base) => path.startsWith(base + sep));
+  const root = previewRoot(path);
+  const reviews = reviewDirectory();
   if (
     !root ||
     resolve(path) !== path ||
@@ -113,9 +142,7 @@ export async function previewMetadata(raw, headerOnly = false) {
       ? undefined
       : {
           ...(await readVisual(file, headerOnly)),
-          searchVersion: createHash('sha256')
-            .update([stat.dev, stat.ino, stat.size, stat.ctimeMs, stat.mtimeMs].join(':'))
-            .digest('hex'),
+          searchVersion: previewVersion(stat),
         };
   } finally {
     await file.close();
@@ -148,9 +175,7 @@ export async function phoneLink(raw, offset, version, largeHTML = false, sync) {
     }
     // Keep each encrypted reply well below the relay frame limit. Reopen by the
     // thread-bound handle on every request and never join two different revisions.
-    const stamp = createHash('sha256')
-      .update([stat.dev, stat.ino, stat.size, stat.ctimeMs, stat.mtimeMs].join(':'))
-      .digest('hex');
+    const stamp = previewVersion(stat);
     if (
       !Number.isSafeInteger(offset) ||
       offset < 0 ||

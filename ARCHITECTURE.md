@@ -4,10 +4,10 @@ Gleam lets someone review work on a phone, go offline and continue the same conv
 
 ## Follow a review
 
-1. A user asks for a mockup in a Codex thread. The agent previews the artifact locally. When asked to publish, the CLI uploads a revision and registers its route back to the originating thread.
-2. The phone downloads the revision. Choices and comments stay in a local draft until the user sends them. Opening or preloading an artifact must never trigger a turn.
-3. Sending freezes the submission against that revision. The phone can queue it offline. A host receipt means the host saved it. The relay may still be offline.
-4. The Mac relay delivers the submission to the registered thread or the destination the user chose. The agent reads the exact receipt and revision and flags conflicts with newer work before editing. Feedback alone grants no permission to release or deploy.
+1. The agent links a standalone report or mockup in the conversation. The relay gives the phone a thread-scoped preview handle. Opening it downloads the file without starting a turn or creating an app.
+2. The phone keeps choices by thread, preview and file version. The relay synchronizes them with the original decisions file on the Mac. Sending feedback is an ordinary encrypted chat message.
+3. **Add to Apps** asks the Mac to verify the displayed revision and publish a web app snapshot. The catalog contains only web and native apps. The paired Mac maps an app revision to its conversation and sends the mapping in the encrypted directory.
+4. Opening the installed snapshot uses the same preview sandbox and choices. Editing the original HTML requires adding the new revision explicitly. The app keeps its identity across revisions.
 
 Keep these states distinct in the UI and in tests. A retry after a lost connection must not start a second turn. Approvals, interrupts and edits to live app data require a connection because they depend on current state.
 
@@ -16,7 +16,7 @@ Keep these states distinct in the UI and in tests. A retry after a lost connecti
 - **Codex and Claude Code** own conversation history and execution for their respective threads. Preserve thread IDs across clients. Sidebar organization can change without changing the checkout. Respect the single writer for a thread.
 - **The Mac desktop client** can run independently. It renders interactive replies in isolated frames without access to the desktop bridge.
 - **The relay** connects the paired phone to the local providers and their projects. Run one relay per agent. Keep local thread routing and project access on the Mac.
-- **The host** stores the catalog, revisions, receipts and queued messages. Chat payloads are sealed between paired endpoints. The host can read published artifacts, review data and routing metadata. Choose a host you trust.
+- **The host** stores the catalog, revisions, receipts and queued messages. Chat payloads are sealed between paired endpoints. The host can read published app bundles, including HTML explicitly added to Apps. Choose a host you trust.
 - **The iPhone shell** owns navigation, chats, pairing, downloads, drafts and delivery. Scope local state to the host and paired agent. Keep personal apps, content and credentials out of the binary.
 
 ## Shared conversation state
@@ -25,11 +25,26 @@ Keep these states distinct in the UI and in tests. A retry after a lost connecti
 
 Desktop and the relay each instantiate the same headless Fate graph in `agent/workspace.ts`. Provider history remains authoritative. Both clients apply the same streaming mutation and select directory summaries, timelines, pending requests and account limits independently. A token arriving in one thread leaves the sidebar and other conversations unchanged.
 
+For data shared across clients, normalize provider events and desktop companion snapshots at the boundary. Apply them through a Fate mutation and read the resulting view for both React and the encrypted phone payloads. Keep one source per agent. A complete snapshot replaces missing values, while a partial event preserves fields it omits. Invalidate pending reads when the source changes. For example, the usage rings and the in-chat limit notice both read `AccountLimits` even when the desktop already fetched the values.
+
 Within a chat, match items by both turn and item ID. A provider may reuse an item ID in another turn. Prefer a live reply over history only when it extends the same text. Match queued submissions to user messages by client ID. A missing read receipt leaves the device's local read state in effect.
 
 On desktop, `src/workspace.ts` binds the views to React. An open chat selects its summary, timeline and live reply together so a received message and the removal of its pending copy paint together. The first chunk places the reply in the timeline. Further chunks update only the live reply. An interrupted turn keeps the partial text until provider history replaces it. `src/timeline.ts` batches text by thread and flushes it before final events. `src/storage.ts` restores local preferences and unsent work.
 
 The relay runs without Electron. `mobile/relay.mjs` reads the directory view and `mobile/chat.mjs` selects authorized chat pages. One replaceable page selection keeps device-specific data and older pages separate from live replies. Only the current page merges matching live text. Swift reads serialized snapshots and updates over the encrypted relay and keeps its native cache, offline outbox and rendering. Older peers can still exchange the original fields. `scripts/pack-agent.mjs` bundles the shared runtime for the CLI and runner.
+
+### What the iPhone keeps
+
+SwiftUI observes `GleamStore` and the open `ChatTimeline`. Fate runs on the relay. The phone decodes encrypted views into native Swift values and scopes files to the host and paired agent. Treat local data according to its owner.
+
+- [GleamDatabase](ios/Gleam/Store/GleamDatabase.swift) stores the library, projects, conversations, drafts and delivery receipts in `gleam.sqlite`. Save the frozen request body, encrypted envelope and submission ID before sending. Commit the acknowledgement, history and related library changes together. Preserve newer edits and reconcile remote draft revisions by receipt or draft token.
+- [PromptFile](ios/Gleam/Store/Uploads.swift) keeps attachment bytes in the phone’s uploads directory for drafts and local history. The frozen outbox stores only a manifest for each file. Before submitting a message, the phone resumes missing 64 KiB chunks over the encrypted chat connection. [The relay](mobile/uploads.mjs) stores files by agent and pairing, verifies the size and SHA-256 digest and supplies supported images as agent inputs. Videos and other files reach the agent as links to local copies.
+- [ChatCache](ios/Gleam/Store/ChatCache.swift) writes message rows and the corresponding pagination cursor in one transaction in `chats/history.sqlite`. This cache has a separate serial queue, complete file protection and no backups. Losing it must never lose an unsent message. A late read must never replace a fresh page.
+- Both databases use system SQLite with write-ahead logging. Version the schema with `user_version`. Import the previous library and feedback files in the initial transaction. Migrate older chat pages when their thread opens. Leave the original files untouched during this rollout. Once imported, SQLite takes precedence.
+- Keep account limits in memory. The directory and open chat refresh independently, so their snapshots can briefly differ. Check the directory revision, page version and stream sequence. Apply an append only to the matching turn and item. Reload on a gap or mismatch.
+- Store downloaded apps, images and previews as files. Keep shared agent state in Fate. A local database commit is independent of host acceptance and agent execution.
+
+Run `bash ios/tests/store.sh` to exercise migration, rollback, draft recovery, cursor consistency and delivery retries against an isolated service.
 
 Exercise changes with `agent/fixtures/status.json` and `agent/fixtures/failures.json` across the desktop adapter, relay and Swift store. Keep old payloads readable, verify that a live request takes precedence over a passive waiting label and check the packed CLI and runner whenever imports change.
 
@@ -39,7 +54,7 @@ Exercise changes with `agent/fixtures/status.json` and `agent/fixtures/failures.
 
 The host supplies the review root, read-only pins, app identity and eligible review tokens. Never accept a model-supplied thread ID or read a model-supplied feedback path. Explicit attachments stay with the message. A successful presentation produces a normal inline artifact from the provider's recorded tool result. Replaying a transcript must never execute a tool. Resolve a mockup only on successful completion of the corresponding turn, against the same thread and revision.
 
-Send the original user text, including through Codex’s queue. Supply application context separately on direct Codex turns and via Claude’s UserPromptSubmit hook. Only successful Gleam tool results mark a review resolved or report a user blocker. Treat historical prompt wrappers and status directives as ordinary text. Start a new Gleam conversation for tools when the existing Codex thread lacks them. Before dispatch, the relay records app and feedback revision IDs in the shared `reviews.sqlite` index, keyed by thread and Codex client message ID. This lets the desktop recover the right receipt when it owns the turn without storing a second copy of the feedback text. The app and feedback tools receive only the current turn’s metadata. Hosted runners use the publishing CLI for artifacts. A local presentation never publishes a file.
+Send the original user text, including through Codex’s queue. Supply application context separately on direct Codex turns and via Claude’s UserPromptSubmit hook. Only successful Gleam tool results mark a review resolved or report a user blocker. Treat historical prompt wrappers and status directives as ordinary text. Start a new Gleam conversation for tools when the existing Codex thread lacks them. Before dispatch, the relay records the app ID and revision in the shared `reviews.sqlite` index, keyed by thread and Codex client message ID. The desktop can recover the app context and look up open mockups for that thread when it owns the turn. Hosted runners use the publishing CLI for artifacts. A local presentation never publishes a file.
 
 Exercise the native protocols with `scripts/codex-loopback.mjs` and `scripts/claude-smoke.mjs`. Both use isolated test homes and local model fixtures. The Codex test covers a phone submission while the desktop owns the turn, then resumes the thread with only the relay connected.
 
@@ -110,7 +125,7 @@ The SQLite FTS5 worker runs outside the renderer. Its disposable database is sco
 
 Each new pairing has a separate messaging key in the Mac and iPhone Keychains. Xcode provisions a device directly. For a QR invitation the phone generates random credentials and encrypts its claim with the one-time secret in the link. The host receives an invitation identifier, ciphertext and, after confirmation, the hash of a bearer token. Only accept a claim after comparing the displayed code.
 
-The catalog enforces device access on HTTP requests. The relay independently verifies encrypted commands against currently authorized keys, including the destination of review submissions. Review content remains visible to the host. Treat it as untrusted input. Key removal blocks future delivery, including undelivered queued messages. One relay serves multiple phones and seals the thread directory for each.
+The catalog enforces device access on HTTP requests. The relay independently verifies encrypted commands against currently authorized keys. Treat all chat and app content as untrusted input. Key removal blocks future delivery, including undelivered queued messages. One relay serves multiple phones and seals the thread directory for each.
 
 Upgrade the catalog, CLI, relay and phone together. Existing shared credentials are still supported for compatibility. The device list only manages new individual pairings. Rotating legacy credentials is a separate operation.
 
