@@ -558,10 +558,12 @@ try {
   await send('Another request');
   await expectLatest();
   await send('An extra request');
+  await page.locator('.queuedCard').nth(1).waitFor();
   await shot('queue');
   await prompt().click();
   await page.keyboard.press('ArrowUp');
   await prompt().filter({ hasText: 'An extra request' }).waitFor();
+  await page.locator('.queuedCard').nth(1).waitFor({ state: 'detached' });
   assert.equal(await page.locator('.queuedCard').count(), 1);
   await page.keyboard.press('Enter');
   await page.locator('.queuedCard').nth(1).waitFor();
@@ -941,8 +943,10 @@ try {
     await page.locator('.chatTitle').click();
     await page.getByRole('menuitem', { exact: true, name: 'Archive chat' }).click();
     await page.locator('.navButton[title="Workspace"]').click();
+    await page.locator('.chatTitle[title="Workspace"]').waitFor();
     await reopen();
-    await send('Implement the agreed design');
+    await prompt().fill('Implement the agreed design');
+    await prompt().filter({ hasText: 'Implement the agreed design' }).press('Enter');
     await page.getByText('Applied the design.', { exact: true }).waitFor();
     await dot.waitFor({ state: 'detached' });
     await marker.waitFor({ state: 'detached' });
