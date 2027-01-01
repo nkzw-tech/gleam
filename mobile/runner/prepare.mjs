@@ -11,7 +11,7 @@ for (const [directory, files] of Object.entries({
       .split(' ')
       .map((name) => name + '.ts'),
   mobile:
-    'access cli install parts platform app-data catalog chat-channel chat claude-channel devices live local messages phone-links phone registry relay routes server uploads watch websocket widgets'
+    'access cli install parts platform app-data catalog chat-channel chat claude-channel devices live local messages phone-links phone registry relay routes server uploads watch websocket widgets workspacePhone'
       .split(' ')
       .map((name) => name + '.mjs'),
 })) {
