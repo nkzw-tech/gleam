@@ -3,6 +3,8 @@ import type { PreviewLine, Repo } from './types.ts';
 
 type Tokens = ReturnType<typeof import('@nkzw/design/code').highlightCodeTokens>;
 
+const loadHighlighter = () => import('@nkzw/design/code');
+
 export function RemotePatch({
   path,
   repo,
@@ -24,7 +26,7 @@ export function RemotePatch({
           return;
         }
         show(rows);
-        const { highlightCodeTokens } = await import('@nkzw/design/code');
+        const { highlightCodeTokens } = await loadHighlighter();
         if (current) {
           const lang = path.split('.').at(-1)?.toLowerCase();
           setColors(highlightCodeTokens(rows.map((row) => row.text).join('\n'), lang));
