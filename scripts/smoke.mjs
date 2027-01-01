@@ -1097,12 +1097,15 @@ try {
         await frame.waitFor();
       }
       await expand.click();
-      await frame.contentFrame().getByText('Change').click();
+      // The embedded surface can still be moving under the pointer as it expands.
+      const preview = frame.contentFrame();
+      await preview.getByRole('button', { exact: true, name: 'Change' }).press('Enter');
+      await preview.getByRole('button', { name: 'Changed' }).waitFor();
       await btn('Back to chat').click();
       if (mode === 'workspace') {
         await frame.waitFor({ state: 'hidden' });
         await expand.click();
-        await frame.contentFrame().getByText('Changed').waitFor();
+        await preview.getByRole('button', { name: 'Changed' }).waitFor();
         await btn('Back to chat').click();
       }
     }
