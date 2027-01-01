@@ -18,6 +18,8 @@ import type {
 import {
   dynamicCall,
   dynamicTools,
+  FirstTitles,
+  titleGuide,
   toolGuide,
   turnScope,
   workspaceContext,
@@ -112,6 +114,7 @@ export class Codex {
   private readonly contexts = new Map<string, ToolScope | string>();
   private readonly activity = new ActivityState();
   private readonly loaded = new Set<string>();
+  private readonly titles = new FirstTitles();
   private readonly untitled = new Set<string>();
   private readonly drafts = new Map<string, Input<'create'>>();
   private readonly pendingMoves = new Map<string, string>();
@@ -177,7 +180,14 @@ export class Codex {
                     device: 'iphone' as const,
                   })
                 : (context ?? { device: 'unknown' as const });
-            void dynamicCall({ ...scope, root: this.options.reviewRoot }, data).then((result) => {
+            void dynamicCall(
+              {
+                ...scope,
+                root: this.options.reviewRoot,
+                setTitle: this.titles.forTurn(data.threadId, data.turnId),
+              },
+              data,
+            ).then((result) => {
               if (this.process === server) {
                 server.answer(id, result);
               }
@@ -251,6 +261,7 @@ export class Codex {
     this.loaded.clear();
     this.contexts.clear();
     this.untitled.clear();
+    this.titles.clear();
     this.drafts.clear();
     this.pendingMoves.clear();
     this.turns.clear();
@@ -405,6 +416,7 @@ export class Codex {
     if (method === 'thread/settings/updated') {
       this.settings.delete(threadId);
     } else if (method === 'thread/name/updated') {
+      this.titles.cancel(threadId);
       this.untitled.delete(threadId);
     }
     if (method === 'thread/closed' || reset) {
@@ -504,6 +516,7 @@ export class Codex {
         this.refreshQuestions(threadId);
         const { error, id, status } = p.turn;
         this.contexts.delete(threadId + ':' + id);
+        this.titles.cancel(threadId, id);
         if (problem(error) === 'limit') {
           void this.refreshUsage();
         }
@@ -775,6 +788,9 @@ export class Codex {
     const scope = turnScope(p, this.options.reviewRoot);
     const input = {
       additionalContext: {
+        ...(!steer && this.untitled.has(threadId)
+          ? { gleam_title: { kind: 'application', value: titleGuide } }
+          : null),
         ...(this.options.instructions
           ? { gleam: { kind: 'application', value: this.options.instructions + ' ' + toolGuide } }
           : null),
@@ -809,14 +825,16 @@ export class Codex {
       return reply;
     }
     if (this.turns.has(threadId) || this.sending.has(threadId)) {
-      throw new Error('This thread is busy. Queue the message or steer the active turn.');
+      throw new Error('This thread is busy. Queue the message or steer the active turn.', {
+        cause: 'rpc-rejected',
+      });
     }
     this.sending.add(threadId);
     try {
       if (!this.loaded.has(threadId)) {
         const thread = await this.resume(p);
         if (thread.status.type === 'active') {
-          throw new Error('This thread has an active turn.');
+          throw new Error('This thread has an active turn.', { cause: 'rpc-rejected' });
         }
       }
       const access = await this.permissions(p.cwd);
@@ -836,6 +854,21 @@ export class Codex {
         serviceTier: fast === undefined ? undefined : fast ? 'priority' : null,
       });
       this.contexts.set(threadId + ':' + turn.id, scope);
+      if (this.untitled.has(threadId)) {
+        const server = this.server;
+        this.titles.start(
+          threadId,
+          turn.id,
+          async () =>
+            !!(
+              await server.request<{ thread: WireThread }>('thread/read', {
+                includeTurns: false,
+                threadId,
+              })
+            ).thread.name,
+          (name) => server.request<void>('thread/name/set', { name, threadId }),
+        );
+      }
       this.settings.set(threadId, this.selection(p));
       // A move failure must never present a submitted turn as safe to resend.
       await this.materialized(threadId).catch((error: Error) =>
@@ -966,7 +999,9 @@ export class Codex {
       try {
         const queue = await this.queue(threadId);
         if (!queue) {
-          throw Error(this.server.warning ?? 'Codex cannot queue this message yet.');
+          throw Error(this.server.warning ?? 'Codex cannot queue this message yet.', {
+            cause: 'rpc-rejected',
+          });
         }
         if (!compatible()) {
           return false;
@@ -1214,6 +1249,7 @@ export class Codex {
       this.drafts.delete(threadId);
       this.pendingMoves.delete(threadId);
       this.untitled.delete(threadId);
+      this.titles.cancel(threadId);
       this.loaded.delete(threadId);
     },
     history: async ({ cursor, promptsOnly, summary, threadId }) =>
@@ -1285,6 +1321,7 @@ export class Codex {
         throw new Error('Enter a chat title.');
       }
       this.untitled.delete(threadId);
+      this.titles.cancel(threadId);
       await this.server.request('thread/name/set', { name: title.trim(), threadId });
       await this.materialized(threadId);
     },

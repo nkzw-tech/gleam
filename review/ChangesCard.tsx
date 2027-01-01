@@ -14,7 +14,9 @@ import { FileTsIcon } from '@phosphor-icons/react/FileTs';
 import { FileTsxIcon } from '@phosphor-icons/react/FileTsx';
 import { GitDiffIcon } from '@phosphor-icons/react/GitDiff';
 import { XIcon } from '@phosphor-icons/react/X';
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
+import { machineId } from '../agent/machines.ts';
+import { RemotePatch } from './RemotePatch.tsx';
 import type { Repo, ReviewTarget } from './types.ts';
 const icons = new Map(
   Object.entries({
@@ -88,6 +90,11 @@ function ChangesGroup({
     (a, b) =>
       score(b.path) - score(a.path) || b.additions + b.deletions - a.additions - a.deletions,
   );
+  const first = files[0];
+  const preview =
+    !!machineId(repo.threadId) && first && !first.binary && (first.additions || first.deletions)
+      ? first
+      : undefined;
   const additions = files.reduce((sum, f) => sum + f.additions, 0),
     deletions = files.reduce((sum, f) => sum + f.deletions, 0);
   const sep = repo.root.includes('\\') ? '\\' : '/';
@@ -105,7 +112,11 @@ function ChangesGroup({
           {files.length} {files.length === 1 ? 'file' : 'files'} changed
         </strong>
         <ChangeCount additions={additions} deletions={deletions} />
-        <Button icon={<ArrowsOutSimpleIcon />} onClick={() => onOpen(initial)} variant="quiet">
+        <Button
+          icon={<ArrowsOutSimpleIcon />}
+          onClick={() => onOpen(preview ? { ...initial, path: preview.path } : initial)}
+          variant="quiet"
+        >
           Expand
         </Button>
         {onDismiss && (
@@ -123,27 +134,31 @@ function ChangesGroup({
         {(more || files.length <= 5 ? files : files.slice(0, 4)).map((file) => {
           const Icon = icons.get(file.path.split('.').at(-1) ?? '') ?? FileCodeIcon;
           return (
-            <button
-              className="gleamFile"
-              key={file.path}
-              onClick={() => onOpen({ ...initial, path: file.path })}
-              title={file.path}
-              type="button"
-            >
-              <Icon size={18} weight="duotone" />
-              <Path
-                copyValue={repo.root.replace(/[\\/]$/, '') + sep + file.path.replaceAll('/', sep)}
-                focusable={false}
-                inline
-                path={file.path}
-              />
-              {file.binary ? (
-                <small>Binary</small>
-              ) : (
-                <ChangeCount additions={file.additions} deletions={file.deletions} />
+            <Fragment key={file.path}>
+              <button
+                className="gleamFile"
+                onClick={() => onOpen({ ...initial, path: file.path })}
+                title={file.path}
+                type="button"
+              >
+                <Icon size={18} weight="duotone" />
+                <Path
+                  copyValue={repo.root.replace(/[\\/]$/, '') + sep + file.path.replaceAll('/', sep)}
+                  focusable={false}
+                  inline
+                  path={file.path}
+                />
+                {file.binary ? (
+                  <small>Binary</small>
+                ) : (
+                  <ChangeCount additions={file.additions} deletions={file.deletions} />
+                )}
+                <CaretRightIcon size={13} />
+              </button>
+              {preview === file && (
+                <RemotePatch key={repo.revision} path={preview.path} repo={repo} scope={scope} />
               )}
-              <CaretRightIcon size={13} />
-            </button>
+            </Fragment>
           );
         })}
       </div>

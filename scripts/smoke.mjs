@@ -508,7 +508,8 @@ try {
   }
   await readEarlier();
   // Fill multiple lines so clearing the composer and inserting the prompt both resize the chat.
-  const longPrompt = 'slow first ' + 'Check the async actions in the examples. '.repeat(12).trim();
+  const longPrompt =
+    'Wait for steer: ' + 'Check the async actions in the examples. '.repeat(12).trim();
   const watchOutline = await outline.evaluateHandle((nav) => {
     const samples = [];
     const observer = new MutationObserver(() => {
@@ -559,7 +560,15 @@ try {
   await send('An extra request');
   await shot('queue');
   await prompt().click();
+  await page.keyboard.press('ArrowUp');
+  await prompt().filter({ hasText: 'An extra request' }).waitFor();
+  assert.equal(await page.locator('.queuedCard').count(), 1);
+  await page.keyboard.press('Enter');
+  await page.locator('.queuedCard').nth(1).waitFor();
+  await prompt().click();
   await page.keyboard.insertText('Unsent draft');
+  await page.keyboard.press('ArrowUp');
+  assert.equal(await page.locator('.queuedCard').count(), 2);
   await btn('Edit queued message').click();
   await page.locator('.queuedCard').nth(1).waitFor({ state: 'detached' });
   assert.equal(await page.locator('.queuedCard').count(), 1);
@@ -810,6 +819,21 @@ try {
   await send('report');
   const frame = page.frameLocator('.artifactFrame iframe').first();
   await frame.locator('html[data-nkzw-accent=teal][data-gleam-accent-end=purple]').waitFor();
+  const reportReply = page.locator('.message:has(> .artifact)').first();
+  await reportReply.locator(':scope > .replyMenu').waitFor({ state: 'attached' });
+  const reportParts = await reportReply
+    .locator(':scope > :is(.prose, .artifact)')
+    .evaluateAll((elements) =>
+      elements.map((element) => {
+        const { bottom, top } = element.getBoundingClientRect();
+        return { bottom, top };
+      }),
+    );
+  assert.equal(reportParts.length, 3);
+  assert(
+    reportParts[0].bottom < reportParts[1].top && reportParts[1].bottom < reportParts[2].top,
+    JSON.stringify(reportParts),
+  );
   await checkInlineWidth(page.locator('.artifact').first());
   await frame.getByRole('button', { exact: true, name: '10%' }).click();
   await changeAccent('pink');
@@ -873,8 +897,12 @@ try {
           .evaluate((element) => getComputedStyle(element).backgroundColor),
       ),
     );
+    await prompt().click();
+    await page.keyboard.insertText('Follow up');
     await page.locator('.navButton[title="Archived example"]').click();
     await page.locator('.empty').waitFor();
+    await dot.locator('.threadBadge[data-status="choices"]').waitFor();
+    assert.equal(await dot.locator('.unreadDot').count(), 0);
     await dot.hover();
     await page.getByRole('button', { name: 'Archive Workspace' }).click({ trial: true });
     await dot.hover();
@@ -882,6 +910,10 @@ try {
     await shot('choices-popover');
     await dot.click();
     await marker.waitFor();
+    await dot.locator('.unreadDot').waitFor();
+    await prompt().click();
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.press('Backspace');
     await page.mouse.move(18, 32);
     await dot.hover();
     await page.locator('.statusDetails').getByText('Mark as resolved').click();

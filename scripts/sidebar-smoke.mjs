@@ -51,9 +51,13 @@ try {
     assert(controlsEnd > 0, 'Expected macOS window controls over the workspace');
     const toggle = page.getByRole('button', { name: 'Hide sidebar' });
     assert((await toggle.boundingBox()).x >= controlsEnd);
+    const logo = await page.locator('.navTools .gleamWord').boundingBox();
     await toggle.click();
     const show = page.getByRole('button', { name: 'Show projects' });
-    assert((await show.boundingBox()).x >= controlsEnd);
+    const glyph = await show.locator('svg').boundingBox();
+    const button = await show.boundingBox();
+    assert(Math.abs(glyph.x - logo.x) < 2, 'Align the sidebar toggle with the wordmark');
+    assert(button.x >= controlsEnd - 16, 'Keep the toggle clear of the traffic lights');
     const lights = await app.evaluate(({ BrowserWindow }) =>
       BrowserWindow.getAllWindows()[0].getWindowButtonPosition(),
     );
@@ -233,6 +237,19 @@ try {
     ['rgb(1, 115, 245)', 'rgb(121, 175, 254)'],
   );
   await shot('unread');
+  const filters = page.getByRole('button', { name: 'Filter chats' });
+  await filters.locator('.unreadDot').waitFor();
+  await filters.click();
+  await page.getByRole('menuitemradio').first().waitFor();
+  assert.equal(await page.getByRole('menuitemradio').count(), 5);
+  await page.getByRole('menuitemradio', { name: /Unread/ }).click();
+  await entry.waitFor();
+  await page.locator('.threadSearch input').fill('Welcome');
+  await page.locator('.groups[aria-busy="false"]').waitFor();
+  await entry.waitFor();
+  await page.locator('.threadSearch input').fill('');
+  await filters.click();
+  await page.getByRole('menuitemradio', { name: /All chats/ }).click();
   await page.reload();
   await entry.locator(selected).waitFor();
   await dot.waitFor();
@@ -381,20 +398,48 @@ try {
   await toggle.locator('.threadBadge').waitFor();
   assert.equal(await caret.isVisible(), false);
   await toggle.click();
-  const reply = older.locator('.threadBadge').getByText('Reply');
+  const reply = older.locator('.threadBadge').filter({ hasText: 'Reply' });
   await reply.waitFor();
   const notesChat = page.locator('.navButton[title="Notes"]');
   await notesChat.click();
   await editor.click();
   await page.keyboard.insertText('Finish these notes');
-  const draft = notesChat.locator('.threadBadge').getByText('Draft');
-  await draft.waitFor();
+  const draft = notesChat.locator('.threadBadge').filter({ hasText: 'Draft' });
+  assert.equal(await draft.count(), 0);
   await row.click();
   await page.mouse.move(500, 350);
   await draft.waitFor();
+  assert.equal(await draft.locator('.nkzw-text-shimmer').count(), 0);
+  assert.equal(await reply.locator('.nkzw-text-shimmer').count(), 1);
   assert.deepEqual(await badgeStyle(draft), await badgeStyle(reply));
   await shot('thread-badges');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  const switching = await notesChat.evaluateHandle((button) => ({
+    snapshot: new Promise((resolve) => {
+      const observer = new MutationObserver(async () => {
+        observer.disconnect();
+        await document.activeViewTransition?.ready;
+        const root = document.documentElement;
+        resolve([
+          getComputedStyle(document.querySelector('#projects')).viewTransitionName,
+          getComputedStyle(root, '::view-transition-old(projects)').display,
+          getComputedStyle(root, '::view-transition').pointerEvents,
+          !!button.querySelector('.threadBadge'),
+        ]);
+      });
+      observer.observe(button, { attributeFilter: ['aria-current'] });
+    }),
+  }));
   await notesChat.click();
+  assert.deepEqual(await switching.evaluate((state) => state.snapshot), [
+    'projects',
+    'none',
+    'none',
+    false,
+  ]);
+  await switching.dispose();
+  await draft.waitFor({ state: 'detached' });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   await editor.click();
   await page.keyboard.press('ControlOrMeta+a');
   await page.keyboard.press('Backspace');

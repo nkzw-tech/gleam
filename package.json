@@ -1,6 +1,6 @@
 {
   "name": "gleam",
-  "version": "1.0.0-beta.4",
+  "version": "1.0.0-beta.5",
   "private": true,
   "description": "Think, Explore, Review",
   "type": "module",
@@ -14,7 +14,7 @@
     "dev:site": "vp run --filter @nkzw/gleam-site dev",
     "package": "vp run build && node scripts/package.mjs",
     "prepare": "vp config",
-    "smoke": "node scripts/smoke.mjs && node scripts/agents-smoke.mjs && node scripts/sidebar-smoke.mjs && node scripts/mentions-smoke.mjs && node scripts/review-smoke.mjs && node scripts/service-smoke.mjs && node scripts/search-connection.mjs && node scripts/codex-loopback.mjs",
+    "smoke": "node scripts/smoke.mjs && node scripts/agents-smoke.mjs && node scripts/sidebar-smoke.mjs && node scripts/mentions-smoke.mjs && node scripts/review-smoke.mjs && node scripts/service-smoke.mjs && node scripts/search-connection.mjs && node scripts/workspace-smoke.mjs && node scripts/workspace-ui-smoke.mjs && node scripts/codex-loopback.mjs",
     "start": "vp run build && electron .",
     "test": "vp test run",
     "typecheck": "vp check --no-fmt --no-lint",

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
+import { execFileSync, spawn } from 'node:child_process';
+import { randomUUID, createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import {
   cpSync,
@@ -15,11 +15,13 @@ import {
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
 import WebSocket from 'ws';
+import { previewVersion } from '../../agent/visual.ts';
 import { appResponse, authorize } from '../cloud.mjs';
-import { job, setup } from '../platform.mjs';
+import { job, registerMachine, setup } from '../platform.mjs';
 
 const source = join(import.meta.dirname, '..');
 function folder(t) {
@@ -27,6 +29,47 @@ function folder(t) {
   t.after(() => rmSync(dir, { force: true, recursive: true }));
   return dir;
 }
+
+void test('joining a machine selects the local provider profile and stores only the scoped credential', (t) => {
+  const home = folder(t);
+  const script = `
+    import assert from 'node:assert/strict';
+    import {readFileSync, statSync, unlinkSync} from 'node:fs';
+    import {join} from 'node:path';
+    import {configured, joinMachine, job} from './platform.mjs';
+    import {currentAgent, personalRelay, agentHome} from './registry.mjs';
+    const token = 'm1_' + '4'.repeat(64);
+    const packet = JSON.stringify({machine:'studio',origin:'https://host.example.org',token});
+    await assert.rejects(joinMachine(packet, async () => ({agent:'primary'})));
+    assert.equal(configured(),null);
+    await joinMachine(packet, async (config, {action,args}) => {
+      assert.equal(config.keys.MACHINE, token);
+      assert.equal(action,'device');
+      assert.deepEqual(args,{agent:'studio',operation:'verify'});
+      return {agent:'studio'};
+    });
+    const profile = configured();
+    assert.deepEqual(profile.keys, { MACHINE:token });
+    assert.equal(statSync(join(profile.directory, 'credentials.json')).mode & 0o777, 0o600);
+    assert.ok(!readFileSync(join(process.env.GLEAM_CLI_HOME,'platform.local.json'),'utf8').includes(token));
+    // Simulate a process exit after persisting credentials but before activating the profile.
+    unlinkSync(join(process.env.GLEAM_CLI_HOME,'platform.local.json'));
+    const verify=async()=>({agent:'studio'});
+    await assert.rejects(joinMachine(packet.replace(token,'m1_'+'6'.repeat(64)),verify),/different relay/);
+    assert.equal(configured(),null);
+    await joinMachine(packet,verify);
+    assert.deepEqual(configured().keys,profile.keys);
+    assert.equal(currentAgent(),'studio');
+    assert.ok(personalRelay());
+    assert.equal(agentHome(profile.directory),join(profile.directory,'agents','studio'));
+    await assert.rejects(joinMachine(packet), /existing relay/);
+    await assert.rejects(job(profile,{action:'publish',args:{agent:'studio'}}), /original Mac/);
+  `;
+  execFileSync(process.execPath, ['--input-type=module', '--eval', script], {
+    cwd: source,
+    env: { GLEAM_CLI_HOME: home, HOME: home, PATH: process.env.PATH },
+  });
+});
 
 void test('setup selects an existing Void platform and sends only service tokens via stdin', async (t) => {
   const cwd = folder(t);
@@ -127,7 +170,14 @@ async function dev(t, cwd, env) {
     ['dev', '--host', '127.0.0.1', '--port', String(port), '--strictPort'],
     {
       cwd,
-      env: { CI: '1', HOME: cwd, PATH: process.env.PATH, TMPDIR: tmpdir(), ...env },
+      env: {
+        CI: '1',
+        GLEAM_TEST_CACHE: join(cwd, '.cache'),
+        HOME: cwd,
+        PATH: process.env.PATH,
+        TMPDIR: tmpdir(),
+        ...env,
+      },
       stdio: ['ignore', 'pipe', 'pipe'],
     },
   );
@@ -204,7 +254,7 @@ void test(
       VOID_DEV_ACCESS_EMAIL: 'person@example.org',
       VOID_PROJECT: 'gleam',
     });
-    const cfg = { apps, keys, origin };
+    const cfg = { apps, directory: cwd, keys, origin };
     const request = (path, body, key = keys.PHONE, headers = {}) =>
       fetch(origin + '/v1/' + path, {
         body: body ? JSON.stringify(body) : undefined,
@@ -273,6 +323,199 @@ void test(
     t.after(() => socket.terminate());
     const receive = async () => JSON.parse((await once(socket, 'message'))[0]);
     assert.equal((await receive())[0].receipt, receipt);
+    await manage('register');
+    const machine = await registerMachine(cfg, 'mini');
+    assert.deepEqual(await registerMachine(cfg, 'mini'), machine);
+    await assert.rejects(
+      registerMachine({ ...cfg, directory: folder(t) }, 'mini'),
+      /already registered/,
+    );
+    const direct = { keys: { MACHINE: machine.token }, machine: 'mini', origin };
+    const scoped = (operation, id) =>
+      job(direct, {
+        action: 'device',
+        args: { agent: 'mini', id, mode: 'control', operation },
+      });
+    assert.equal((await scoped('verify')).agent, 'mini');
+    const machineToken = 'g1_' + randomBytes(32).toString('hex');
+    const machineId = createHash('sha256').update(machineToken).digest('hex');
+    await assert.rejects(scoped('inspect', id), /Invitation expired/);
+    await assert.rejects(scoped('cancel', id), /Invitation expired/);
+    assert.equal((await manage('inspect')).claim, claim);
+    await scoped('invite', machineId);
+    assert.equal((await request('pair', { claim, id: machineId }, '')).status, 200);
+    assert.equal((await scoped('inspect', machineId)).claim, claim);
+    await scoped('cancel', machineId);
+    await scoped('register', machineId);
+    const directSocket = new WebSocket(origin + '/v1/relay', {
+      headers: { authorization: 'Bearer ' + machine.token },
+    });
+    t.after(() => directSocket.terminate());
+    assert.deepEqual(JSON.parse((await once(directSocket, 'message'))[0]), []);
+    const denied = (action, args) => request('manage', { action, args }, machine.token);
+    assert.equal((await denied('scope', { operation: 'agent' })).status, 403);
+    assert.equal(
+      (await denied('agent-v1/device', { agent: 'primary', id, operation: 'unpair' })).status,
+      401,
+    );
+    assert.equal(
+      (await denied('agent-v1/device', { agent: 'mini', id, operation: 'unpair' })).status,
+      200,
+    );
+    assert.equal((await request('catalog', null, token)).status, 200);
+    const machineCatalog = await request('catalog', null, machineToken, {
+      'x-gleam-context-version': '1',
+    });
+    assert.equal((await machineCatalog.json()).context.agent, 'mini');
+    assert.equal((await (await request('threads', null, machineToken)).json()).relayOnline, true);
+    const previewSource = { id: '1'.repeat(64), version: '2'.repeat(64) };
+    const snapshot = {
+      agent: 'mini',
+      files: {
+        'gleam.json': Buffer.from(JSON.stringify({ source: previewSource })).toString('base64'),
+        'index.html': Buffer.from('<h1>App</h1>').toString('base64'),
+      },
+      icon: 'sun',
+      id: 'chat-' + previewSource.id.slice(0, 24),
+      kind: 'web',
+      pinned: false,
+      subtitle: '',
+      title: 'My preview',
+    };
+    const publishSnapshot = (args) => job(direct, { action: 'snapshot', args });
+    const snapshotRequest = (agent, secret) =>
+      fetch(origin + '/v1/snapshot/' + '3'.repeat(64), {
+        body: snapshot.files['index.html'],
+        headers: {
+          authorization: 'Bearer ' + secret,
+          'x-gleam-snapshot': Buffer.from(
+            JSON.stringify({
+              agent,
+              icon: snapshot.icon,
+              source: previewSource,
+              title: snapshot.title,
+            }),
+          ).toString('base64'),
+        },
+        method: 'PUT',
+      });
+    assert.equal((await snapshotRequest('other', machine.token)).status, 401);
+    assert.equal((await snapshotRequest('primary', machine.token)).status, 400);
+    assert.equal((await snapshotRequest('mini', 'm1_' + '5'.repeat(64))).status, 401);
+    assert.equal((await snapshotRequest('mini', machineToken)).status, 403);
+    const preview = await publishSnapshot(snapshot);
+    assert.equal(preview.id, snapshot.id);
+    assert.equal((await publishSnapshot(snapshot)).revision, preview.revision);
+    const previewPath = 'items/' + preview.id + '/' + preview.revision + '/bundle';
+    assert.deepEqual(
+      (await (await request(previewPath, null, machineToken)).json()).files,
+      snapshot.files,
+    );
+    assert.equal((await request(previewPath)).status, 404);
+    const update = await publishSnapshot({
+      ...snapshot,
+      files: {
+        ...snapshot.files,
+        'index.html': Buffer.from('<p>' + 'a'.repeat(500_001) + '</p>').toString('base64'),
+      },
+    });
+    assert.equal(update.id, preview.id);
+    assert.notEqual(update.revision, preview.revision);
+    assert.deepEqual(update.installation, preview.installation);
+    assert.equal(
+      (
+        await (
+          await request('catalog', null, machineToken, { 'x-gleam-context-version': '1' })
+        ).json()
+      ).items.length,
+      1,
+    );
+    await assert.rejects(publishSnapshot({ ...snapshot, id: 'sample' }));
+    await assert.rejects(publishSnapshot({ ...snapshot, upstream: 'snow' }));
+    await assert.rejects(publishSnapshot({ ...snapshot, agent: 'primary' }));
+    await assert.rejects(
+      publishSnapshot({ ...snapshot, files: { ...snapshot.files, 'index.js': 'aGk=' } }),
+    );
+    assert.equal((await denied('agent-v1/snapshot', { ...snapshot })).status, 403);
+    // Exercise the installed profile boundary as well as the host API. Only
+    // the destination relay can map this revision back to the original chat.
+    const home = folder(t);
+    const profile = join(
+      home,
+      createHash('sha256')
+        .update(JSON.stringify(['machine', 'mini', origin]))
+        .digest('hex'),
+    );
+    mkdirSync(profile);
+    writeFileSync(
+      join(home, 'platform.local.json'),
+      JSON.stringify({ machine: 'mini', origin, platform: 'machine', project: 'mini' }),
+    );
+    writeFileSync(join(profile, 'credentials.json'), JSON.stringify(direct.keys));
+    mkdirSync(join(home, 'visualizations'));
+    const html = join(home, 'visualizations', 'example.html');
+    writeFileSync(html, '<title>My route</title>');
+    const thread = randomUUID();
+    const revision = previewVersion(statSync(html));
+    const install = () =>
+      JSON.parse(
+        execFileSync(
+          process.execPath,
+          ['cli.mjs', 'publish', html, '--from-chat', '--version', revision, '--thread', thread],
+          {
+            cwd: source,
+            encoding: 'utf8',
+            env: {
+              CODEX_HOME: home,
+              GLEAM_CLI_HOME: home,
+              GLEAM_VOID_HOME: home,
+              HOME: home,
+              PATH: process.env.PATH,
+            },
+            stdio: 'pipe',
+            timeout: 10_000,
+          },
+        ),
+      );
+    const installed = install();
+    const db = new DatabaseSync(join(profile, 'agents', 'mini', 'relay.sqlite'), {
+      readOnly: true,
+    });
+    try {
+      assert.equal(
+        db
+          .prepare('SELECT thread FROM routes WHERE id=? AND revision=?')
+          .get(installed.id, installed.revision).thread,
+        thread,
+      );
+    } finally {
+      db.close();
+    }
+    writeFileSync(html, '<title>Changed</title>');
+    assert.throws(install, /latest standalone HTML/);
+    const machineFrame = once(directSocket, 'message');
+    const machineChat = request('chat', { sealed }, machineToken);
+    const directFrame = JSON.parse((await machineFrame)[0]);
+    directSocket.send(JSON.stringify({ chat: directFrame.chat, sealed }));
+    assert.deepEqual(await (await machineChat).json(), { sealed });
+    // Replacing one relay must fail its own pending request, leave the
+    // primary relay usable, and route subsequent work to the new socket.
+    const interrupted = once(directSocket, 'message');
+    const oldRequest = request('chat', { sealed }, machineToken);
+    await interrupted;
+    const replacement = new WebSocket(origin + '/v1/relay', {
+      headers: { authorization: 'Bearer ' + machine.token },
+    });
+    t.after(() => replacement.terminate());
+    assert.deepEqual(JSON.parse((await once(replacement, 'message'))[0]), []);
+    assert.equal((await oldRequest).status, 503);
+    const received = once(replacement, 'message');
+    const newRequest = request('chat', { sealed }, machineToken);
+    const packet = JSON.parse((await received)[0]);
+    replacement.send(JSON.stringify({ chat: packet.chat, sealed }));
+    assert.deepEqual(await (await newRequest).json(), { sealed });
+    await scoped('unpair', machineId);
+    assert.equal((await request('catalog', null, machineToken)).status, 401);
     const relay = 'r1_' + randomBytes(32).toString('hex');
     const agent = 'studio';
     await job(cfg, {

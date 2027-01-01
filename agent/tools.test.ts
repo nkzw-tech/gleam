@@ -10,6 +10,7 @@ import { toItem } from '../codex/protocol.ts';
 import {
   dynamicCall,
   dynamicTools,
+  FirstTitles,
   ReviewResolutions,
   runTool,
   tools,
@@ -18,7 +19,7 @@ import {
 
 test('Gleam tools are scoped to the active turn and reject unrelated inputs', async () => {
   const scope: ToolScope = { app: { id: 'weather' }, device: 'iphone', references: ['/pinned.md'] };
-  assert.equal(dynamicTools.length, 7);
+  assert(dynamicTools.some((t) => t.name === 'gleam_set_title'));
   assert.deepEqual(
     dynamicTools.map((t) => t.name),
     tools.map((t) => 'gleam_' + t.name),
@@ -144,4 +145,36 @@ test('review completions are scoped to the successful turn and deduplicated', ()
   assert.deepEqual(pending.finish('a', 'turn', 'completed'), []);
   assert.deepEqual(pending.finish('b', 'turn', 'interrupted'), []);
   assert.deepEqual(pending.finish('b', 'turn', 'completed'), []);
+});
+
+test('generated titles are scoped, single-use and lose to manual renames', async () => {
+  const titles = new FirstTitles();
+  const saved: Array<string> = [];
+  const write = async (title: string) => {
+    saved.push(title);
+  };
+  titles.start('chat', 'turn', async () => false, write);
+  assert.equal(titles.forTurn('chat', 'later'), undefined);
+  const scope: ToolScope = { device: 'desktop', setTitle: titles.forTurn('chat', 'turn') };
+  const tool = 'gleam_set_title';
+  for (const title of ['  ', 'a\nb', 'x'.repeat(73), '**Title**']) {
+    assert(!(await dynamicCall(scope, { arguments: { title }, tool })).success);
+  }
+  assert(
+    !(await dynamicCall(scope, { arguments: { threadId: 'other', title: 'Other' }, tool })).success,
+  );
+  const call = () => dynamicCall(scope, { arguments: { title: ' Workspace   filtering ' }, tool });
+  await Promise.all([call(), call()]);
+  assert.deepEqual(saved, ['Workspace filtering']);
+  assert.equal(
+    toItem({ id: 'title', tool, type: 'dynamicToolCall' }, 'turn', new Map()),
+    undefined,
+  );
+  titles.start('chat', 'turn', async () => true, write);
+  assert.equal(await titles.forTurn('chat', 'turn')?.('Too late'), false);
+  titles.start('chat', 'turn', async () => false, write);
+  const pending = titles.forTurn('chat', 'turn')?.('Too late');
+  titles.cancel('chat');
+  assert.equal(await pending, false);
+  assert.equal(saved.length, 1);
 });

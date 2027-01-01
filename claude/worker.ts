@@ -5,7 +5,14 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
 import type { AgentAPI, AgentEvent, Send } from '../agent/protocol.ts';
-import { workspaceContext, toolGuide, tools, turnScope, type ToolScope } from '../agent/tools.ts';
+import {
+  workspaceContext,
+  titleGuide,
+  toolGuide,
+  tools,
+  turnScope,
+  type ToolScope,
+} from '../agent/tools.ts';
 import { ClaudeEvents } from './events.ts';
 import { content } from './input.ts';
 import { prompt, type Control } from './questions.ts';
@@ -246,7 +253,7 @@ export class ClaudeWorker {
     this.effort = effort;
   }
 
-  async send(params: Send, messageId?: string) {
+  async send(params: Send, messageId?: string, setTitle?: ToolScope['setTitle']) {
     if (this.closed) {
       throw Error(stopped);
     }
@@ -289,7 +296,9 @@ export class ClaudeWorker {
       };
       this.write(input);
       this.scope = turnScope(params, this.options.reviewRoot);
+      this.scope.setTitle = setTitle;
       this.context = [
+        setTitle && titleGuide,
         params.device === 'iphone' && 'Sent from Gleam on iPhone.',
         params.skills?.length && 'Selected skills: ' + JSON.stringify(params.skills),
         workspaceContext(params),

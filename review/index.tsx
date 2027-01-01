@@ -41,7 +41,11 @@ export function useRepos(folders: Array<string>, threadId: string, refreshKey?: 
           threadId,
         });
         if (live) {
-          setResult({ key, repos: repos.map((repo) => ({ ...repo, refreshKey })), threadId });
+          setResult({
+            key,
+            repos: repos.map((repo) => ({ ...repo, refreshKey, threadId })),
+            threadId,
+          });
         }
       } catch {
         /* Keep the last good review on transient connection failures. */

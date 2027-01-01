@@ -14,6 +14,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { packAgent } from './pack-agent.mjs';
+import { packWorkspaces } from './pack-workspaces.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const stage = mkdtempSync(join(tmpdir(), 'gleam-package-'));
@@ -84,6 +85,7 @@ try {
     'watch.mjs',
     'websocket.mjs',
     'widgets.mjs',
+    'workspacePhone.mjs',
     'routes',
     'durable-objects',
     'contracts.ts',
@@ -97,6 +99,7 @@ try {
     copy('mobile/' + file);
   }
   await packAgent(stage);
+  await packWorkspaces(join(stage, 'mobile'));
   // pnpm resolves a standalone lock from the workspace, without desktop dependencies.
   const deploy = mkdtempSync(join(tmpdir(), 'gleam-deploy-'));
   try {
@@ -160,6 +163,10 @@ try {
   for (const skill of ['mockup', 'report', 'design']) {
     copy('node_modules/@nkzw/design/skills/' + skill, 'skills/' + skill);
   }
+  const plugin = join(stage, 'mobile/claude-plugin');
+  mkdirSync(join(plugin, '.claude-plugin'), { recursive: true });
+  writeFileSync(join(plugin, '.claude-plugin/plugin.json'), JSON.stringify({ name: 'gleam' }));
+  cpSync(join(stage, 'skills'), join(plugin, 'skills'), { recursive: true });
   const hash = createHash('sha256');
   for (const item of readdirSync(stage, { recursive: true, withFileTypes: true })) {
     if (item.isFile()) {

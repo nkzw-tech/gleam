@@ -415,6 +415,9 @@ export function toItem(
     }
     case 'mcpToolCall':
     case 'dynamicToolCall': {
+      if (item.type === 'dynamicToolCall' && !item.namespace && item.tool === 'gleam_set_title') {
+        return;
+      }
       const data = codexEffect(item);
       if (data) {
         return toolItem(item.id, turnId, data);

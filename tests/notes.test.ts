@@ -3,8 +3,13 @@ import { mkdtemp, readFile, readdir, rm, symlink, writeFile, unlink } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'vite-plus/test';
+import { vi } from 'vite-plus/test';
+import { workspaceNote } from '../agent/workspaceFiles.ts';
+import { captureDraft, onCapture, showCapture } from '../notes/capture.ts';
 import { createNote, readNote, saveNote } from '../notes/files.ts';
+import { saveDraft, discardDraft } from '../notes/state.ts';
 import { getPinnedNotes, readNotes, saveNotes, registerSave, flushNotes } from '../notes/state.ts';
+import type { WorkspaceNote } from '../notes/types.ts';
 
 async function fixture(t: TestContext) {
   const dir = await mkdtemp(join(tmpdir(), 'gleam-notes-'));
@@ -89,4 +94,46 @@ test('a conflicting note blocks closing until it is resolved', async () => {
   } finally {
     remove();
   }
+});
+
+test('remote quick capture only reads, saves, and notifies on the owning workspace', async (t) => {
+  const note = await fixture(t);
+  const id = note.id;
+  const workspace = '31def0b2-3dff-486b-852d-86ab18d86832';
+  const thread = 'ws:' + workspace + ':chat';
+  const values = new Map<string, string>();
+  vi.stubGlobal('localStorage', {
+    getItem: (key: string) => values.get(key) ?? null,
+    removeItem: (key: string) => values.delete(key),
+    setItem: (key: string, value: string) => values.set(key, value),
+  });
+  vi.stubGlobal('window', {
+    gleam: {
+      notes: () => assert.fail('Unexpected local note access'),
+      workspaceNote: (owner: string, request: WorkspaceNote) => {
+        assert.equal(owner, thread);
+        return workspaceNote(join(id, '..'), request);
+      },
+    },
+  });
+  t.onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+  saveNotes(thread, { active: id, pinned: [id], source: true, tabs: [id] });
+  saveDraft(note);
+  saveDraft(note, workspace);
+  await assert.rejects(captureDraft(thread, 'more', 'append'), /unsaved edits/);
+  discardDraft(id, workspace);
+  const saved = await captureDraft(thread, 'more', 'append');
+  assert.match(saved.content, /more/);
+  assert.deepEqual(await readNote(id), saved);
+  let notified = false;
+  const off = onCapture((next, owner) => {
+    assert.equal(next.id, id);
+    assert.equal(owner, workspace);
+    notified = true;
+  });
+  t.onTestFinished(off);
+  showCapture(thread, saved);
+  assert(notified);
 });

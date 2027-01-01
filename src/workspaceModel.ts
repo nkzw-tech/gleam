@@ -21,6 +21,8 @@ export type Settings = {
   emoji: boolean;
   extensions: boolean;
   icons: boolean;
+  localMachine?: { icon: import('../agent/machines.ts').MachineIcon; name: string };
+  machineDefaults?: Record<string, string>;
   modelPicker?: boolean;
   newChatAgent?: 'codex' | 'claude';
   presentation: 'preview' | 'workspace';
@@ -102,7 +104,9 @@ export type Workspace = {
   cursor?: string | null;
   error?: string;
   home: string;
+  hostname?: string;
   loading: boolean;
+  machines?: Array<import('../agent/machines.ts').MachineView>;
   models: Array<Model>;
   offline: { claude: boolean; codex: boolean };
   preferences: Settings;

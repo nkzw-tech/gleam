@@ -10,6 +10,16 @@ export GLEAM_CLI_HOME="$tmp/cli" GLEAM_VOID_HOME="$tmp/config" CODEX_HOME="$tmp/
 npm install --prefix "$tmp" --no-fund --no-audit "$archive"
 export PATH="$tmp/node_modules/.bin:$PATH"
 gleam --version
+GLEAM_DATA="$tmp/workspace" gleam workspace pair | grep -Eq '^Enter [0-9]{6} '
+test -f "$tmp/workspace/workspaces/invite"
+# A temporary npm install can disappear before SSH starts the worker.
+worker="$GLEAM_CLI_HOME/workers/current/mobile"
+test -f "$worker/claude.mjs"
+test -f "$worker/claude-plugin/.claude-plugin/plugin.json"
+test -f "$worker/../skills/mockup/SKILL.md"
+GLEAM_DATA="$tmp/workspace" node "$worker/workspaceHost.mjs" workspace serve </dev/null
+GLEAM_DATA="$tmp/workspace" gleam workspace pair | grep -Eq '^Enter [0-9]{6} '
+test ! -e "$GLEAM_CLI_HOME/node_modules"
 # Exercise the packaged desktop path without installing anything on the runner.
 if [[ "$(uname -s)-$(uname -m)" == Darwin-arm64 ]]; then
   (

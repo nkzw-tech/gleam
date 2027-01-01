@@ -1,5 +1,14 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
+import { machineId } from '../agent/machines.ts';
 import { save, savePromptDraft, stored } from './state.ts';
+
+// Markdown protects a final space so it survives re-parsing. The native
+// composer needs actual whitespace. Leave escaped entities and code alone.
+export function promptText(markdown: string) {
+  return markdown.endsWith('&#x20;')
+    ? markdown.replace(/(?<!\\)(?:&#x20;)+$/, (spaces) => ' '.repeat(spaces.length / 6))
+    : markdown;
+}
 
 type Cursor = { base: string; pending?: string };
 export function usePromptDraft(id: string, conflict: (text: string) => void) {
@@ -10,7 +19,7 @@ export function usePromptDraft(id: string, conflict: (text: string) => void) {
   const mounted = useRef(false);
   const busy = useRef(false);
   const repeat = useRef(false);
-  const enabled = useRef(true);
+  const enabled = useRef(!machineId(id));
   async function sync() {
     if (busy.current) {
       repeat.current = true;
@@ -21,21 +30,27 @@ export function usePromptDraft(id: string, conflict: (text: string) => void) {
       const local = stored<Cursor>(cursor, { base: '' });
       const text = stored(key, '');
       const revision = local.pending;
-      const next = await window.gleam.promptDraft(
+      const response = await window.gleam.promptDraft(
         id,
-        revision ? { base: local.base, revision, text } : undefined,
+        revision ? { base: local.base, revision, text: promptText(text) } : undefined,
       );
       const live = stored<Cursor>(cursor, { base: '' });
       if (live.base !== local.base) {
         return;
       }
-      enabled.current = !!next;
-      if (!next) {
+      enabled.current = !!response;
+      if (!response) {
         if (mounted.current) {
           edit(stored(key, ''));
         }
         return;
       }
+      // Keep the editor's Markdown stable on acknowledgement and restore
+      // trailing spaces when returning to a phone draft on desktop.
+      const next = {
+        ...response,
+        text: response.text.replace(/ +$/, (spaces) => '&#x20;'.repeat(spaces.length)),
+      };
       if (live.pending !== revision) {
         // The editor changed during the round trip. Only advance our own successful write.
         if (revision && next.revision === revision) {
@@ -103,6 +118,9 @@ export function usePromptDraft(id: string, conflict: (text: string) => void) {
   }
   const refresh = useEffectEvent(sync);
   useEffect(() => {
+    if (machineId(id)) {
+      return;
+    }
     mounted.current = true;
     void refresh();
     const timer = setInterval(() => {

@@ -8,10 +8,35 @@ import { phone } from '../phone.mjs';
 
 class CatalogObject extends DurableObject {
   private db = new Catalog(database(this.ctx.storage));
-  private waiting = new Map<string, (value: string | null, more?: boolean) => void>();
+  private waiting = new Map<
+    string,
+    { finish: (value: string | null, more?: boolean) => void; socket: WebSocket }
+  >();
+
+  private activeRelay(agent: string) {
+    return this.ctx.getWebSockets(agent).find((socket) => socket.readyState === 1);
+  }
+
+  private disconnect(socket: WebSocket) {
+    // Reject the old connection's pending RPCs promptly. They may be mutations,
+    // so never hand them off to the replacement or another workspace.
+    for (const pending of this.waiting.values()) {
+      if (pending.socket === socket) {
+        pending.finish(null);
+      }
+    }
+  }
+
+  webSocketClose(socket: WebSocket) {
+    this.disconnect(socket);
+  }
+
+  webSocketError(socket: WebSocket) {
+    this.disconnect(socket);
+  }
 
   private notify(db: Catalog) {
-    const socket = this.ctx.getWebSockets(db.agent)[0];
+    const socket = this.activeRelay(db.agent);
     if (socket) {
       socket.send(JSON.stringify(db.pending()) + '\n');
     }
@@ -20,7 +45,10 @@ class CatalogObject extends DurableObject {
   private attachRelay(db: Catalog) {
     const [client, server] = Object.values(new WebSocketPair());
     for (const socket of this.ctx.getWebSockets(db.agent)) {
-      socket.close(4001, 'Relay replaced');
+      this.disconnect(socket);
+      if (socket.readyState === 1) {
+        socket.close(4001, 'Relay replaced');
+      }
     }
     this.ctx.acceptWebSocket(server, [db.agent]);
     server.send(JSON.stringify(db.pending()) + '\n');
@@ -28,6 +56,9 @@ class CatalogObject extends DurableObject {
   }
 
   webSocketMessage(socket: WebSocket, message: string | ArrayBuffer) {
+    if (socket.readyState !== 1) {
+      return;
+    }
     if (typeof message !== 'string' || message.length > 8 * 1024 * 1024) {
       return socket.close(1009);
     }
@@ -39,10 +70,9 @@ class CatalogObject extends DurableObject {
       const db = this.db.forAgent(agent);
       const data = JSON.parse(message);
       if (typeof data.chat === 'string') {
-        this.waiting.get(agent + ':' + data.chat)?.(
-          typeof data.sealed === 'string' ? data.sealed : null,
-          data.more === true,
-        );
+        this.waiting
+          .get(agent + ':' + data.chat)
+          ?.finish(typeof data.sealed === 'string' ? data.sealed : null, data.more === true);
       } else if (typeof data.directory === 'string') {
         db.directory(data.directory);
       } else if (
@@ -62,7 +92,7 @@ class CatalogObject extends DurableObject {
   }
 
   private chat(db: Catalog, sealed: string, emit?: (value: string) => void) {
-    const socket = this.ctx.getWebSockets(db.agent)[0];
+    const socket = this.activeRelay(db.agent);
     if (!socket) {
       throw new Error('Offline');
     }
@@ -82,8 +112,12 @@ class CatalogObject extends DurableObject {
           reject(new Error('Offline'));
         }
       };
-      this.waiting.set(db.agent + ':' + chat, finish);
-      socket.send(JSON.stringify({ chat, sealed, stream: !!emit }) + '\n');
+      this.waiting.set(db.agent + ':' + chat, { finish, socket });
+      try {
+        socket.send(JSON.stringify({ chat, sealed, stream: !!emit }) + '\n');
+      } catch {
+        finish(null);
+      }
     });
   }
 
@@ -112,6 +146,18 @@ class CatalogObject extends DurableObject {
           throw new RequestError('Unauthorized.', 401);
         }
         return this.attachRelay(this.db.forAgent(agent.id));
+      }
+      if (role === 'SNAPSHOT') {
+        const { args, bundle } = await json(request, 4096);
+        const db = this.db.machine(request.headers.get('x-gleam-relay') ?? '', args);
+        return send(200, db.publish(args, { bundle }));
+      }
+      if (role === 'MACHINE') {
+        const { action, args } = await json(request, 2048);
+        if (action !== 'agent-v1/device') {
+          throw new RequestError('Device pairing only.', 403);
+        }
+        return send(200, this.db.machineDevice(request.headers.get('x-gleam-relay') ?? '', args));
       }
       if (role === 'PUBLISH') {
         const { action, args, assets } = await json(request, maxRequestBytes + 65_536);
@@ -162,10 +208,17 @@ class CatalogObject extends DurableObject {
             }
             return send(200, { alias: item.upstream, path });
           },
-          send: (status: number, body: unknown, type?: string) =>
-            type === 'image/png'
+          send: (status: number, body: unknown, type?: string) => {
+            if (req.url === '/v1/threads' && status === 200 && body && typeof body === 'object') {
+              return send(status, {
+                ...body,
+                relayOnline: !!this.activeRelay(db.agent),
+              });
+            }
+            return type === 'image/png'
               ? send(200, { asset: 'icon', digest: body })
-              : send(status, body, type),
+              : send(status, body, type);
+          },
           stream: (sealed: string) => {
             const encoder = new TextEncoder();
             let closed = false;

@@ -4,8 +4,10 @@ import { createServer } from 'node:http';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
+import { localId, machineId } from '../agent/machines.ts';
 import type { AgentEvent, Request, AgentAPI, Usage } from '../agent/protocol.ts';
-import type { MobileDrop, MobileProject, MobileThread } from './bridge.ts';
+import type { RemoteSnapshot } from '../agent/remoteArtifacts.ts';
+import type { MobileDrop, MobileProject, MobileThread, MobileWorkspace } from './bridge.ts';
 
 const home = join(homedir(), '.gleam-mobile');
 const label = 'tech.nakazawa.gleam.relay';
@@ -68,6 +70,7 @@ export function desktopCompanion(
 ) {
   let projects: Array<MobileProject> = [];
   let threads: Array<MobileThread> = [];
+  let workspace: MobileWorkspace | undefined;
   const requests = new Map<string, Request>();
   const insights = new Map<string, import('../agent/protocol.ts').Insight>();
   const events = new Map<string, Array<import('../agent/protocol.ts').Item>>();
@@ -157,7 +160,9 @@ export function desktopCompanion(
           claude: enabled.claude ? claudeLimits : undefined,
           codex: enabled.codex ? limits : undefined,
         };
-        res.end(JSON.stringify({ enabled, projects, revision, threads, usage, waiting }));
+        res.end(
+          JSON.stringify({ enabled, projects, revision, threads, usage, waiting, workspace }),
+        );
         return;
       }
       const current = [...requests.values()].filter(
@@ -238,9 +243,10 @@ export function desktopCompanion(
       });
       server.listen(join(home, 'desktop-' + process.pid + '.sock'));
     },
-    threads(next: Array<MobileThread>) {
+    threads(next: Array<MobileThread>, device?: MobileWorkspace) {
       if (server.listening) {
         threads = next;
+        workspace = device;
         changed();
       }
     },
@@ -318,23 +324,30 @@ export async function mobileDevices(action: string, value?: string, mode?: strin
   return runMobileCommand(command);
 }
 
-export async function addApp(url: string, thread: string, version: string) {
-  if (!available() || !/^(?:claude:)?[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(thread)) {
+export async function addApp(
+  source: { path: string; version: string } | RemoteSnapshot,
+  thread: string,
+) {
+  const workspace = machineId(thread);
+  const remote = 'html' in source;
+  if (
+    !available() ||
+    !!workspace !== remote ||
+    !/^(?:claude:)?[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(
+      workspace ? localId(workspace, thread) : thread,
+    )
+  ) {
     throw Error('Open a conversation with a paired relay to add this app.');
   }
-  await runMobileCommand([
-    'publish',
-    '--from-chat',
-    '--thread',
-    thread,
-    '--version',
-    version,
-    '--',
-    url,
-  ]);
+  const args = ['publish', '--from-chat', '--thread', thread, '--version', source.version];
+  if (remote) {
+    await runMobileCommand([...args, '--snapshot'], source);
+  } else {
+    await runMobileCommand([...args, '--', source.path]);
+  }
 }
 
-async function runMobileCommand(command: Array<string>) {
+async function runMobileCommand(command: Array<string>, snapshot?: RemoteSnapshot) {
   const run = promisify(execFile);
   const { EnvironmentVariables: env, ProgramArguments: args } = JSON.parse(
     (await run('/usr/bin/plutil', ['-convert', 'json', '-o', '-', agent])).stdout,
@@ -343,11 +356,15 @@ async function runMobileCommand(command: Array<string>) {
     throw Error('Update the Gleam relay to pair devices.');
   }
   try {
-    const { stdout } = await run(args[0], [args[1], ...command], {
+    const commandResult = run(args[0], [args[1], ...command], {
       env: { ...process.env, ...env },
       timeout: 15_000,
     });
-    return JSON.parse(stdout);
+    if (snapshot) {
+      // Let execFile surface the CLI error if an older relay exits before reading stdin.
+      commandResult.child.stdin?.on('error', () => {}).end(JSON.stringify(snapshot));
+    }
+    return JSON.parse((await commandResult).stdout);
   } catch (error) {
     throw Error(
       (error as { stderr?: string }).stderr?.trim().split('\n').at(-1) ||

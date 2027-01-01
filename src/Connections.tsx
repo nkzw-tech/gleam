@@ -113,10 +113,7 @@ export function Connections({ children, onSetup }: { children: ReactNode; onSetu
   }
   return (
     <>
-      <div className="connectionGroup">
-        <h3>Your devices</h3>
-        {children}
-      </div>
+      <div className="connectionGroup">{children}</div>
       <div className="connectionGroup">
         <div className="cloudTitle">
           <h3>Cloud agents</h3>

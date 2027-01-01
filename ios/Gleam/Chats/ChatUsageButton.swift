@@ -81,9 +81,17 @@ struct ChatUsageButton: View {
     @Environment(GleamStore.self) private var store
     @AppStorage("gleam.topAccent") private var accent = GleamAccent.blue
     @State private var showing = false
+    var workspace: String?
+    @State private var selected: String?
+    private var workspaces: [ChatWorkspace] { ChatWorkspace.all(store) }
+    private var current: ChatWorkspace? {
+        let choice = (showing ? selected : nil) ?? workspace
+        if let choice { return workspaces.first { $0.id == choice } }
+        return workspaces.first { $0.usage != nil }
+    }
 
     var body: some View {
-        if let usage = store.usage {
+        if let current, let usage = current.usage {
             TimelineView(.everyMinute) { context in
                 let codex = accent == .red || accent == .orange ? GleamAccent.blue : accent
                 let agents = [
@@ -91,7 +99,7 @@ struct ChatUsageButton: View {
                     AgentUsage("Claude", .gleamColor(light: 0xd36640, dark: 0xff9d74), usage.claude, at: context.date)
                 ].compactMap { $0 }
                 if !agents.isEmpty {
-                    Button { showing = true } label: {
+                    Button { selected = nil; showing = true } label: {
                         UsageRings(agents: agents, size: 27)
                             .frame(width: 44, height: 44)
                             .glassEffect(.regular.interactive(), in: Circle())
@@ -100,6 +108,17 @@ struct ChatUsageButton: View {
                     .accessibilityLabel("Usage limits")
                     .accessibilityValue(agents.map { "\($0.name) \($0.summary)" }.joined(separator: ", "))
                     .popover(isPresented: $showing, arrowEdge: .top) {
+                        if workspaces.count > 1 {
+                            Menu {
+                                ForEach(workspaces) { item in
+                                    Button { selected = item.id } label: { Label(item.name, image: item.iconAsset) }
+                                        .disabled(item.usage == nil)
+                                }
+                            } label: {
+                                Text(current.name)
+                                Image(systemName: "chevron.down").font(.caption)
+                            }.padding(.top, 12)
+                        }
                         ViewThatFits(in: .vertical) {
                             details(agents, at: context.date).fixedSize(horizontal: false, vertical: true)
                             ScrollView { details(agents, at: context.date) }

@@ -401,7 +401,7 @@ extension GleamServer {
     }
 
     private func encodeChat(_ query: ChatQuery) throws -> (Data, SymmetricKey) {
-        guard let key = Pairing.messagingKey else { throw GleamError.pairing }
+        guard let key = messagingKey else { throw GleamError.pairing }
         let secret = SymmetricKey(data: key)
         let encoder = JSONEncoder()
         // Base64 may contain long runs of slashes. Keep chunks within the transport cap.

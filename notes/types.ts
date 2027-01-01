@@ -10,3 +10,15 @@ export type NoteMethods = {
   read: [[{ id: string; version?: string }], NoteDocument | null];
   save: [[NoteDocument], SaveResult];
 };
+export type WorkspaceNote =
+  | { action: 'list'; id: string }
+  | { action: 'create'; content?: string; id: string }
+  | ({ action: 'save' } & NoteDocument)
+  | { action: 'read'; id: string; version?: string };
+export type NoteDirectory = { entries: Array<{ folder: boolean; name: string }>; path: string };
+export type WorkspaceNoteResult = {
+  create: string;
+  list: NoteDirectory;
+  read: NoteDocument | null;
+  save: SaveResult;
+};

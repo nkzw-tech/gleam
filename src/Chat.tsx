@@ -24,6 +24,7 @@ import {
   useCallback,
   memo,
 } from 'react';
+import { machineId } from '../agent/machines.ts';
 import type { Item } from '../agent/protocol.ts';
 import { itemKey, sameItem, selectConversation } from '../agent/workspace.ts';
 import { answerText } from '../codex/blocker.ts';
@@ -45,6 +46,7 @@ import { openArtifact, visualParts } from './artifacts.ts';
 import { useChatLinks } from './ChatLinks.tsx';
 import { ChatMarkdown } from './ChatMarkdown.tsx';
 import { Composer } from './Composer.tsx';
+import { owningMachine, thisMachine } from './destinations.ts';
 import { MessageOutline } from './MessageOutline.tsx';
 import { Questions } from './Questions.tsx';
 import { addReference, noteReference, replyLabel, type Reference } from './references.ts';
@@ -103,10 +105,12 @@ function AddApp({ thread, url }: { thread: string; url: string }) {
 function Repository({
   choose,
   folders,
+  remote,
   repos,
 }: {
   choose: (target: ReviewTarget) => void;
   folders: Array<string>;
+  remote: boolean;
   repos: Array<Repo>;
 }) {
   const [open, toggle] = useState(false);
@@ -138,7 +142,7 @@ function Repository({
             className="flat row"
             key={path}
             onClick={() => {
-              attempt(window.gleam.open(path));
+              attempt(remote ? navigator.clipboard.writeText(path) : window.gleam.open(path));
               toggle(false);
             }}
             title={path}
@@ -151,8 +155,8 @@ function Repository({
               <strong>{path.split(/[\\/]/).at(-1)}</strong>
             )}
             <i />
-            Open
-            <ArrowSquareOutIcon />
+            {remote ? 'Copy path' : 'Open'}
+            {!remote && <ArrowSquareOutIcon />}
           </button>
         ))}
       </div>
@@ -286,8 +290,12 @@ export function Conversation({
 }) {
   const { chat, live } = useConversation(threadId);
   const requests = useRequests();
-  const { artifacts, preferences: p, visualizations } = useWorkspace();
-  const { id, notes, review } = chat;
+  const data = useWorkspace();
+  const { artifacts, machines, preferences: p, visualizations } = data;
+  const { id, review } = chat;
+  const machine = machineId(id);
+  const remote = !!machine;
+  const notes = chat.notes;
   const items = useMemo<Array<Item>>(
     () =>
       chat.sending.length
@@ -322,6 +330,7 @@ export function Conversation({
   const scroll = useRef<HTMLDivElement>(null);
   const tracking = useRef(true);
   const pinnedTop = useRef(0);
+  const pinnedHeight = useRef(0);
   const snapshot = live ?? chat.items;
   const transcript = useRef(snapshot);
   const reading = useRef<ReadingPosition | undefined>(undefined);
@@ -358,6 +367,7 @@ export function Conversation({
     if (el) {
       el.scrollTop = el.scrollHeight;
       pinnedTop.current = el.scrollTop;
+      pinnedHeight.current = el.scrollHeight - el.clientHeight;
     }
   }
   // Restore before the outline measures. Reapply the message offset when
@@ -604,11 +614,28 @@ export function Conversation({
       }),
     [],
   );
-  const roots = [artifacts, visualizations];
+  const roots = remote
+    ? (machines?.find((m) => m.id === machine)?.reviewRoots ?? [])
+    : [artifacts, visualizations];
   const { collapseImage, handlers, imageExpanded, images, overlay } = useChatLinks(
     chat.cwd,
     roots,
     code,
+    remote
+      ? (path) => {
+          for (const repo of repos) {
+            const file = repo.files.find((f) => repo.root + '/' + f.path === path);
+            if (file) {
+              return { path: file.path, root: repo.root, scope: repo.scope };
+            }
+            const committed = repo.threadFiles.find((f) => repo.root + '/' + f.path === path);
+            if (committed) {
+              return { path: committed.path, root: repo.root, scope: 'thread' };
+            }
+          }
+        }
+      : undefined,
+    id,
   );
   const empty = chat.loaded && !items.length && !pending;
   const preview = review?.kind === 'page' ? review : null;
@@ -623,6 +650,13 @@ export function Conversation({
             <Title
               action={(key) => nav.action(chat, key)}
               context={chat.insight?.context}
+              device={
+                machines?.length
+                  ? remote
+                    ? owningMachine(machines, id)
+                    : thisMachine(data)
+                  : undefined
+              }
               name={chat.title}
               shortcuts={p.shortcuts}
               unread={isUnread(chat)}
@@ -646,7 +680,9 @@ export function Conversation({
                 }
               />
             )}
-            {!!folders.length && <Repository choose={code} folders={folders} repos={repos} />}
+            {!!folders.length && (
+              <Repository choose={code} folders={folders} remote={remote} repos={repos} />
+            )}
             {chat.resume ? (
               <Button onClick={() => expand(chat.resume!)} variant="quiet">
                 Resume review
@@ -667,13 +703,22 @@ export function Conversation({
             {...handlers}
             onScroll={(e) => {
               const el = e.currentTarget;
-              // A queued scroll event may arrive after an inline preview grew
-              // but before its resize observer has pinned the new bottom.
+              // Chromium can clamp scrollTop when a preview shrinks and dispatch
+              // that scroll after it grows again, before ResizeObserver runs.
+              const bottom = el.scrollHeight - el.clientHeight;
+              if (tracking.current && bottom !== pinnedHeight.current) {
+                scrollToBottom();
+                return;
+              }
               if ((tracking.current || reading.current) && el.scrollTop === pinnedTop.current) {
                 return;
               }
               reading.current = undefined;
-              tracking.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+              tracking.current = bottom - el.scrollTop < 40;
+              if (tracking.current) {
+                pinnedHeight.current = bottom;
+                pinnedTop.current = el.scrollTop;
+              }
               setAbove(!tracking.current);
             }}
             ref={restoreScroll}
@@ -698,7 +743,9 @@ export function Conversation({
                     return null;
                   }
                   const parts =
-                    item.type === 'assistant' && text.includes('](')
+                    item.type === 'assistant' &&
+                    (!remote || !streaming || !live) &&
+                    text.includes('](')
                       ? visualParts(text, roots)
                       : [text];
                   return (
@@ -708,6 +755,7 @@ export function Conversation({
                           <ProblemDetails
                             problem={activities[0].problem}
                             text={activities[0].text}
+                            threadId={id}
                           />
                         ) : (
                           <Activity
@@ -730,7 +778,7 @@ export function Conversation({
                           {parts.map((link, part) =>
                             typeof link === 'string' ? (
                               <Bubble
-                                cwd={chat.cwd}
+                                cwd={remote ? '' : chat.cwd}
                                 item={
                                   link === item.text
                                     ? item
@@ -865,7 +913,7 @@ export function Conversation({
                   <Icon
                     icon={<ArrowSquareOutIcon />}
                     label="Open in browser"
-                    onClick={() => attempt(openArtifact(preview.page.path))}
+                    onClick={() => attempt(openArtifact(preview.page.path, id))}
                   />
                 </>
               )}

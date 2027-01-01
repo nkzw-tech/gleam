@@ -186,6 +186,16 @@
   box-shadow: inset 0 0 0 1px var(--bd);
 }
 
+.deviceHeading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 32px;
+}
+.relaySettings {
+  display: grid;
+  gap: 4px;
+}
 .pairActions {
   display: flex;
   gap: 8px;
@@ -218,6 +228,8 @@
   text-align: left;
 }
 .deviceLine > div {
+  overflow-wrap: anywhere;
+  min-width: 0;
   flex: 1;
 }
 .studio .nkzw-settings > section:has(> .cloudSetupHeader) {
@@ -299,6 +311,10 @@
   gap: 16px;
   align-items: center;
   padding-block: 8px;
+}
+.studio .preferences .skillLine > .nkzw-switch {
+  width: auto;
+  flex: none;
 }
 .studio .skillLine > div:first-child {
   min-width: 0;

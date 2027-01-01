@@ -10,6 +10,8 @@ import { TrashIcon } from '@phosphor-icons/react/Trash';
 import { useState } from 'react';
 import type { ReactElement } from 'react';
 import type { ContextUse } from '../agent/protocol.ts';
+import type { Route } from './destinations.ts';
+import { DeviceIcon } from './MachineIcon.tsx';
 import { shortcutLabel, type Keymap } from './shortcuts.ts';
 export function Icon({
   className = '',
@@ -89,12 +91,14 @@ export function chatItems(unread: boolean, shortcuts?: Keymap) {
 export function Title({
   action,
   context,
+  device,
   name,
   shortcuts,
   unread,
 }: {
   action: (key: string) => void;
   context?: ContextUse;
+  device?: Route;
   name: string;
   shortcuts: Keymap;
   unread: boolean;
@@ -149,6 +153,7 @@ export function Title({
         label="Chat actions"
         trigger={
           <button className="chatTitle flat" title={name} type="button">
+            {device && <DeviceIcon device={device} size={17} />}
             <strong>{name}</strong>
             <CaretDownIcon size={12} weight="bold" />
           </button>

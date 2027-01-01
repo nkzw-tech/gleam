@@ -95,7 +95,14 @@ struct ChatDetail: View {
 
     private var title: some View {
         VStack(spacing: 1) {
-            Text(app?.title ?? currentChat.title).font(.headline).lineLimit(1)
+            HStack(spacing: 5) {
+                if store.hasMultipleSessions || store.library.machines?.isEmpty == false {
+                    let workspace = ChatWorkspace(store: store, machine: store.library.machine(for: currentChat.id))
+                    Image(workspace.iconAsset).resizable().scaledToFit().frame(width: 16, height: 16).foregroundStyle(.secondary)
+                        .accessibilityLabel(workspace.name)
+                }
+                Text(app?.title ?? currentChat.title).font(.headline).lineLimit(1)
+            }
             if app == nil && !chat.project.isEmpty {
                 Text(chat.project).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
@@ -153,7 +160,14 @@ struct ChatDetail: View {
             .sheet(item: $preview) { target in
                 PhonePreview(target: target, api: store.api, draft: draft)
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) { promptBar }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if store.library.canControl(chat.id) {
+                    promptBar
+                } else {
+                    Text("Read only").font(.footnote).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity).padding(.vertical, 12)
+                }
+            }
             .overlayPreferenceValue(SendTarget.self) { target in
                 if let lift, !reduceMotion {
                     SendLiftOverlay(lift: lift, target: target) {
@@ -224,7 +238,7 @@ struct ChatDetail: View {
     }
 
     private func syncDraft() async {
-        guard phase == .active, !isNew else { checkedPrompt = nil; return }
+        guard phase == .active, !isNew, ChatMachine.owner(chat.id) == nil else { checkedPrompt = nil; return }
         let current = draft
         while !Task.isCancelled {
             let verified = await store.syncPrompt(current)
@@ -274,6 +288,10 @@ struct ChatDetail: View {
                     continue
                 }
                 await timeline.reload()
+                if ChatMachine.owner(chat.id) != nil,
+                   timeline.offline || store.library.machine(for: chat.id)?.online != true {
+                    await store.loadThreads()
+                }
                 guard !Task.isCancelled else { return }
                 if !timeline.offline && timeline.loaded,
                    timeline.unreadRevision != nil || (chat.readRevision == nil && store.unread(chat)) {
@@ -358,9 +376,10 @@ struct ChatDetail: View {
                         ChatBlockView(block: block, liftReceipt: liftReceipt, working: timeline.active && timeline.waitingFor == nil && !timeline.offline && (timeline.turnId == nil || timeline.turnId == block.rows.first?.turnId), thread: chat.id, draft: draft, mockups: currentChat.mockups ?? [],
                                       inlineReview: $inlineReview, reveal: { reveal($0, using: scroll) }, preview: { preview = ChatPreview(id: $0, thread: chat.id) },
                                       attach: { reference in
+                            guard store.library.canControl(chat.id) else { return }
                             store.updateReferences(draft, adding: reference)
                             typing = true
-                        }, branch: app == nil && !branching ? { turn in
+                        }, branch: app == nil && !branching && store.library.canControl(chat.id) ? { turn in
                             branching = true
                             Task {
                                 defer { branching = false }
@@ -374,7 +393,7 @@ struct ChatDetail: View {
                     }
                     if let insight = timeline.insight {
                         ChatNotice(insight: insight, limits: timeline.limits)
-                        if insight.problem == "busy", !timeline.active,
+                        if store.library.canControl(chat.id), insight.problem == "busy", !timeline.active,
                            let last = timeline.items.last(where: { $0.type == "user" }), !last.text.isEmpty {
                             PromptContent(store: store, draft: draft) { text in
                                 if text.isEmpty {
@@ -428,6 +447,7 @@ struct ChatDetail: View {
                     }
                     ForEach(timeline.requests) { request in
                         RequestCard(request: request, timeline: timeline, thread: chat.id) { refresh += 1 }
+                            .disabled(!store.library.canControl(chat.id))
                     }
                     if let wait = timeline.waitingFor, !timeline.offline {
                         Text(wait.message).font(.subheadline.italic()).foregroundStyle(.secondary)
@@ -607,7 +627,7 @@ struct ChatDetail: View {
 
     private var models: [ChatModel] { store.library.models(for: chat) }
     private var reportedChoice: ChatChoice? {
-        if isNew { return (models.first(where: \.isDefault) ?? models.first)?.choice() }
+        if isNew { return (models.first { $0.id == chat.model } ?? models.first(where: \.isDefault) ?? models.first)?.choice() }
         let current = store.library.conversations?.first { $0.id == chat.id } ?? chat
         guard let id = current.model else { return nil }
         return ChatChoice(model: id, effort: current.effort, fast: current.fast == true)
@@ -654,7 +674,7 @@ struct ChatDetail: View {
         }
         .accessibilityValue([agent, model?.name ?? choice?.model, choice?.effort.map(effortLabel),
             choice?.fast == true ? "1.5× speed" : nil].compactMap { $0 }.joined(separator: ", "))
-        .disabled(creatingKey != nil || store.readOnly || voice.active)
+        .disabled(creatingKey != nil || store.readOnly || voice.active || !store.library.canControl(chat.id))
         .onChange(of: reportedChoice) { _, current in
             if !isNew, current == selection { selection = nil }
         }
@@ -709,7 +729,7 @@ struct ChatDetail: View {
         }
         .buttonStyle(ComposerButtonStyle())
         .accessibilityLabel(stop ? "Stop turn" : "Send message")
-        .disabled(disabled || verifyingBeforeSend)
+        .disabled(disabled || verifyingBeforeSend || !store.library.canControl(chat.id) || store.library.machine(for: chat.id)?.online == false)
         .transaction {
             $0.animation = nil
             $0.disablesAnimations = true
@@ -736,7 +756,9 @@ struct ChatDetail: View {
     private func composer(_ text: String, references: [ChatReference], overLimit: Bool) -> some View {
         let shape = RoundedRectangle(cornerRadius: 27, style: .continuous)
         return VStack(spacing: 8) {
-            if timeline.offline {
+            if let machine = store.library.machine(for: chat.id), !machine.online {
+                Button("\(machine.name) offline · Retry") { refresh += 1 }.font(.footnote)
+            } else if timeline.offline {
                 Button(timeline.issue ?? "Mac offline · Retry") { refresh += 1 }.font(.footnote)
             }
             if verifyingBeforeSend && promptUnavailable {
@@ -764,6 +786,7 @@ struct ChatDetail: View {
                     attachmentMenu
                     PromptTextView(source: promptSource, sending: lift != nil, text: composerText(text), placeholder: voicePlaceholder, focused: $typing,
                                    editable: creatingKey == nil && !voice.active, paste: { image in
+                        guard !store.readOnly, store.library.canControl(chat.id) else { return }
                         attachments.add(to: draft, store: store) { _, root in
                             try await PromptFile.picture(image, root: root)
                         }
@@ -1195,7 +1218,7 @@ private struct ChatBlockView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .contextMenu {
-                if !row.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                if store.library.canControl(thread), !row.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Button("Ask about this", systemImage: "bubble.and.pencil") { attach(.reply(row)) }
                 }
                 Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = row.text }
@@ -1365,30 +1388,16 @@ private struct PreviewContent: View {
             } else { ProgressView() }
         }
         .toolbar {
-            if !inChat, !inline, !cached, !store.readOnly, let html {
+            if !inChat, !inline, !cached, !store.readOnly, store.library.canControl(target.thread), let html {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        adding = true
-                        Task {
-                            defer { adding = false }
-                            do {
-                                let version = String(html.1.lastPathComponent.suffix(64))
-                                let page = try await api.chat(ChatQuery(thread: target.thread, version: version,
-                                                                       action: "addApp", preview: target.id))
-                                guard let installation = page.installedApp else { throw GleamError.invalid }
-                                await store.refresh()
-                                store.recordOrigin(appID: installation.id, revision: installation.revision, thread: target.thread)
-                                added = true
-                                if let app = store.library.items.first(where: {
-                                    $0.id == installation.id && $0.revision == installation.revision
-                                }) { _ = await store.download(app) }
-                            } catch { addError = error.localizedDescription }
+                    if added && !store.ownsLibrary {
+                        Button("Use apps from " + store.workspaceName) {
+                            do { try Pairing.select(store.api.namespace) }
+                            catch { store.operationError = error.localizedDescription }
                         }
-                    } label: {
-                        Label("Add to Apps", systemImage: added ? "checkmark" : "plus")
-                            .labelStyle(.titleAndIcon)
-                    }.disabled(adding || added)
-                        .accessibilityLabel(added ? "Added to Apps" : "Add to Apps")
+                    } else {
+                        installButton(html.1)
+                    }
                 }
             }
         }
@@ -1396,31 +1405,60 @@ private struct PreviewContent: View {
             Button("OK", role: .cancel) {}
         } message: { Text(addError ?? "") }
         .task(id: attempt) {
-            guard picture == nil && html == nil else { return }
-            issue = nil
-            do {
-                let response = try await api.attachment(thread: target.thread, id: target.id, offline: cached)
-                try Task.checkCancellation()
-                switch response {
-                case .link(let url) where !inline:
-                    dismiss()
-                    openURL(url)
-                case .html(let content, let key) where !inline:
-                    html = (content, store.disk.root.appending(path: "review-choices").appending(path: key))
-                case .picture(let data):
-                    guard let image = UIImage(data: data),
-                          let thumbnail = await image.byPreparingThumbnail(ofSize: CGSize(
-                            width: inline ? 1200 : 4096, height: inline ? 1200 : 4096))
-                    else { throw GleamError.invalid }
-                    picture = thumbnail
-                default: throw GleamError.invalid
-                }
-            } catch {
-                if !Task.isCancelled {
-                    canOpenOffline = error is URLError
-                    if case GleamError.http(let code) = error { canOpenOffline = code >= 500 }
-                    issue = error.localizedDescription
-                }
+            await load()
+        }
+    }
+
+    private func installButton(_ file: URL) -> some View {
+        Button {
+            adding = true
+            Task {
+                defer { adding = false }
+                do {
+                    let version = String(file.lastPathComponent.suffix(64))
+                    let page = try await api.chat(ChatQuery(thread: target.thread, version: version,
+                                                           action: "addApp", preview: target.id))
+                    guard let installation = page.installedApp else { throw GleamError.invalid }
+                    await store.refresh()
+                    store.recordOrigin(appID: installation.id, revision: installation.revision, thread: target.thread)
+                    added = true
+                    if let app = store.library.items.first(where: {
+                        $0.id == installation.id && $0.revision == installation.revision
+                    }) { _ = await store.download(app) }
+                } catch { addError = error.localizedDescription }
+            }
+        } label: {
+            Label("Add to Apps", systemImage: added ? "checkmark" : "plus")
+                .labelStyle(.titleAndIcon)
+        }.disabled(adding || added)
+            .accessibilityLabel(added ? "Added to Apps" : "Add to Apps")
+    }
+
+    private func load() async {
+        guard picture == nil && html == nil else { return }
+        issue = nil
+        do {
+            let response = try await api.attachment(thread: target.thread, id: target.id, offline: cached)
+            try Task.checkCancellation()
+            switch response {
+            case .link(let url) where !inline:
+                dismiss()
+                openURL(url)
+            case .html(let content, let key) where !inline:
+                html = (content, store.disk.root.appending(path: "review-choices").appending(path: key))
+            case .picture(let data):
+                guard let image = UIImage(data: data),
+                      let thumbnail = await image.byPreparingThumbnail(ofSize: CGSize(
+                        width: inline ? 1200 : 4096, height: inline ? 1200 : 4096))
+                else { throw GleamError.invalid }
+                picture = thumbnail
+            default: throw GleamError.invalid
+            }
+        } catch {
+            if !Task.isCancelled {
+                canOpenOffline = error is URLError
+                if case GleamError.http(let code) = error { canOpenOffline = code >= 500 }
+                issue = error.localizedDescription
             }
         }
     }
@@ -1512,7 +1550,7 @@ struct ReviewPage: View {
                     Task { await sync.push(file: file, target: target, api: store.api) }
                 })
             } else { ProgressView() }
-            if let draft, !summary.isEmpty, !store.readOnly {
+            if let draft, !summary.isEmpty, !store.readOnly, store.library.canControl(target.thread) {
                 Button("Add feedback to chat", systemImage: "bubble.and.pencil") {
                     guard store.flushPrompt(draft) else { error = true; return }
                     let previous = store.promptText(draft)
@@ -1527,7 +1565,7 @@ struct ReviewPage: View {
         }
         .task {
             await sync.open(file: file, target: target, api: store.api,
-                            sync: !offline && !store.readOnly && html.contains("nkzw-mockup-server"))
+                            sync: !offline && !store.readOnly && store.library.canControl(target.thread) && html.contains("nkzw-mockup-server"))
         }
         .alert("Couldn’t add feedback", isPresented: $error) {
             Button("Copy feedback") { UIPasteboard.general.string = summary }

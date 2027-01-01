@@ -1,3 +1,4 @@
+import { machineId, type MachineView } from '../agent/machines.ts';
 import { capabilitiesFor, readReceipt } from '../agent/protocol.ts';
 import type { Agent, AgentEvent, Item, Thread } from '../agent/protocol.ts';
 import { nextBranchTitle, sameItem } from '../agent/workspace.ts';
@@ -30,7 +31,7 @@ import { groupProjects, membership, ungrouped, type Project } from './projects.t
 import { upsertById, mergeItems, streamEvents } from './timeline.ts';
 export type { Project } from './projects.ts';
 import type { AgentMode, MobileDrop } from '../electron/bridge.ts';
-import { addReference, fileReference, imagePaths, referenceContext } from './references.ts';
+import { addReference, stageFiles, imagePaths, referenceContext } from './references.ts';
 import { stored, save, interrupted, fromThread, persistChanges } from './storage.ts';
 import { createWorkspace, workspaceReader } from './workspace.ts';
 export { save, stored } from './storage.ts';
@@ -67,8 +68,22 @@ function patch(update: Partial<Workspace>) {
   }
 }
 export async function attachFiles(id: string, files: Array<File>) {
+  if (machineId(id)) {
+    const thread = readChat(id);
+    if (thread?.attaching) {
+      throw Error('Wait for your files to finish uploading.');
+    }
+    const existing = thread?.references?.flatMap((r) => (r.upload ? [r.upload] : [])) ?? [];
+    const incoming = [...existing, ...files];
+    if (
+      incoming.length > 8 ||
+      incoming.reduce((sum, file) => sum + file.size, 0) > 100 * 1024 * 1024
+    ) {
+      throw Error('Attach up to 8 files totaling 100 MB.');
+    }
+  }
   updateThread(id, { attaching: (readChat(id)?.attaching ?? 0) + 1 });
-  const paths = await Promise.allSettled(files.map((file) => window.gleam.attachmentPath(file)));
+  const paths = await stageFiles(id, files);
   const thread = readChat(id);
   if (!thread) {
     return;
@@ -76,7 +91,7 @@ export async function attachFiles(id: string, files: Array<File>) {
   let references = thread.references;
   for (const result of paths) {
     if (result.status === 'fulfilled') {
-      references = addReference(references, fileReference(result.value));
+      references = addReference(references, result.value);
     } else {
       reportError(result.reason);
     }
@@ -127,14 +142,20 @@ function shareThreadList() {
   sharing = true;
   queueMicrotask(() => {
     sharing = false;
-    const rows = readDirectory().map(({ summary: chat }) => ({
-      agents: chat.agents.map((agent) => agent.id),
-      id: chat.id,
-      mockups: (chat.mockups ?? []).map(({ label, path, revision }) => ({ label, path, revision })),
-      projectID: projectFor(chat)?.id,
-      working: workingOn(chat),
-    }));
-    void window.gleam.mobileThreads(rows).catch(() => {});
+    const rows = readDirectory()
+      .filter(({ id }) => !machineId(id))
+      .map(({ summary: chat }) => ({
+        agents: chat.agents.map((agent) => agent.id),
+        id: chat.id,
+        mockups: (chat.mockups ?? []).map(({ label, path, revision }) => ({
+          label,
+          path,
+          revision,
+        })),
+        projectID: projectFor(chat)?.id,
+        working: workingOn(chat),
+      }));
+    void window.gleam.mobileThreads(rows, workspace().preferences.localMachine).catch(() => {});
   });
 }
 
@@ -216,7 +237,7 @@ async function checkChoices(id: string, itemId: string, path: string, label: str
     readChat(id)?.mockups?.find((m) => m.path === path) ??
     readChat(id)?.resolvedMockups?.find((m) => m.path === path);
   const previous = current();
-  const progress = await window.gleam.remainingChoices(path).catch(() => null);
+  const progress = await window.gleam.remainingChoices(path, id).catch(() => null);
   if (progress && previous === current()) {
     markChoices(id, {
       itemId,
@@ -300,6 +321,9 @@ export function settings(fields: Partial<Settings>) {
   const preferences = { ...workspace().preferences, ...fields };
   save('preferences', preferences);
   patch({ preferences });
+  if (fields.localMachine) {
+    shareThreadList();
+  }
 }
 export function reportError(error: unknown) {
   patch({
@@ -316,7 +340,31 @@ export function reportError(error: unknown) {
 export function attempt(op: Promise<unknown>) {
   void op.catch(reportError);
 }
-function projects(native: Array<Project>, threads: Array<Thread>, home = workspace().home) {
+function projects(
+  native: Array<Project>,
+  threads: Array<Thread>,
+  home = workspace().home,
+  machines = workspace().machines,
+) {
+  if (machines?.length || native.some((p) => machineId(p.id))) {
+    const locals = native.filter((p) => !machineId(p.id));
+    const existing = new Set(
+      [...locals, ...stored<Array<Project>>('projects', [])]
+        .values()
+        .filter((p) => !p.removed)
+        .map((p) => p.id),
+    );
+    native = [
+      ...locals,
+      ...(machines ?? []).flatMap((m) =>
+        m.projects.filter((p) => !existing.has(m.links?.[p.id] ?? '')),
+      ),
+    ];
+    threads = threads.map((t) => {
+      const linked = linkedProject(t, machines);
+      return linked && existing.has(linked) ? { ...t, projectId: linked } : t;
+    });
+  }
   return groupProjects(
     native,
     stored<Array<Project>>('projects', []),
@@ -354,10 +402,27 @@ function assignLocal(id: string, projectId: string) {
   moves[id] = projectId;
   save('moves', moves);
 }
+function owner(id: string, machines = workspace().machines) {
+  const key = machineId(id);
+  return key ? machines?.find((m) => m.id === key) : undefined;
+}
+function linkedProject(t: Pick<Thread, 'id' | 'projectId'>, machines = workspace().machines) {
+  return t.projectId ? owner(t.id, machines)?.links?.[t.projectId] : undefined;
+}
+function isOffline(id: string) {
+  return machineId(id) ? !owner(id)?.online : workspace().offline[providerFor(id)];
+}
 export function projectFor(t: Omit<Thread, 'items'>, list = workspace().projects) {
-  return membership(t, list, moves);
+  const linked = linkedProject(t);
+  return (
+    (linked ? list.find((p) => p.id === linked && !p.removed) : undefined) ??
+    membership(t, list, moves)
+  );
 }
 export function foldersFor(t: Omit<Thread, 'items'>) {
+  if (machineId(t.id)) {
+    return owner(t.id)?.projects.find((p) => p.id === t.projectId)?.folders;
+  }
   const project = projectFor(t);
   return project?.id === ungrouped || (project?.native && !t.projectId)
     ? undefined
@@ -394,6 +459,9 @@ function applyMove(id: string, projectId?: string, localId = projectId ?? ungrou
   patch({ projects: projects(workspace().projects, Object.values(threads)), threads });
 }
 export async function move(t: ChatSummary, p: Project) {
+  if (machineId(t.id) !== machineId(p.id)) {
+    throw Error('Chats stay on their original workspace.');
+  }
   if (p.native || t.projectId) {
     if (!p.native) {
       localDestinations.set(t.id, p.id);
@@ -410,7 +478,7 @@ function merge(threads: Array<Thread>, replaceClaude = false) {
   const updated = readThreads();
   if (replaceClaude) {
     for (const id of Object.keys(updated)) {
-      if (isClaude(id)) {
+      if (!machineId(id) && isClaude(id)) {
         delete updated[id];
       }
     }
@@ -454,7 +522,7 @@ function markEmpty(id: string, cwd?: string) {
 }
 async function restoreDrafts(threads: Record<string, Chat>, native: Array<Project>) {
   for (const [id, cwd] of Object.entries(emptyChats)) {
-    if (threads[id] || isClaude(id)) {
+    if (machineId(id) || threads[id] || isClaude(id)) {
       continue;
     }
     if (
@@ -563,7 +631,7 @@ function reconnect() {
           error: undefined,
           offline: { ...workspace().offline, codex: false },
           projects: projects(native, Object.values(threads)),
-          requests,
+          requests: [...requests, ...readRequests().filter((r) => machineId(r.threadId))],
           threads,
         });
         syncReviews(page.threads);
@@ -578,7 +646,97 @@ function reconnect() {
   );
 }
 
+// Directory events can arrive on the SSH stream before the first machine snapshot.
+const earlyReviews = new Map<string, Extract<AgentEvent, { type: 'reviewIndex' }>>();
+function syncMachines(machines: Array<MachineView>) {
+  const old = workspace().machines;
+  if (!machines.length && !old?.length) {
+    return;
+  }
+  const threads = readThreads();
+  for (const id of Object.keys(threads)) {
+    if (!machineId(id)) {
+      continue;
+    }
+    const source = owner(id, machines);
+    if (!source || !source.agents.includes(providerFor(id))) {
+      delete threads[id];
+    } else if (!source.online) {
+      threads[id] = { ...threads[id], active: false, streaming: false, waiting: undefined };
+    }
+  }
+  for (const m of machines) {
+    for (const t of m.threads) {
+      if (t.parentId) {
+        continue;
+      }
+      const prev = threads[t.id];
+      if (!prev) {
+        threads[t.id] = fromThread({ ...t, active: m.online && t.active });
+      } else if (m.online && t.updatedAt >= prev.updatedAt) {
+        threads[t.id] = {
+          ...prev,
+          active: t.active,
+          loaded: prev.loaded && (t.updatedAt === prev.updatedAt || prev.streaming === true),
+          projectId: t.projectId,
+          readState: t.readState ?? prev.readState,
+          title: t.title,
+          updatedAt: t.updatedAt,
+          waiting: t.waiting,
+        };
+      }
+    }
+  }
+  const ordered = Object.fromEntries(
+    Object.entries(threads).sort(([, a], [, b]) => b.updatedAt - a.updatedAt),
+  );
+  patch({
+    machines,
+    projects: projects(workspace().projects, Object.values(ordered), workspace().home, machines),
+    requests: [
+      ...readRequests().filter((r) => !machineId(r.threadId)),
+      ...machines.flatMap((m) => m.requests),
+    ],
+    threads: ordered,
+  });
+  for (const [id, event] of earlyReviews) {
+    if (ordered[id]) {
+      earlyReviews.delete(id);
+      applyEvent(event);
+    } else if (!owner(id, machines)) {
+      earlyReviews.delete(id);
+    }
+  }
+  const current = stored('active', '');
+  if (
+    owner(current, machines)?.online &&
+    (!owner(current, old)?.online || !ordered[current]?.loaded)
+  ) {
+    attempt(load(current, true));
+  }
+}
+let listening = false;
+function connectMachines() {
+  if (listening || !window.gleam.machines) {
+    return;
+  }
+  listening = true;
+  let dirty = false;
+  window.gleam.onMachines((views) => {
+    dirty = true;
+    syncMachines(views);
+  });
+  void window.gleam
+    .machines({ type: 'list' })
+    .then((views) => {
+      if (!dirty) {
+        syncMachines(views);
+      }
+    })
+    .catch(reportError);
+}
 export async function start(mode = stored<AgentMode>('agents', 'auto')) {
+  connectMachines();
   clearTimeout(reconnectTimer);
   reconnectTimer = undefined;
   generation++;
@@ -614,7 +772,7 @@ export async function start(mode = stored<AgentMode>('agents', 'auto')) {
       : undefined;
     const threads = merge(page.threads, workspace().claudeHistory !== claudeHistory);
     for (const id of Object.keys(threads)) {
-      if (isClaude(id) ? !useClaude : !useCodex) {
+      if (!machineId(id) && (isClaude(id) ? !useClaude : !useCodex)) {
         delete threads[id];
       }
     }
@@ -622,7 +780,7 @@ export async function start(mode = stored<AgentMode>('agents', 'auto')) {
       await restoreDrafts(threads, native);
     }
     const active = stored('active', '');
-    if (useCodex && active && !threads[active] && !isClaude(active)) {
+    if (useCodex && active && !machineId(active) && !threads[active] && !isClaude(active)) {
       const existing = await rpc('read', { threadId: active }).catch(() => null);
       if (existing) {
         threads[active] = { ...fromThread(existing), loaded: true };
@@ -630,6 +788,19 @@ export async function start(mode = stored<AgentMode>('agents', 'auto')) {
     }
     // Reading restored chats can discover outstanding questions.
     const requests = await rpc('requests', {});
+    // A remote directory can arrive during local draft restoration.
+    if (workspace().machines?.length || Object.keys(threads).some((id) => machineId(id))) {
+      for (const id of Object.keys(threads)) {
+        if (machineId(id)) {
+          delete threads[id];
+        }
+      }
+      for (const [id, t] of Object.entries(readThreads())) {
+        if (machineId(id)) {
+          threads[id] = t;
+        }
+      }
+    }
     patch({
       claudeHistory,
       cursor: page.cursor,
@@ -640,7 +811,7 @@ export async function start(mode = stored<AgentMode>('agents', 'auto')) {
         codex: !useCodex,
       },
       projects: projects(native, Object.values(threads), info.home),
-      requests,
+      requests: [...requests, ...readRequests().filter((r) => machineId(r.threadId))],
       threads,
       ...info,
     });
@@ -683,7 +854,20 @@ export async function setClaudeHistory(enabled: boolean) {
     threads,
   });
 }
-export async function moreThreads() {
+export async function moreThreads(filter?: string) {
+  const { cursor, machines } = workspace();
+  if (machines?.length) {
+    await Promise.all(
+      machines.map((m) =>
+        m.online && m.cursor && (!filter || filter === m.id)
+          ? window.gleam.machines({ id: m.id, type: 'more' })
+          : undefined,
+      ),
+    );
+    if (!cursor || (filter && filter !== 'local')) {
+      return;
+    }
+  }
   const page = await rpc('list', { cursor: workspace().cursor ?? undefined, limit: 100 });
   const threads = merge(page.threads);
   patch({
@@ -760,6 +944,20 @@ export async function create(
   lastTurnId?: string,
   model?: string,
 ) {
+  if (origin && machineId(origin.id)) {
+    const source = owner(origin.id)?.projects.find((p) => p.id === origin.projectId);
+    if (!source) {
+      throw Error('Workspace unavailable.');
+    }
+    project = { ...source, native: true };
+  }
+  const destination = owner(project.id);
+  if (machineId(project.id)) {
+    if (!destination?.online) {
+      throw Error('Workspace offline.');
+    }
+    project = { ...project, native: true };
+  }
   const cwd = origin?.cwd || project.folders[0];
   const folders = origin ? foldersFor(origin) : project.folders;
   const t = origin
@@ -773,7 +971,8 @@ export async function create(
     : await rpc('create', {
         cwd,
         folders,
-        model: model ?? newChatModel(workspace().models, workspace().preferences),
+        model:
+          model ?? newChatModel(destination?.models ?? workspace().models, workspace().preferences),
         projectId: project.native ? project.id : undefined,
       });
   if (origin) {
@@ -845,12 +1044,7 @@ async function reconcile(id: string, result: Thread) {
 
 const queueReads = new Map<string, symbol>();
 export async function refreshQueue(id: string) {
-  if (
-    !capabilitiesFor(id).sharedQueue ||
-    !readChat(id) ||
-    workspace().offline.codex ||
-    id in emptyChats
-  ) {
+  if (!capabilitiesFor(id).sharedQueue || !readChat(id) || isOffline(id) || id in emptyChats) {
     return;
   }
   const token = Symbol();
@@ -912,6 +1106,9 @@ export async function removeQueued(id: string, message: Message & { queuedId?: s
 // A revert can arrive while an older page is still on the wire.
 const reloads = new Set<string>();
 export async function load(id: string, force = false) {
+  if (machineId(id) && isOffline(id)) {
+    return;
+  }
   const t = readChat(id);
   if (t && !t.loading && !t.recover.length) {
     attempt(refreshQueue(id));
@@ -944,7 +1141,7 @@ export async function load(id: string, force = false) {
       return;
     }
     const items =
-      current.items === t.items ? result.items : mergeItems(result.items, current.items);
+      current.items === t.items ? result.items : mergeItems(result.items, current.items, t.items);
     if (current.streaming || current.revision !== t.revision) {
       updateThread(id, { items, loaded: true, loading: false });
     } else {
@@ -1075,6 +1272,9 @@ export async function send(id: string, msg: Message, steer = false, queued = fal
       text: msg.text,
       threadId: id,
       turnId: steer ? t.turnId : undefined,
+      uploads: machineId(id)
+        ? msg.references?.flatMap((r) => (r.upload ? [r.upload] : []))
+        : undefined,
     };
     if (queued && clientId) {
       const shared = await rpc('enqueue', {
@@ -1148,7 +1348,7 @@ export async function send(id: string, msg: Message, steer = false, queued = fal
           : message,
         sending: current.sending.filter((m) => m.key !== msg.key),
       });
-      if (uncertain && !workspace().offline.codex) {
+      if (uncertain && !isOffline(id)) {
         attempt(load(id, true));
       }
     }
@@ -1187,7 +1387,7 @@ export function drain(id: string) {
     t.recover.length ||
     !t.queue.length ||
     t.paused ||
-    workspace().offline[providerFor(id)]
+    isOffline(id)
   ) {
     return;
   }
@@ -1204,7 +1404,7 @@ async function discoverThread(id: string) {
       if (delay) {
         await new Promise((resolve) => setTimeout(resolve, delay));
       }
-      if (discoveries.get(id) !== token || workspace().offline[providerFor(id)] || readChat(id)) {
+      if (discoveries.get(id) !== token || isOffline(id) || readChat(id)) {
         return;
       }
       const { threads } = await rpc('list', { threadId: id });
@@ -1267,7 +1467,7 @@ function syncActivity(id: string, active: boolean, waiting?: Thread['waiting']) 
   });
   if (visible || chat.queue.length) {
     attempt(load(id, true));
-  } else if (!active) {
+  } else if (!active && !machineId(id)) {
     void window.gleam.syncReviews([{ id, updated: chat.updatedAt }]).catch(() => {});
   }
 }
@@ -1302,7 +1502,7 @@ function applyEvent(event: AgentEvent) {
   }
   if (event.type === 'disconnected') {
     const provider = event.provider ?? 'codex';
-    const affected = (id: string) => providerFor(id) === provider;
+    const affected = (id: string) => !machineId(id) && providerFor(id) === provider;
     // A failed probe during startup is expected on a Claude-only Mac.
     // start() handles the case where no usable provider is available.
     if (
@@ -1405,6 +1605,10 @@ function applyEvent(event: AgentEvent) {
     return;
   }
   if (event.type === 'reviewIndex') {
+    if (!t && machineId(id)) {
+      earlyReviews.set(id, event);
+      return;
+    }
     for (const entry of event.reviews) {
       if (
         !t?.resolvedMockups?.some((m) => m.path === entry.path && m.revision === entry.revision)
@@ -1482,7 +1686,7 @@ function applyEvent(event: AgentEvent) {
             continue;
           }
           void window.gleam
-            .remainingChoices(review.path)
+            .remainingChoices(review.path, id)
             .then(({ remaining, revision }) => {
               if (revision === review.revision && remaining !== 0) {
                 resolveReview(id, review);

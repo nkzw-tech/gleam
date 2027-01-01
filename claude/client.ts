@@ -9,6 +9,7 @@ import { discoverModels } from './models.ts';
 import { discoverUsage } from './probe.ts';
 
 type Method = keyof AgentAPI;
+type PhoneRequest = { threadId: string } | (AgentAPI['send']['params'] & { receipt: string });
 type Options = {
   binary: string;
   data: string;
@@ -125,12 +126,18 @@ export class ClaudeClient {
     }
     throw Error('Could not start the local Claude Code host.');
   }
-  private async rpc(method: Method, params: AgentAPI[Method]['params']) {
+  private async rpc(
+    method: Method | 'phoneRead' | 'phoneSend',
+    params: AgentAPI[Method]['params'] | PhoneRequest,
+  ) {
     this.link ??= this.open().catch((error) => {
       this.link = undefined;
       throw error;
     });
     return (await this.link).call(method, params);
+  }
+  async workspacePhone(method: 'phoneRead' | 'phoneSend', params: PhoneRequest) {
+    return this.rpc(method, params);
   }
   // Keep the existing Codex catalog cursor. Add Claude rows only on page one.
   with(base: CallAgent): CallAgent {

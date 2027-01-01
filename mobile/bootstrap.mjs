@@ -9,6 +9,7 @@ import {
   mkdtempSync,
   readFileSync,
   renameSync,
+  symlinkSync,
   rmSync,
 } from 'node:fs';
 import { join } from 'node:path';
@@ -25,6 +26,44 @@ if (process.argv[2] === '--version') {
 }
 process.umask(0o077);
 async function start() {
+  // SSH carries framed JSON on stdout. The self-contained agent worker
+  // needs neither a mobile installation nor a package manager on this path.
+  if (process.argv[2] === 'workspace') {
+    // npx may evict the package after pairing. Keep the worker and its local
+    // resources together so subsequent SSH sessions never have to use npm.
+    if (['pair', 'add'].includes(process.argv[3])) {
+      const workers = join(home, 'workers');
+      const release = join(workers, meta.build);
+      mkdirSync(workers, { recursive: true });
+      const stage = mkdtempSync(join(workers, 'install-'));
+      try {
+        if (!existsSync(release)) {
+          for (const file of [
+            'mobile/workspaceHost.mjs',
+            'mobile/claude.mjs',
+            'mobile/claude-plugin',
+            'skills',
+          ]) {
+            cpSync(join(root, file), join(stage, 'runtime', file), { recursive: true });
+          }
+          try {
+            renameSync(join(stage, 'runtime'), release);
+          } catch (error) {
+            if (!existsSync(release)) {
+              throw error;
+            }
+          }
+        }
+        symlinkSync(release, join(stage, 'link'), 'dir');
+        renameSync(join(stage, 'link'), join(workers, 'current'));
+      } finally {
+        rmSync(stage, { force: true, recursive: true });
+      }
+    }
+    const host = './mobile/workspaceHost.mjs';
+    await import(host);
+    return;
+  }
   const args = await choices(process.argv.slice(2));
   // Mac and skills installs need neither a Void toolchain nor an iOS build.
   const update =
@@ -66,7 +105,8 @@ async function start() {
       const install = spawnSync('npx', ['--yes', packageManager, 'install', '--frozen-lockfile'], {
         cwd,
         env: { ...process.env, NODE_ENV: 'development' },
-        stdio: ['inherit', 2, 2],
+        // The calling CLI owns stdin, including relay credentials and chat snapshots.
+        stdio: ['ignore', 2, 2],
       });
       if (install.status !== 0) {
         throw Error(

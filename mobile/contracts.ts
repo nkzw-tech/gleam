@@ -3,6 +3,7 @@ export type Host = {
   directory: string;
   keys: Record<string, string>;
   local?: boolean;
+  machine?: string;
   origin: string;
   platform: string;
   project: string;
@@ -34,6 +35,7 @@ export type Job = {
     files?: Record<string, string>;
     mode?: string;
     operation?: string;
+    relay?: string;
   };
 };
 export type Project = { id: string; name: string; roots: Array<{ path: string }> };
@@ -96,6 +98,7 @@ type Replies = {
     id?: string;
     items: Array<{ clientId?: string; type: string }>;
   }>;
+  'turn/start': { turn: { id: string } };
 };
 export type RPC = <M extends string>(
   method: M,

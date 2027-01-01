@@ -99,6 +99,10 @@ function start(thread, turn, params) {
   const item = { ...user(text), clientId: params.clientUserMessageId, content: params.input };
   turn.items.push(item);
   notify('item/completed', { ...p, item });
+  // Keep the turn open until the queue-edit test steers it, even on slow CI.
+  if (text.startsWith('Wait for steer: ')) {
+    return;
+  }
   if (text === 'Reject after acceptance') {
     turn.status = 'failed';
     turn.error = { message: 'Provider unavailable' };
@@ -229,7 +233,11 @@ function start(thread, turn, params) {
       turn: { id: randomUUID(), items: [], status: 'completed' },
     });
   }
-  if (text === 'Implement the agreed design' || text === 'mockup') {
+  if (
+    text === 'Implement the agreed design' ||
+    text === 'mockup' ||
+    text === 'Improve workspace filters'
+  ) {
     const call = (tool, args, done) => {
       const id = randomUUID();
       waiting.set(id, (result) => {
@@ -240,6 +248,22 @@ function start(thread, turn, params) {
       });
       rpc({ id, method: 'item/tool/call', params: { ...p, arguments: args, callId: id, tool } });
     };
+    if (text === 'Improve workspace filters') {
+      setTimeout(
+        () =>
+          call('gleam_set_title', { title: 'Workspace filters' }, () =>
+            complete(
+              thread,
+              turn,
+              params.additionalContext.gleam_title?.value.includes('set_title')
+                ? 'requested'
+                : 'not requested',
+            ),
+          ),
+        0,
+      );
+      return;
+    }
     if (text === 'mockup') {
       setTimeout(
         () =>
@@ -285,7 +309,13 @@ function start(thread, turn, params) {
         : text === 'Compare forecast'
           ? 'Compare\n\n| Day | Snow | Wind |\n| --- | --- | --- |\n| Friday | 39 cm | 82 km/h |\n| Saturday | 26 cm | 6 km/h |'
           : 'Received: ' + text;
-  setTimeout(() => complete(thread, turn, response), /^slow/i.test(text) ? 5000 : 250);
+  const answer =
+    text === 'report'
+      ? '**The investigation is ready.**\n\n' +
+        response +
+        '\n\nCompare the captures below.\n\n## Findings\n\n- All tests passed.'
+      : response;
+  setTimeout(() => complete(thread, turn, answer), /^slow/i.test(text) ? 5000 : 250);
 }
 createInterface({ input: process.stdin }).on('line', (line) => {
   const { id, method, params: p = {}, result } = JSON.parse(line);

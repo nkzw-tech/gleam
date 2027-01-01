@@ -154,6 +154,7 @@ process.stdin.on('end',()=>{
   await claudeChat.waitFor({ state: 'hidden' });
   const editor = page.locator('.promptText [contenteditable=true]').first();
   await editor.fill('Across devices');
+  await page.keyboard.press('Space');
   const synced = () =>
     page.waitForFunction(() => {
       const id = JSON.parse(localStorage.getItem('gleam:active'));
@@ -167,15 +168,15 @@ process.stdin.on('end',()=>{
     await window.gleam.promptDraft(id, {
       base: current.revision,
       revision: crypto.randomUUID(),
-      text: 'Edited on my phone',
+      text: 'Edited on my phone ',
     });
     return current.text;
   });
-  assert.equal(fromPhone, 'Across devices');
+  assert.equal(fromPhone, 'Across devices ');
   await page.waitForFunction(
     () =>
       document.querySelector('.promptText [contenteditable=true]')?.textContent ===
-      'Edited on my phone',
+      'Edited on my phone ',
   );
   await editor.fill('');
   await synced();

@@ -47,17 +47,17 @@ export function readNotes(threadId: string): NotesState {
 export function saveNotes(threadId: string, state: NotesState) {
   localStorage.setItem(storageKey(threadId), JSON.stringify(state));
 }
-export function getDraft(path: string): NoteDocument | null {
-  const draft = read<NoteDocument | null>('gleam.note-draft:' + path, null);
+export function getDraft(path: string, workspace = ''): NoteDocument | null {
+  const draft = read<NoteDocument | null>('gleam.note-draft:' + workspace + path, null);
   return draft?.id === path &&
     typeof draft.content === 'string' &&
     typeof draft.version === 'string'
     ? draft
     : null;
 }
-export function saveDraft(note: NoteDocument) {
-  localStorage.setItem('gleam.note-draft:' + note.id, JSON.stringify(note));
+export function saveDraft(note: NoteDocument, workspace = '') {
+  localStorage.setItem('gleam.note-draft:' + workspace + note.id, JSON.stringify(note));
 }
-export function discardDraft(path: string) {
-  localStorage.removeItem('gleam.note-draft:' + path);
+export function discardDraft(path: string, workspace = '') {
+  localStorage.removeItem('gleam.note-draft:' + workspace + path);
 }

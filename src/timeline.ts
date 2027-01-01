@@ -10,12 +10,36 @@ export function upsertById<T extends { id: string }>(
 }
 // A history read can overlap hundreds of streaming updates. Merge once
 // in history order and let live items replace older versions in place.
-export function mergeItems(history: Array<Item>, live: Array<Item>) {
-  const items = new Map(history.map((item) => [itemKey(item), item]));
-  for (const item of live) {
-    items.set(itemKey(item), item);
+export function mergeItems(history: Array<Item>, live: Array<Item>, before: Array<Item> = []) {
+  // The newest page slides forward as turns start. Cached turns before its
+  // first overlap belong behind the history cursor, never after the reply.
+  const turns = new Map<string, Map<string, Item>>();
+  function add(item: Item) {
+    let turn = turns.get(item.turnId);
+    if (!turn) {
+      turn = new Map();
+      turns.set(item.turnId, turn);
+    }
+    turn.set(item.id, item);
   }
-  return [...items.values()];
+  for (const item of history) {
+    add(item);
+  }
+  const start = live.findIndex((item) => turns.has(item.turnId));
+  if (start === -1) {
+    // A cold read may have no overlap with the newly streaming turn.
+    const cached = new Set(before.map(itemKey));
+    for (const item of live) {
+      if (!cached.has(itemKey(item))) {
+        add(item);
+      }
+    }
+  } else {
+    for (let i = start; i < live.length; i++) {
+      add(live[i]);
+    }
+  }
+  return Array.from(turns.values()).flatMap((turn) => [...turn.values()]);
 }
 
 export function streamEvents(

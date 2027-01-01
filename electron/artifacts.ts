@@ -5,7 +5,9 @@ import type { AddressInfo } from 'node:net';
 import { startMockupServer } from '@nkzw/design/mockup-server';
 import { previewVersion, visualAt } from '../agent/visual.ts';
 import { isMockup, readFeedback, resolveReview, reviewProgress } from '../codex/reviewFiles.ts';
+import { previewID } from '../mobile/phone-links.mjs';
 import type { Artifact, Feedback } from './bridge.ts';
+import { serveRemote, type RemoteCall, type RemoteInfo } from './remotePreview.ts';
 
 export const appOrigin = 'gleam://app';
 export const artifactPolicy =
@@ -45,6 +47,7 @@ type HostedPage = {
   file?: string;
   mounted: number;
   path: string;
+  remote?: { call: RemoteCall; path: string; threadId: string };
   server: Server;
   timer?: NodeJS.Timeout;
   version: string;
@@ -76,8 +79,28 @@ export class Artifacts {
     const generation = this.generation;
     const path = await resolveReview(this.roots, input);
     const { height, presentation } = await visualAt(path);
-    const page = this.pages.get(path) ?? this.start(path);
-    this.pages.set(path, page);
+    const result = await this.mount(path, mounted, generation, () => this.start(path));
+    return { ...result, height, presentation };
+  }
+  async loadRemote(path: string, mounted: boolean, threadId: string, call: RemoteCall) {
+    const generation = this.generation;
+    const info = (await call({ action: 'describe', path })) as RemoteInfo;
+    const key = JSON.stringify([threadId, path, info.version]);
+    const result = await this.mount(key, mounted, generation, async () => {
+      const server = await serveRemote(path, info, call, artifactPolicy);
+      const url = this.register(server, key, info.version, undefined, { call, path, threadId });
+      return { path, type: info.mockup ? 'mockup' : 'report', url };
+    });
+    return { ...result, height: info.height, presentation: info.presentation };
+  }
+  private async mount(
+    key: string,
+    mounted: boolean,
+    generation: number,
+    start: () => Promise<Pick<Artifact, 'path' | 'type' | 'url'>>,
+  ) {
+    const page = this.pages.get(key) ?? start();
+    this.pages.set(key, page);
     try {
       const result = await page;
       const origin = new URL(result.url).origin;
@@ -88,9 +111,9 @@ export class Artifacts {
         entry.browser = true;
       }
       this.idle(origin, entry);
-      return { ...result, height, presentation };
+      return result;
     } catch (error) {
-      this.pages.delete(path);
+      this.pages.delete(key);
       throw error;
     }
   }
@@ -128,9 +151,36 @@ export class Artifacts {
     );
     entry.timer.unref();
   }
+  async remoteSnapshot(url: string, threadId: string) {
+    const entry = this.servers.get(new URL(url).origin);
+    if (!entry?.mounted || !entry.remote || entry.remote.threadId !== threadId) {
+      throw Error('Reopen the preview in its original chat to add it to Apps.');
+    }
+    const { call, path } = entry.remote;
+    const snapshot = await call({ action: 'snapshot', path, version: entry.version });
+    if (
+      !snapshot ||
+      !('sourceID' in snapshot) ||
+      !snapshot.sourceID ||
+      !/^[a-f0-9]{64}$/.test(snapshot.sourceID) ||
+      typeof snapshot.html !== 'string' ||
+      !snapshot.html ||
+      typeof snapshot.name !== 'string' ||
+      snapshot.version !== entry.version
+    ) {
+      throw Error('Open the latest version before adding this preview.');
+    }
+    return {
+      html: snapshot.html,
+      name: snapshot.name,
+      // Match the gateway’s preview and feedback handle, including the workspace scope.
+      sourceID: previewID(threadId, path),
+      version: entry.version,
+    };
+  }
   installedSource(url: string) {
     const entry = this.servers.get(new URL(url).origin);
-    if (!entry?.mounted) {
+    if (!entry?.mounted || entry.remote) {
       throw Error('Reopen the preview to add it to Apps.');
     }
     return { path: entry.path, version: entry.version };
@@ -141,6 +191,21 @@ export class Artifacts {
     const server = mock
       ? await startMockupServer(path, { frameAncestor: appOrigin })
       : await serveReport(path);
+    const url = this.register(
+      server,
+      path,
+      version,
+      mock ? path.replace(/\.html?$/i, '.decisions.json') : undefined,
+    );
+    return { path, type: mock ? 'mockup' : 'report', url };
+  }
+  private register(
+    server: Server,
+    path: string,
+    version: string,
+    file?: string,
+    remote?: HostedPage['remote'],
+  ) {
     const origin = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
     if (this.closed) {
       server.close();
@@ -148,9 +213,10 @@ export class Artifacts {
     }
     const entry: HostedPage = {
       browser: false,
-      file: mock ? path.replace(/\.html?$/i, '.decisions.json') : undefined,
+      file,
       mounted: 0,
       path,
+      remote,
       server,
       version,
     };
@@ -160,10 +226,18 @@ export class Artifacts {
         this.idle(origin, entry);
       }
     });
-    return { path, type: mock ? 'mockup' : 'report', url: origin + '/' };
+    return origin + '/';
   }
   async feedback(url: string): Promise<Feedback | null> {
-    const path = this.servers.get(new URL(url).origin)?.file;
+    const entry = this.servers.get(new URL(url).origin);
+    if (entry?.remote) {
+      const { call, path } = entry.remote;
+      const progress = (await call({ action: 'progress', path })) as {
+        feedback: Feedback | null;
+      };
+      return progress.feedback;
+    }
+    const path = entry?.file;
     return path ? readFeedback(path) : null;
   }
   close() {

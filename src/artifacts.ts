@@ -1,8 +1,13 @@
 import { parser } from '@lezer/markdown';
 import { reviewLinks, type Link } from '../codex/reviewLinks.ts';
 export { localPath, type Link } from '../codex/reviewLinks.ts';
-export async function openArtifact(path: string) {
-  const page = await window.gleam.artifact(path);
+import { machineId } from '../agent/machines.ts';
+export function feedbackKey(id: string, path: string) {
+  const machine = machineId(id);
+  return 'feedback:' + (machine ? machine + ':' : '') + path;
+}
+export async function openArtifact(path: string, threadId?: string) {
+  const page = await window.gleam.artifact(path, false, threadId);
   return window.gleam.open(page.url);
 }
 

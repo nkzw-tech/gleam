@@ -43,15 +43,19 @@ struct ChatOptions: View {
     var close: (() -> Void)?
 
     var body: some View {
+        let writable = store.library.canControl(chat.id)
         let unread = store.unread(chat)
         Button(unread ? "Mark as read" : "Mark as unread", systemImage: unread ? "envelope.open" : "envelope") { actions.perform(chat, "mark", store: store, close: close) }
+            .disabled(!writable)
         AccentMenu(id: chat.id, chat: true)
         Button("Rename chat", systemImage: "pencil") { actions.titleDraft = chat.title; actions.rename = chat }
+            .disabled(!writable)
         Button("Branch chat", systemImage: "arrow.triangle.branch") { actions.perform(chat, "branch", store: store, open: open) }
+            .disabled(!writable)
         Button("Copy title", systemImage: "doc.on.doc") { UIPasteboard.general.string = chat.title }
         Divider()
         Button("Archive chat", systemImage: "archivebox", role: .destructive) { actions.archive = chat }
-            .disabled(chat.active == true)
+            .disabled(chat.active == true || !writable)
     }
 }
 
@@ -161,19 +165,82 @@ private extension View {
     }
 }
 
-struct ChatsView: View {
+@MainActor
+private struct ChatSections: View {
     @Environment(GleamStore.self) private var store
-    @Environment(\.scenePhase) private var phase
-    @Binding var selection: Destination
-    @State private var search = ""
+    @Binding var search: String
+    @Binding var filter: ChatFilter
+    @Binding var workspace: String?
+    @Binding var open: Conversation?
+    let routes: Set<String>
+    let draftRoutes: Set<String>
+    let refreshProblem: String?
+    let multiple: Bool
+    let showsWorkspaceIcons: Bool
+    private var machines: [ChatMachine] { (store.library.machines ?? []).filter { routes.contains($0.id) } }
+    private func accepts(_ id: String) -> Bool {
+        routes.contains(ChatMachine.owner(id) ?? "local")
+    }
+
+    private func chatLabel(_ chat: Conversation, compact: Bool = false) -> some View {
+        HStack(spacing: compact ? 5 : 8) {
+            if showsWorkspaceIcons {
+                let owner = ChatWorkspace(store: store, machine: store.library.machine(for: chat.id))
+                Image(owner.iconAsset).resizable().scaledToFit()
+                    .frame(height: compact ? 13 : 15)
+                    .foregroundStyle(.secondary).frame(width: compact ? 15 : 18)
+                    .accessibilityLabel(owner.name)
+            }
+            Text(chat.title).font(.callout).lineLimit(1)
+        }
+        // Keep the title under the project name. Only the single-chat subtitle
+        // starts its icon at the text edge, just like the desktop sidebar.
+        .padding(.leading, compact ? 0 : (showsWorkspaceIcons ? 9 : 35))
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private func createChat(_ project: ChatProject?, title: String) -> some View {
+        let destinations = machines.isEmpty ? [] : (store.library.projects ?? []).filter {
+            ($0.id == project?.id || (project != nil && $0.linkedTo == project?.id)) && $0.local != true && accepts($0.id)
+        }
+        let label = Image(systemName: "square.and.pencil").foregroundStyle(.secondary)
+            .frame(width: chatActionWidth, height: 44).contentShape(Rectangle())
+        if !machines.isEmpty && !destinations.isEmpty {
+            Menu {
+                ForEach(destinations) { target in
+                    let machine = store.library.machine(for: target.id)
+                    let models = store.library.models(for: target.newChat)
+                    Section(machine?.name ?? "Paired Mac") {
+                        ForEach(["codex","claude"], id: \.self) { agent in
+                            let available = models.filter { $0.agent == agent }
+                            if let model = available.first(where: \.isDefault) ?? available.first {
+                                Button(agent == "claude" ? "Claude Code" : "Codex") {
+                                    var chat = target.newChat
+                                    chat.model = model.id
+                                    open = chat
+                                }.disabled(machine?.online == false)
+                            }
+                        }
+                        if models.isEmpty {
+                            Button("New chat") { open = target.newChat }.disabled(machine?.online == false)
+                        }
+                    }
+                }
+            } label: { label }
+            .accessibilityLabel("New chat in " + title)
+        } else if project?.local != true && accepts(project?.id ?? "") {
+            Button { open = project?.newChat ?? .withoutProject } label: { label }
+                .accessibilityLabel(project == nil ? "New chat without a project" : "New chat in " + title)
+        }
+    }
     @State private var dragging: SidebarDrag?
     @State private var moving = false
 
     private func drop(_ source: SidebarDrag, at group: Group, position: ProjectDrop.Highlight) {
-        guard !moving, !store.readOnly else { return }
+        guard !moving, !store.readOnly, ChatMachine.owner(group.id) == nil else { return }
         moving = true
         let projects = store.library.projects ?? []
-        let next = projects.drop { $0.id != group.id }.dropFirst().first?.id
+        let next = projects.drop { $0.id != group.id }.dropFirst().first { ChatMachine.owner($0.id) == nil }?.id
         Task {
             defer { moving = false }
             do {
@@ -185,43 +252,39 @@ struct ChatsView: View {
             } catch { actions.issue = error.localizedDescription }
         }
     }
-    @State private var refreshing = false
-    @State private var refreshProblem: String?
-    @State private var creating = false
-    @State private var open: Conversation?
     @State private var preview: ChatPreview?
-    @State private var filter = ChatFilter.all
-    @State private var settings = false
     @State private var editing: PromptTarget?
-    @State private var app: GleamApp?
-    @Namespace private var icons
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var actions = ChatActions()
 
     private func options(_ chat: Conversation) -> some View {
         ChatOptions(chat: chat, actions: actions, open: { open = $0 })
     }
 
-    private func status(_ chats: [Conversation]) -> ChatIndicator? {
+    private func status(_ chats: [Conversation], index: ChatHomeIndex? = nil) -> ChatIndicator? {
+        let row = chats.first
+        let draft = row.map { index?.draftThreads.contains($0.id) == true && $0.id != open?.id } ?? false
+        if let row, index?.unsentThreads.contains(row.id) == true { return .unsent }
         if filter != .reviews {
             if chats.contains(where: \.needsReply) { return .reply }
             if chats.contains(where: { $0.active == true || $0.id == actions.busy }) { return .working }
-            if let chat = chats.first(where: { $0.blocker != nil }) { return .blocked(chat) }
+            if let chat = chats.first(where: { $0.blocker != nil }) { return .blocked(chat, draft) }
         }
         for chat in chats {
-            if let link = chat.mockups?.first { return .choices(chat.id, link) }
+            if let link = chat.mockups?.first { return .choices(chat.id, link, draft) }
         }
-        return chats.contains(where: { store.unread($0) }) ? .unread : nil
+        let unread = chats.contains(where: { store.unread($0) })
+        if draft { return .draft(unread) }
+        return unread ? .unread : nil
     }
 
     @ViewBuilder private func indicatorButton(_ indicator: ChatIndicator?) -> some View {
-        if case .blocked(let chat) = indicator {
-            BlockerButton(chat: chat) { actions.perform(chat, "dismissBlocker", store: store) }
-        } else if case .choices(let thread, let link) = indicator {
+        if case .blocked(let chat, let draft) = indicator {
+            BlockerButton(draft: draft, chat: chat) { actions.perform(chat, "dismissBlocker", store: store) }
+        } else if case .choices(let thread, let link, let draft) = indicator {
             Button { preview = ChatPreview(id: link.id, thread: thread) } label: {
-                indicator.frame(width: chatActionWidth, height: 44).contentShape(Rectangle())
+                indicator.frame(minWidth: chatActionWidth, minHeight: 44).contentShape(Rectangle())
             }
-            .accessibilityLabel("Open choices in " + link.label)
+            .accessibilityLabel((draft ? "Draft, " : "") + "Open choices in " + link.label)
         }
     }
 
@@ -229,18 +292,10 @@ struct ChatsView: View {
 
     @AppStorage("gleam.bottomAccent") private var accent = GleamAccent.purple
 
-    @ViewBuilder private func deliveryHint(_ chat: Conversation, index: ChatHomeIndex) -> some View {
-        if index.unsentThreads.contains(chat.id) {
-            Text("Unsent").font(.caption.weight(.medium)).foregroundStyle(.red)
-        } else if index.draftThreads.contains(chat.id) {
-            ThreadBadge("Draft").tint((store.chatAccent(chat) ?? accent).color)
-        }
-    }
-
     @ViewBuilder private func section(_ group: Group, index: ChatHomeIndex) -> some View {
         let project = group.project
         let browsing = search.isEmpty && filter == .all
-        let movable = !store.readOnly && !moving && filter == .all
+        let movable = !store.readOnly && !moving && filter == .all && routes.contains("local") && ChatMachine.owner(group.id) == nil
         let projectDrag = movable && browsing ? project.map { SidebarDrag.project($0.id) } : nil
         let count = group.threads.count
         let single = count == 1 && project != nil && browsing
@@ -248,11 +303,11 @@ struct ChatsView: View {
         let expanded = !browsing || store.library.expandedProjects?.contains(group.id) == true
         let title = project?.name ?? "Chats"
         let hidden = single || folded ? group.threads : (expanded ? [] : Array(group.threads.dropFirst(5)))
-        let indicator = status(hidden)
+        let indicator = status(hidden, index: single ? index : nil)
         HStack(spacing: 0) {
             Button {
                 if single { open = group.threads.first }
-                else if count == 0 && project?.local != true { open = project?.newChat }
+                else if count == 0 && !store.readOnly && project?.local != true && accepts(project?.id ?? "") { open = project?.newChat }
                 else { store.toggleProject(group.id) }
             } label: {
                 HStack(spacing: 10) {
@@ -270,14 +325,13 @@ struct ChatsView: View {
                         .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                         .dragSource(projectDrag, source: $dragging)
                         if single, let chat = group.threads.first {
-                            Text(chat.title).font(.callout).lineLimit(1).foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                                .dragSource(movable ? .chat(chat.id, from: group.id) : nil, source: $dragging)
+                            chatLabel(chat, compact: true)
+                                .foregroundStyle(.secondary).contentShape(Rectangle())
+                                .dragSource(movable && ChatMachine.owner(chat.id) == nil ? .chat(chat.id, from: group.id) : nil, source: $dragging)
                                 .contextMenu { options(chat) }
                         }
                     }
                     Spacer(minLength: 0)
-                    if single, let chat = group.threads.first { deliveryHint(chat, index: index) }
                     if let indicator, !indicator.hasButton {
                         indicator.tint((group.threads.first.flatMap { store.chatAccent($0) } ?? accent).color)
                     }
@@ -297,32 +351,24 @@ struct ChatsView: View {
                 }
                 .accessibilityLabel(expanded ? "Show fewer chats" : "Show all chats")
             }
-            if project?.local != true {
-                Button { open = project?.newChat ?? .withoutProject } label: {
-                    Image(systemName: "square.and.pencil").foregroundStyle(.secondary)
-                        .frame(width: chatActionWidth, height: 44).contentShape(Rectangle())
-                }.accessibilityLabel(project == nil ? "New chat without a project" : "New chat in " + title)
-            }
+            if !store.readOnly { createChat(project, title: title) }
         }
         .padding(.top, 10)
         if !single && !folded {
             ForEach(group.threads.prefix(expanded ? count : 5)) { chat in
-                let status = status([chat])
+                let status = status([chat], index: index)
                 HStack(spacing: 0) {
                     Button { open = chat } label: {
                         HStack(spacing: 8) {
-                            Text(chat.title).font(.callout).lineLimit(1)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            deliveryHint(chat, index: index)
+                            chatLabel(chat)
                             if let status, !status.hasButton {
                                 status.tint((store.chatAccent(chat) ?? accent).color)
                                     .frame(minWidth: chatActionWidth)
                             }
                         }
-                        .padding(.leading, 36)
                         .frame(minHeight: 44).contentShape(Rectangle())
                     }
-                    .dragSource(movable ? .chat(chat.id, from: group.id) : nil, source: $dragging)
+                    .dragSource(movable && ChatMachine.owner(chat.id) == nil ? .chat(chat.id, from: group.id) : nil, source: $dragging)
                     .contextMenu { options(chat) }
                     indicatorButton(status)
                 }
@@ -330,6 +376,119 @@ struct ChatsView: View {
         }
     }
 
+    @ViewBuilder private func contents(_ index: ChatHomeIndex) -> some View {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sections = index.groups(filter, query: query).compactMap { group -> Group? in
+            guard routes.count != (store.library.machines?.count ?? 0) + 1 else { return group }
+            let rows = group.threads.filter { accepts($0.id) }
+            let linked = store.library.projects?.contains { $0.linkedTo == group.id && accepts($0.id) } == true
+            if rows.isEmpty && !(filter == .all && (accepts(group.id) || linked)) { return nil }
+            return Group(project: group.project, threads: rows)
+        }
+        let messages = index.messages(filter).filter { row in
+            let id = row.queuedRecipient?.id ?? row.recipient?.id ?? row.item.threadID
+            guard draftRoutes.contains(ChatMachine.owner(id) ?? "local") else { return false }
+            return query.isEmpty || row.item.title.localizedStandardContains(query) ||
+                row.recipient?.title.localizedStandardContains(query) == true ||
+                index.summary(row).localizedStandardContains(query)
+        }
+        if sections.isEmpty && messages.isEmpty {
+            if filter == .all && query.isEmpty, let refreshProblem {
+                ContentUnavailableView(refreshProblem, systemImage: "wifi.slash")
+            } else if filter == .all && store.loadingThreads && store.library.conversations == nil {
+                ProgressView().padding(40)
+            } else {
+                VStack(spacing: 12) {
+                    Text(query.isEmpty ? filter.empty : "No matches").foregroundStyle(.secondary)
+                    if filter != .all || !query.isEmpty || workspace != nil {
+                        Button("Show all chats") { filter = .all; search = ""; workspace = nil }.buttonStyle(.glass)
+                    }
+                }.padding(.vertical, 36)
+            }
+        }
+        ForEach(sections) { group in
+            VStack(spacing: 0) { section(group, index: index) }
+                .modifier(ProjectTarget(id: group.id, source: $dragging) { source, position in
+                    drop(source, at: group, position: position)
+                })
+        }
+        ForEach(messages) { row in
+            MessageCard(draft: row, summary: index.summary(row), editing: $editing)
+                .padding(.top, 12)
+        }
+    }
+
+    var body: some View {
+        LazyVStack(spacing: 0) {
+            if multiple {
+                HStack {
+                    Text(store.workspaceName).font(.subheadline.weight(.medium))
+                    if store.threadError != nil { Image(systemName: "wifi.slash") }
+                }.foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 12)
+            }
+            contents(store.chatHomeIndex)
+        }
+        .sheet(item: $editing) { DraftEditor(item: $0) }
+        .modifier(ChatDialogs(actions: actions))
+        .sheet(item: $preview) { target in
+            let chat = store.library.conversations?.first { $0.id == target.thread }
+            PhonePreview(target: target, api: store.api,
+                         draft: store.localPrompt(target.thread)?.item ?? chat?.draft,
+                         onAdded: { open = chat })
+        }
+    }
+}
+
+struct ChatsView: View {
+    @Environment(GleamStore.self) private var store
+    @Environment(\.scenePhase) private var phase
+    @Binding var selection: Destination
+    @State private var search = ""
+    @State private var workspace: String?
+    @State private var owner: GleamStore?
+    private var workspaces: [ChatWorkspace] { ChatWorkspace.all(store) }
+    private var activeFilter: ChatWorkspace? { workspaces.count > 1 ? workspaces.first { $0.id == workspace } : nil }
+    private func routes(_ session: GleamStore, drafts: Bool = false) -> Set<String> {
+        // Drafts and submitted envelopes stay on their originating session, even when its route is hidden.
+        let choices = drafts ? ChatWorkspace.routes(store) : workspaces
+        let filterID = workspace == nil ? nil : activeFilter?.id
+        if drafts && filterID == nil {
+            return session.chatHomeIndex.draftRoutes
+        }
+        return Set(choices.filter { $0.store === session && (filterID == nil || filterID == $0.id) }.map(\.route))
+    }
+    private var destinations: [GleamStore] { store.sessions.filter { !routes($0).isEmpty } }
+    private var writableDestinations: [GleamStore] {
+        destinations.filter { session in
+            let selected = routes(session)
+            return workspaces.contains { $0.store === session && selected.contains($0.route) && !$0.readOnly }
+        }
+    }
+    private var visible: [GleamStore] {
+        guard filter == .drafts || filter == .unsent else { return destinations }
+        let result = store.sessions.filter { session in
+            let owners = routes(session, drafts: true)
+            return session.chatHomeIndex.messages(filter).contains { row in
+                let id = row.queuedRecipient?.id ?? row.recipient?.id ?? row.item.threadID
+                return owners.contains(ChatMachine.owner(id) ?? "local")
+            }
+        }
+        return result.isEmpty ? destinations : result
+    }
+
+    private func openChat(_ chat: Conversation, on session: GleamStore) {
+        owner = session
+        open = chat
+    }
+    @State private var refreshing = false
+    @State private var refreshProblem: String?
+    @State private var creating = false
+    @State private var open: Conversation?
+    @State private var filter = ChatFilter.all
+    @State private var settings = false
+    @State private var app: GleamApp?
+    @Namespace private var icons
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var searchBar: some View {
         HStack {
             SwiftUI.Group {
@@ -337,7 +496,7 @@ struct ChatsView: View {
                     ProgressView().controlSize(.small)
                 } else if let refreshProblem {
                     Button {
-                        Task { await store.loadThreads() }
+                        refreshing = true
                     } label: { Image(systemName: "arrow.clockwise").foregroundStyle(.tint) }
                     .accessibilityLabel(refreshProblem + " Retry")
                 } else {
@@ -347,6 +506,10 @@ struct ChatsView: View {
             TextField(filter.prompt, text: $search).autocorrectionDisabled()
                 .accessibilityIdentifier("chat-search")
                 .textInputAutocapitalization(.never)
+            if let activeFilter {
+                Image(activeFilter.iconAsset)
+                    .foregroundStyle(.tint).accessibilityLabel(activeFilter.name)
+            }
             if !search.isEmpty {
                 Button("Clear", systemImage: "xmark.circle.fill") { search = "" }
                     .foregroundStyle(.secondary).labelStyle(.iconOnly)
@@ -366,51 +529,19 @@ struct ChatsView: View {
     }
 
     @ViewBuilder private var headerActions: some View {
-        ChatUsageButton()
+        ChatUsageButton(workspace: activeFilter?.id)
         Button { settings = true } label: {
             headerIcon("Settings", symbol: "gearshape")
         }
         .buttonStyle(.plain)
-        Button {
-            if store.library.projects?.isEmpty == true { open = .withoutProject }
+        if !writableDestinations.isEmpty {
+          Button {
+            if writableDestinations.count == 1, let first = writableDestinations.first, routes(first).contains("local"), first.library.projects?.isEmpty == true { openChat(.withoutProject, on: first) }
             else { creating = true }
         } label: {
             headerIcon("New chat", symbol: "square.and.pencil")
         }
         .buttonStyle(.plain)
-    }
-
-    @ViewBuilder private func contents(_ index: ChatHomeIndex) -> some View {
-        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        let sections = index.groups(filter, query: query)
-        let messages = index.messages(filter).filter { row in
-            query.isEmpty || row.item.title.localizedStandardContains(query) ||
-                row.recipient?.title.localizedStandardContains(query) == true ||
-                index.summary(row).localizedStandardContains(query)
-        }
-        if sections.isEmpty && messages.isEmpty {
-            if filter == .all && query.isEmpty, let refreshProblem {
-                ContentUnavailableView(refreshProblem, systemImage: "wifi.slash")
-            } else if filter == .all && store.loadingThreads && store.library.conversations == nil {
-                ProgressView().padding(40)
-            } else {
-                VStack(spacing: 12) {
-                    Text(query.isEmpty ? filter.empty : "No matches").foregroundStyle(.secondary)
-                    if filter != .all || !query.isEmpty {
-                        Button("Show all chats") { filter = .all; search = "" }.buttonStyle(.glass)
-                    }
-                }.padding(.vertical, 36)
-            }
-        }
-        ForEach(sections) { group in
-            VStack(spacing: 0) { section(group, index: index) }
-                .modifier(ProjectTarget(id: group.id, source: $dragging) { source, position in
-                    drop(source, at: group, position: position)
-                })
-        }
-        ForEach(messages) { row in
-            MessageCard(draft: row, summary: index.summary(row), editing: $editing)
-                .padding(.top, 12)
         }
     }
 
@@ -419,7 +550,13 @@ struct ChatsView: View {
     }
 
     var body: some View {
-        let index = store.chatHomeIndex
+        let counts = store.sessions.reduce(into: [ChatFilter: Int]()) { counts, session in
+            let index = session.chatHomeIndex
+            let selected = routes(session)
+            let totals = activeFilter == nil && selected.count == 1 + (session.library.machines?.count ?? 0)
+                ? index.counts : index.counts(routes: selected, draftRoutes: routes(session, drafts: true))
+            counts.merge(totals, uniquingKeysWith: +)
+        }
         ScrollView {
             // Keep the strip and search field mounted when flinging back from deep in the list.
             VStack(spacing: 0) {
@@ -432,10 +569,21 @@ struct ChatsView: View {
                 }
                 HStack(spacing: 10) {
                     searchBar
-                    ChatFilters(filter: $filter, counts: index.counts)
+                    ChatFilters(filter: $filter, counts: counts, workspace: $workspace, workspaces: workspaces)
                 }
-                LazyVStack(spacing: 0) { contents(index) }
+                ForEach(visible, id: \.api.namespace) { session in
+                    ChatSections(search: $search, filter: $filter, workspace: $workspace,
+                                 open: Binding(get: { owner === session ? open : nil }, set: { value in
+                                     if let value { openChat(value, on: session) }
+                                 }), routes: routes(session), draftRoutes: routes(session, drafts: true), refreshProblem: session.threadError,
+                                 multiple: visible.count > 1, showsWorkspaceIcons: workspaces.count > 1)
+                        .environment(session)
+                }
             }
+            // Menu pickers can pass their animation to the list. Apply the new
+            // layout immediately so activity indicators never travel between rows.
+            .animation(nil, value: workspace)
+            .animation(nil, value: filter)
             .padding(.top, chatHomeHeaderHeight)
             .buttonStyle(.plain)
             .padding(.horizontal, 18).padding(.bottom, 16)
@@ -446,28 +594,33 @@ struct ChatsView: View {
         .scrollDismissesKeyboard(.immediately)
         .navigationTitle("Chats")
         .toolbar(.hidden, for: .navigationBar)
-        .task(id: store.threadError) {
-            guard let error = store.threadError else { refreshProblem = nil; return }
+        .task(id: visible.compactMap(\.threadError).first) {
+            guard let error = visible.compactMap(\.threadError).first else { refreshProblem = nil; return }
             do { try await Task.sleep(for: .seconds(2)) } catch { return }
             refreshProblem = error
         }
         .modifier(HomeRefresh(label: "Refresh chats", refreshing: $refreshing))
         .task(id: refreshing) {
             guard refreshing else { return }
-            await store.loadThreads()
+            await store.forEachSession { await $0.loadThreads() }
             refreshing = false
         }
         .task(id: watchingChats) {
-            while watchingChats && !Task.isCancelled {
-                await store.loadThreads()
-                do { try await store.waitForThreadChanges() } catch { return }
+            guard watchingChats else { return }
+            await store.forEachSession { session in
+                while !Task.isCancelled {
+                    await session.loadThreads()
+                    do { try await session.waitForThreadChanges() } catch { return }
+                }
             }
         }
         .task(id: filter) {
             guard filter == .drafts else { return }
-            for row in store.chatHomeIndex.drafts {
-                guard !Task.isCancelled else { return }
-                await store.syncPrompt(row.item)
+            await store.forEachSession { session in
+                for row in session.chatHomeIndex.drafts {
+                    guard !Task.isCancelled else { return }
+                    await session.syncPrompt(row.item)
+                }
             }
         }
         .onChange(of: selection) { app = nil }
@@ -476,7 +629,6 @@ struct ChatsView: View {
             defer { if AppLauncher.shared.widget == id { AppLauncher.shared.widget = nil } }
             settings = false
             app = nil
-            preview = nil
             if id == store.chatWidgets.id("activity") {
                 open = nil
                 filter = .all
@@ -486,7 +638,7 @@ struct ChatsView: View {
                 }
                 guard !Task.isCancelled else { return }
                 if let chat = store.library.conversations?.first(where: { $0.id == widget.thread }) {
-                    open = chat
+                    openChat(chat, on: store)
                 } else { store.operationError = "This chat is no longer available." }
             } else { store.operationError = "This widget isn’t in the current library." }
         }
@@ -495,29 +647,39 @@ struct ChatsView: View {
             else { ContentHost(item: item).navigationTransition(.zoom(sourceID: item.id, in: icons)) }
         }
         .sheet(isPresented: $settings) { GleamSettings() }
-        .sheet(item: $editing) { DraftEditor(item: $0) }
         .navigationDestination(item: $open) { chat in
-            ChatDetail(chat: chat, store: store) { next in open = next }.id(chat.id)
-        }
-        .modifier(ChatDialogs(actions: actions))
-        .sheet(item: $preview) { target in
-            let chat = store.library.conversations?.first { $0.id == target.thread }
-            PhonePreview(target: target, api: store.api,
-                         draft: store.localPrompt(target.thread)?.item ?? chat?.draft,
-                         onAdded: { open = chat })
+            if let owner {
+                ChatDetail(chat: chat, store: owner) { next in open = next }
+                    .environment(owner)
+                    .id(owner.api.namespace + "/" + chat.id)
+            }
         }
         .sheet(isPresented: $creating) {
             NavigationStack {
-                ProjectPicker(projects: store.library.projects ?? []) { chat in
-                    creating = false
-                    open = chat
-                }.toolbar { Button("Cancel") { creating = false } }
+                if writableDestinations.count == 1, let session = writableDestinations.first {
+                    picker(session)
+                } else {
+                    List(writableDestinations, id: \.api.namespace) { session in
+                        NavigationLink(session.workspaceName) { picker(session) }
+                    }.navigationTitle("Workspace").toolbar { Button("Cancel") { creating = false } }
+                }
             }
         }
+    }
+
+    private func picker(_ session: GleamStore) -> some View {
+        let selected = routes(session)
+        return ProjectPicker(projects: (session.library.projects ?? []).filter {
+            selected.contains(ChatMachine.owner($0.id) ?? "local")
+        }, allowUnassigned: selected.contains("local")) { chat in
+            creating = false
+            openChat(chat, on: session)
+        }.environment(session).toolbar { Button("Cancel") { creating = false } }
     }
 }
 
 private struct BlockerButton: View {
+    let draft: Bool
     let chat: Conversation
     let dismiss: () -> Void
     @State private var presented = false
@@ -526,10 +688,10 @@ private struct BlockerButton: View {
         let title = chat.title
         let reason = chat.blocker ?? ""
         Button { presented.toggle() } label: {
-            ChatIndicator.blocked(chat)
-                .frame(width: chatActionWidth, height: 44).contentShape(Rectangle())
+            ChatIndicator.blocked(chat, draft)
+                .frame(minWidth: chatActionWidth, minHeight: 44).contentShape(Rectangle())
         }
-        .accessibilityLabel("Blocked, " + title + ", " + reason)
+        .accessibilityLabel((draft ? "Draft, " : "") + "Blocked, " + title + ", " + reason)
         .popover(isPresented: $presented) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(title).font(.headline).lineLimit(2)
@@ -548,16 +710,24 @@ private struct BlockerButton: View {
     }
 }
 
-private struct ThreadBadge: View {
-    let label: LocalizedStringKey
+private enum ThreadBadge: View {
+    case draft, reviewDraft, reply
 
-    init(_ label: LocalizedStringKey) { self.label = label }
+    @ViewBuilder private var label: some View {
+        switch self {
+        case .draft:
+            Text("Draft")
+        case .reviewDraft:
+            Text("Draft").foregroundStyle(Color.gleamColor(light: 0x805700, dark: 0xffda56))
+        case .reply:
+            Text("Reply").modifier(ChatTextShimmer(highlight: .white.opacity(0.38), duration: 2.6))
+        }
+    }
 
     var body: some View {
-        Text(label)
+        label
             .font(.caption2.weight(.semibold))
             .foregroundStyle(.tint)
-            .modifier(ChatTextShimmer(highlight: .white.opacity(0.38), duration: 2.6))
             .padding(.horizontal, 7).padding(.vertical, 2)
             .background(.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             .fixedSize()
@@ -566,7 +736,7 @@ private struct ThreadBadge: View {
 
 // Match desktop priority for individual chats and hidden project rows.
 private enum ChatIndicator: View, Hashable {
-    case reply, working, blocked(Conversation), choices(String, DesktopMockup), unread
+    case reply, working, blocked(Conversation, Bool), choices(String, DesktopMockup, Bool), unread, draft(Bool), unsent
 
     var hasButton: Bool {
         if case .blocked = self { return true }
@@ -585,22 +755,35 @@ private enum ChatIndicator: View, Hashable {
     private struct Indicator: View {
         let kind: ChatIndicator
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
-        @State private var animate = false
 
         var body: some View {
             Group {
                 switch kind {
                 case .reply:
-                    ThreadBadge("Reply")
+                    ThreadBadge.reply
                         .accessibilityLabel("Needs input")
                 case .working:
-                    Circle().trim(from: 0.09, to: 0.91)
-                        .stroke(.secondary, style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                        .frame(width: 13, height: 13)
-                        .rotationEffect(.degrees(animate && !reduceMotion ? 270 : -90))
-                        .animation(reduceMotion ? nil : .linear(duration: 0.9).repeatForever(autoreverses: false), value: animate)
-                        .frame(width: chatIndicatorSize, height: chatIndicatorSize)
-                        .accessibilityElement().accessibilityLabel("Working")
+                    Group {
+                        if reduceMotion {
+                            Circle().trim(from: 0.09, to: 0.91)
+                                .stroke(.secondary, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                                .frame(width: 13, height: 13)
+                        } else {
+                            ProgressView().controlSize(.small).tint(.secondary)
+                        }
+                    }
+                    .frame(width: chatIndicatorSize, height: chatIndicatorSize)
+                    .accessibilityElement().accessibilityLabel("Working")
+                case .unsent:
+                    Text("Unsent").font(.caption.weight(.medium)).foregroundStyle(.red)
+                case .draft(true):
+                    ThreadBadge.draft.tint(Color.unreadChat)
+                case .draft(false):
+                    ThreadBadge.draft
+                case .choices(_, _, true):
+                    ThreadBadge.reviewDraft.tint(Color.openChoices)
+                case .blocked(_, true):
+                    ThreadBadge.draft.tint(.red)
                 case .blocked:
                     Circle().fill(Color.red)
                         .frame(width: 7, height: 7)
@@ -612,7 +795,6 @@ private enum ChatIndicator: View, Hashable {
                         .accessibilityElement().accessibilityLabel(kind.isChoice ? "Open choices" : "Unread")
                 }
             }
-            .onAppear { animate = true }
         }
     }
 }

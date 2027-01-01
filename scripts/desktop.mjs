@@ -11,6 +11,15 @@ await mkdir('dist/skills', { recursive: true });
 await Promise.all([
   build({
     ...base,
+    banner: {
+      js: "import {createRequire} from 'node:module'; const require=createRequire(import.meta.url);",
+    },
+    entryPoints: ['agent/workspaceHost.ts'],
+    format: 'esm',
+    outfile: 'dist/workspaceHost.mjs',
+  }),
+  build({
+    ...base,
     entryPoints: ['electron/searchWorker.ts'],
     format: 'esm',
     outfile: 'dist/search.mjs',

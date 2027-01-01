@@ -8,6 +8,9 @@ enum Pairing {
         var token: String
         var messagingKey: Data?
         var agent: String?
+        var api: GleamServer {
+            GleamServer(origin: origin, token: token, messagingKey: messagingKey, agent: agent ?? "primary")
+        }
     }
 
     static var agent: String { credentials?.agent ?? "primary" }
@@ -33,27 +36,50 @@ enum Pairing {
         }
         guard status == errSecSuccess else {throw GleamError.pairing}
     }
-    private static var hosts: [Credentials] {
+    private static func loadHosts() throws -> [Credentials] {
         var q = query(account)
         q[kSecReturnData as String] = true
         var value:CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary,&value)==errSecSuccess, let data=value as? Data else {return []}
-        return (try? JSONDecoder().decode([Credentials].self,from:data)) ?? []
+        let status = SecItemCopyMatching(q as CFDictionary, &value)
+        if status == errSecItemNotFound { return [] }
+        guard status == errSecSuccess, let data = value as? Data else { throw GleamError.pairing }
+        return try JSONDecoder().decode([Credentials].self, from: data)
     }
-    static var others: [URL] { hosts.map(\.origin).filter{$0 != server} }
-    @MainActor static func select(_ url: URL) throws {
-        guard let match=hosts.first(where:{$0.origin==url}),let key=match.messagingKey else {throw GleamError.pairing}
-        try connect(url,match.token,key,agent:match.agent)
+    // The active pairing owns the app library. Every chat pairing has its own
+    // live connection, even when several relays share the same HTTPS origin.
+    private static var others: [Credentials] {
+        #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.environment["GLEAM_TEST"] == "1" { return [] }
+        #endif
+        guard let credentials, let hosts = try? loadHosts() else { return [] }
+        return hosts.filter { $0.api.namespace != credentials.api.namespace && $0.messagingKey != nil }
     }
-    @MainActor static func connect(_ origin: URL,_ token:String,_ key:Data,agent:String?) throws {
-        let next=Credentials(origin:origin,token:token,messagingKey:key,agent:agent)
-        var all=hosts.filter{$0.origin != origin && $0.origin != server}
-        if let old=credentials,old.origin != origin {all.append(old)}
+    @MainActor static func makeStore(reusing old: GleamStore? = nil) -> GleamStore {
+        guard let credentials else { return GleamStore() }
+        return GleamStore.sessions(primary: credentials.api, others: others.map(\.api), reusing: old)
+    }
+    static func matchedOrigin(for url: URL) -> URL? {
+        if let server, Access.matches(url, server) { return server }
+        return others.first { Access.matches(url, $0.origin) }?.origin
+    }
+    @MainActor static func select(_ namespace: String) throws {
+        guard let match = others.first(where: { $0.api.namespace == namespace }), let key = match.messagingKey else { throw GleamError.pairing }
+        try connect(match.origin, match.token, key, agent: match.agent, select: true)
+    }
+    @MainActor static func connect(_ origin: URL, _ token: String, _ key: Data, agent: String?, select: Bool = false) throws {
+        let next = Credentials(origin: origin, token: token, messagingKey: key, agent: agent)
+        // A locked or unreadable Keychain is not an empty list of paired Macs.
+        var all = try loadHosts().filter {
+            $0.api.namespace != next.api.namespace && $0.api.namespace != credentials?.api.namespace
+        }
+        if let current = credentials, current.api.namespace != next.api.namespace { all.append(current) }
         all.append(next)
-        try save(JSONEncoder().encode(all),account:account)
-        try save(JSONEncoder().encode(next),account:"host")
-        credentials=next
-        NotificationCenter.default.post(name:changed,object:nil)
+        try save(JSONEncoder().encode(all), account: account)
+        if select || credentials == nil || namespace == next.api.namespace {
+            try save(JSONEncoder().encode(next), account: "host")
+            credentials = next
+        }
+        NotificationCenter.default.post(name: changed, object: nil)
     }
     private static var credentials: Credentials? = {
         var query: [String: Any] = [

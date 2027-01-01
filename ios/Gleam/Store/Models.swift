@@ -266,6 +266,7 @@ struct ChatProject: Codable, Hashable, Identifiable {
     var tint: String?
 
     var local: Bool?
+    var linkedTo: String?
 
     var newChat: Conversation {
         Conversation(id: "new:" + id, title: "New chat", project: name, updated: 0, projectID: id)
@@ -318,7 +319,34 @@ struct ChatUsage: Codable, Equatable {
     let codex, claude: ChatLimits?
 }
 
+struct ChatMachine: Codable, Identifiable, Equatable {
+    let id, name, icon: String
+    let models: [ChatModel]
+    let online, readOnly: Bool
+    var workspaceID: String?
+    var usage: ChatUsage?
+
+    var iconAsset: String { Self.iconAsset(for: icon) }
+
+    static func iconAsset(for icon: String) -> String {
+        switch icon {
+        case "laptop", "mini", "tower", "cloud", "server", "terminal", "cube": "Workspace-" + icon
+        default: "Workspace-display"
+        }
+    }
+
+    static func owner(_ destination: String) -> String? {
+        let scoped = destination.hasPrefix("new:") ? destination.dropFirst(4) :
+            destination.hasPrefix("claude:") ? destination.dropFirst(7) : destination[...]
+        guard scoped.hasPrefix("ws:"), let end = scoped.dropFirst(3).firstIndex(of: ":") else { return nil }
+        return String(scoped[scoped.index(scoped.startIndex, offsetBy: 3)..<end])
+    }
+}
+
 struct ChatDirectory: Codable {
+    var workspaceID: String?
+    var workspaceName, workspaceIcon: String?
+    var machines: [ChatMachine]?
     var usage: ChatUsage?
     var protocolVersion: Int?
     var capabilities: [String: ChatCapabilities]?
@@ -335,6 +363,8 @@ struct ChatDirectory: Codable {
 }
 
 struct GleamLibrary: Codable {
+    // Remember the last confirmed device role when the relay is offline.
+    var readOnly: Bool?
     struct Watch: Codable {
         let thread: String
         var sent = Date()
@@ -372,6 +402,18 @@ struct GleamLibrary: Codable {
     var appChats: [String: String]?
     var archived: [GleamApp]?
     var conversations: [Conversation]?
+    var workspaceID: String?
+    var workspaceName, workspaceIcon: String?
+    var machines: [ChatMachine]?
+
+    func machine(for thread: String) -> ChatMachine? {
+        guard let id = ChatMachine.owner(thread) else { return nil }
+        return machines?.first { $0.id == id }
+    }
+
+    func canControl(_ thread: String) -> Bool {
+        readOnly != true && (ChatMachine.owner(thread) == nil || machine(for: thread)?.readOnly == false)
+    }
     var models: [ChatModel]?
     var newChatAgent: String?
 
@@ -387,7 +429,8 @@ struct GleamLibrary: Codable {
 
     func models(for chat: Conversation) -> [ChatModel] {
         let agent = provider(chat.id)
-        return (models ?? []).filter { agent == nil || $0.agent == agent }
+        let available = ChatMachine.owner(chat.id) == nil ? models : machine(for: chat.id)?.models
+        return (available ?? []).filter { agent == nil || $0.agent == agent }
     }
 
     var items = [GleamApp]()

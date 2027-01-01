@@ -1,7 +1,11 @@
 import { Popover } from '@base-ui/react/popover';
+import { Button } from '@nkzw/design';
 import { Progress } from '@nkzw/design';
+import { GaugeIcon } from '@phosphor-icons/react/Gauge';
 import { useEffect, useRef, useState } from 'react';
 import type { Usage, UsageWindow } from '../agent/protocol.ts';
+import type { Route } from './destinations.ts';
+import { DeviceIcon } from './MachineIcon.tsx';
 import { resetTime } from './resetTime.ts';
 import { rpc } from './state.ts';
 
@@ -97,7 +101,18 @@ function Rings({ agents, size }: { agents: Array<AgentUsage>; size: number }) {
   );
 }
 
-export function UsageRing({ claude, codex }: { claude?: Usage; codex?: Usage }) {
+export function UsageRing({
+  accounts,
+  claude,
+  codex,
+  device,
+}: {
+  accounts?: () => void;
+  claude?: Usage;
+  codex?: Usage;
+  device?: Route;
+}) {
+  const remote = device && device.id !== 'local';
   const agents = [];
   if (codex) {
     agents.push(agentUsage('Codex', codex));
@@ -110,7 +125,7 @@ export function UsageRing({ claude, codex }: { claude?: Usage; codex?: Usage }) 
   const lastRefresh = useRef(0);
   function inspect() {
     const now = Date.now();
-    if (now - lastRefresh.current >= 30_000) {
+    if (!remote && now - lastRefresh.current >= 30_000) {
       lastRefresh.current = now;
       refresh();
     }
@@ -125,12 +140,12 @@ export function UsageRing({ claude, codex }: { claude?: Usage; codex?: Usage }) 
         claude?.secondary?.reset,
       ].filter((time): time is number => !!time && time > now),
     );
-    if (Number.isFinite(reset)) {
+    if (!remote && Number.isFinite(reset)) {
       const timer = setTimeout(refresh, Math.min(reset - now + 1000, 2_147_483_647));
       return () => clearTimeout(timer);
     }
-  }, [claude, codex]);
-  if (!agents.some((agent) => agent.left !== null)) {
+  }, [claude, codex, remote]);
+  if (!device && !agents.some((agent) => agent.left !== null)) {
     return null;
   }
   const title = agents.map((agent) => agent.name).join(' and ') + ' usage';
@@ -151,9 +166,9 @@ export function UsageRing({ claude, codex }: { claude?: Usage; codex?: Usage }) 
       open={mode !== null}
     >
       <Popover.Trigger
-        aria-label={summary}
+        aria-label={device ? device.name + ' usage · ' + summary : summary}
         className="flat usageButton"
-        closeDelay={0}
+        closeDelay={device ? 160 : 0}
         delay={0}
         onBlur={() => {
           if (mode === 'focus') {
@@ -173,7 +188,11 @@ export function UsageRing({ claude, codex }: { claude?: Usage; codex?: Usage }) 
         }}
         type="button"
       >
-        <Rings agents={agents} size={agents.length === 2 ? 22 : 19} />
+        {device && !agents.some((a) => a.left !== null) ? (
+          <GaugeIcon size={19} />
+        ) : (
+          <Rings agents={agents} size={agents.length === 2 ? 22 : 19} />
+        )}
       </Popover.Trigger>
       <Popover.Portal className="nkzw-portal" container={container}>
         <Popover.Positioner
@@ -190,6 +209,13 @@ export function UsageRing({ claude, codex }: { claude?: Usage; codex?: Usage }) 
             finalFocus={false}
             initialFocus={false}
           >
+            {device && (
+              <div className="destinationTitle">
+                <DeviceIcon device={device} />
+                <strong>{device.name}</strong>
+              </div>
+            )}
+            {device && !agents.length && <small>Limits unavailable</small>}
             {agents.length === 2 && (
               <div className="usageHeader">
                 <Rings agents={agents} size={54} />
@@ -216,6 +242,16 @@ export function UsageRing({ claude, codex }: { claude?: Usage; codex?: Usage }) 
                 {!primary && !secondary && <small>{name} hasn’t shared its limits.</small>}
               </div>
             ))}
+            {device && (
+              <Button
+                onClick={() => {
+                  setMode(null);
+                  accounts?.();
+                }}
+              >
+                All accounts
+              </Button>
+            )}
           </Popover.Popup>
         </Popover.Positioner>
       </Popover.Portal>

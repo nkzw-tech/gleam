@@ -3,11 +3,14 @@ import { ArrowsOutSimpleIcon } from '@phosphor-icons/react/ArrowsOutSimple';
 import { ArrowSquareOutIcon } from '@phosphor-icons/react/ArrowSquareOut';
 import { DotsThreeIcon } from '@phosphor-icons/react/DotsThree';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { machineId } from '../agent/machines.ts';
 import type { Artifact, Feedback } from '../electron/bridge.ts';
-import { openArtifact, type Link } from './artifacts.ts';
+import { feedbackKey, openArtifact, type Link } from './artifacts.ts';
 import {
   attempt,
   markChoices,
+  updateThread,
+  readChat,
   resolveReview,
   stored,
   type Chat,
@@ -46,11 +49,24 @@ export function ArtifactCard({
   const expanded = chat.review?.kind === 'page' && chat.review.page.path === link.path;
   useEffect(() => {
     let active = true;
-    const request = window.gleam.artifact(link.path, true);
+    const request = window.gleam.artifact(link.path, true, chat.id);
     void request.then(
       (v) => {
         if (active) {
           set(v);
+          // A resumed review can still reference an origin that expired while
+          // another chat was open. Install only from the mounted revision.
+          const current = readChat(chat.id);
+          const resume = current?.resume;
+          if (resume?.kind === 'page' && resume.page.path === v.path && resume.page.url !== v.url) {
+            const next = { ...resume, page: v };
+            updateThread(
+              chat.id,
+              current?.review?.kind === 'page' && current.review.page.path === v.path
+                ? { resume: next, review: next }
+                : { resume: next },
+            );
+          }
         }
       },
       (error_) => {
@@ -63,25 +79,44 @@ export function ArtifactCard({
       active = false;
       void request.then(({ url }) => window.gleam.releaseArtifact(url)).catch(() => {});
     };
-  }, [link.path, reload]);
+  }, [chat.id, link.path, reload]);
   useEffect(() => {
     if (page?.type !== 'mockup') {
       return;
     }
     let live = true;
     let previousRevision: string | undefined;
+    // Mounting a historical card is not a new edit. Still pick up changes
+    // made while revisiting it, including updates from another device.
+    let baseline: number | undefined;
+    let pending = false;
     const poll = async () => {
-      const progress = await window.gleam.remainingChoices(link.path).catch(() => null);
+      if (pending) {
+        return;
+      }
+      pending = true;
+      const progress = await window.gleam.remainingChoices(link.path, chat.id).catch(() => null);
+      pending = false;
       if (!live || !progress) {
         return;
       }
       const { feedback: v, remaining, revision } = progress;
       if (previousRevision && previousRevision !== revision) {
-        setRevisionKey((key) => key + 1);
+        if (machineId(chat.id)) {
+          refresh((r) => r + 1);
+        } else {
+          setRevisionKey((key) => key + 1);
+        }
       }
       previousRevision = revision;
       markChoices(chat.id, { itemId, label: link.label, path: link.path, remaining, revision });
-      if (live && v && v.version > stored('feedback:' + v.path, 0)) {
+      baseline ??= earlier ? (v?.version ?? 0) : 0;
+      if (
+        live &&
+        v &&
+        v.version > baseline &&
+        v.version > stored(feedbackKey(chat.id, v.path), 0)
+      ) {
         feedback(v);
       }
     };
@@ -91,7 +126,7 @@ export function ArtifactCard({
       live = false;
       clearInterval(timer);
     };
-  }, [page, feedback, chat.id, itemId, link.label, link.path]);
+  }, [page, earlier, feedback, chat.id, itemId, link.label, link.path]);
   const inline = page?.presentation === 'inline' && page.type === 'report' && !prefs.browser;
   useLayoutEffect(() => {
     if (!inline || !page) {
@@ -221,7 +256,7 @@ export function ArtifactCard({
         <Icon
           icon={<ArrowSquareOutIcon />}
           label="Open in browser"
-          onClick={() => attempt(openArtifact(page.path))}
+          onClick={() => attempt(openArtifact(page.path, chat.id))}
         />
         <Button
           icon={<ArrowsOutSimpleIcon />}

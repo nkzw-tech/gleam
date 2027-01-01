@@ -293,7 +293,7 @@ struct DraftEditor: View {
                         focus = false
                         if store.send(item) { dismiss() }
                     }
-                    .disabled(draft?.canSend != true || recipient == nil)
+                    .disabled(draft?.canSend != true || recipient == nil || !store.library.canControl(recipient?.id ?? ""))
                 }
             }
             .onAppear { focus = true }

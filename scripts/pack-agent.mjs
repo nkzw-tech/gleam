@@ -12,7 +12,14 @@ const source = join(import.meta.dirname, '../agent');
 export async function packAgent(target) {
   const agent = join(target, 'agent');
   cpSync(join(source, 'protocol.ts'), join(agent, 'protocol.ts'));
-  for (const name of ['repositories.ts', 'workspace.ts', 'visual.ts', 'tools.ts']) {
+  cpSync(join(source, 'machines.ts'), join(agent, 'machines.ts'));
+  for (const name of [
+    'machineHub.ts',
+    'repositories.ts',
+    'workspace.ts',
+    'visual.ts',
+    'tools.ts',
+  ]) {
     const { metafile } = await build({
       bundle: true,
       entryPoints: [join(source, name)],

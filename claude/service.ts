@@ -323,7 +323,20 @@ export class ClaudeService {
       this.db.prepare('INSERT INTO receipts VALUES(?,?,?,0)').run(receipt, id, turnId);
     }
     try {
-      await live.worker.send({ ...params, cwd: entry.cwd, folders, model }, turnId);
+      const suggest = entry.draft && !entry.pendingTitle && entry.title === 'New chat';
+      await live.worker.send(
+        { ...params, cwd: entry.cwd, folders, model },
+        turnId,
+        suggest
+          ? (title) => {
+              if (entry.pendingTitle || this.entries.get(id) !== entry) {
+                return false;
+              }
+              this.setTitle(entry, title, true);
+              return true;
+            }
+          : undefined,
+      );
     } catch (error) {
       if (receipt) {
         this.db.prepare('DELETE FROM receipts WHERE receipt=?').run(receipt);
@@ -334,7 +347,7 @@ export class ClaudeService {
     if (receipt) {
       this.db.prepare('UPDATE receipts SET accepted=1 WHERE receipt=?').run(receipt);
     }
-    if (entry.draft && entry.title === 'New chat') {
+    if (entry.draft && !entry.pendingTitle && entry.title === 'New chat') {
       entry.title = previewTitle(params.text) || 'New chat';
       this.options.emit({ threadId: id, title: entry.title, type: 'title' });
     }

@@ -177,7 +177,7 @@ body:has(.nkzw-backdrop) .studio :is(.navTools, .top, .reviewHead, .padHead),
 }
 .studio .threadSearch kbd {
   position: absolute;
-  inset-inline-end: 8px;
+  inset-inline-end: 34px;
   top: 50%;
   transform: translateY(-50%);
   color: var(--mut);
@@ -437,10 +437,7 @@ body:has(.nkzw-backdrop) .studio :is(.navTools, .top, .reviewHead, .padHead),
   flex: none;
   margin-left: auto;
 }
-.studio .navButton .threadStatus + .threadStatus {
-  margin-left: 0;
-}
-.studio .navEntry > .navButton:has(.threadStatus:last-child .threadBadge):not(:has(+ .choiceDot)) {
+.studio .navEntry > .navButton:has(.threadBadge) {
   padding-right: 6px;
 }
 .studio .threadBadge {
@@ -448,6 +445,18 @@ body:has(.nkzw-backdrop) .studio :is(.navTools, .top, .reviewHead, .padHead),
   background: color-mix(in srgb, var(--nkzw-accent-fill) 12%, transparent);
   font-size: 11px;
   padding: 2px 7px;
+}
+.studio .threadBadge[data-status='choices'] {
+  color: light-dark(#805700, var(--choices));
+  background: color-mix(in srgb, var(--choices) 19%, transparent);
+}
+.studio .threadBadge[data-status='blocked'] {
+  color: var(--nkzw-danger);
+  background: color-mix(in srgb, var(--nkzw-danger) 12%, transparent);
+}
+.studio .threadBadge[data-status='unread'] {
+  color: light-dark(#005eca, var(--unread));
+  background: color-mix(in srgb, var(--unread) 12%, transparent);
 }
 .studio .threadBadge .nkzw-text-shimmer {
   --nkzw-shimmer-ink: var(--nkzw-accent);
@@ -633,8 +642,8 @@ body:has(.nkzw-backdrop) .studio :is(.navTools, .top, .reviewHead, .padHead),
   padding: 16px;
 }
 .studio .preferences {
-  width: min(740px, 96%);
-  height: min(560px, 92%);
+  width: min(820px, 96%);
+  height: min(650px, 92%);
   padding: 0;
   overflow: hidden;
   background: var(--sheet);
@@ -702,7 +711,12 @@ body:has(.nkzw-backdrop) .studio :is(.navTools, .top, .reviewHead, .padHead),
   border-bottom: 1px solid var(--bd);
 }
 .studio:not(:has(> .projects)) :is(.top, .reviewHead) {
-  padding-left: max(20px, var(--window-left));
+  /* The overlay already includes the outer frame inset and a trailing
+     margin. Align the toggle glyph with the default sidebar wordmark. */
+  padding-left: max(20px, var(--window-left) - var(--inset) - 16px);
+}
+.studio[data-platform='darwin']:not(:has(> .projects)) .backChat {
+  margin-inline-start: 0;
 }
 .studio .threadRoot[data-note='false'] :is(.top, .reviewHead) {
   padding-right: calc(var(--notes-inset) + var(--notes-size) + 4px);
@@ -1390,13 +1404,21 @@ body:has(.nkzw-backdrop) .studio :is(.navTools, .top, .reviewHead, .padHead),
   :root:active-view-transition-type(review) .chat > .dock {
     view-transition-name: composer;
   }
+  /* Keep the sidebar live so a thread switch cannot replay an old draft badge. */
+  :root:active-view-transition-type(thread) .studio .projects {
+    view-transition-name: projects;
+  }
+  :root:active-view-transition-type(thread)::view-transition,
   :root:active-view-transition-type(review)::view-transition {
     pointer-events: none;
   }
+  ::view-transition-group(projects),
+  ::view-transition-new(projects),
   ::view-transition-group(composer),
   ::view-transition-new(composer) {
     animation: none;
   }
+  ::view-transition-old(projects),
   ::view-transition-old(composer) {
     display: none;
   }
@@ -1409,8 +1431,8 @@ body:has(.nkzw-backdrop) .studio :is(.navTools, .top, .reviewHead, .padHead),
 .studio .message:not(:has(.artifactFrame[data-expanded='true'], .chatImages.reviewShell)) {
   position: relative;
 }
-/* Share the prose row so the menu stops before any wide preview below it. */
-.studio .message:has(> .replyMenu) > .prose,
+/* Only the opening prose shares the menu row. Later blocks must flow below previews. */
+.studio .message:has(> .replyMenu) > .prose:first-child,
 .studio .replyMenu {
   grid-area: 1 / 1;
 }
@@ -1642,6 +1664,14 @@ body:has(.nkzw-backdrop) .studio :is(.navTools, .top, .reviewHead, .padHead),
   display: grid;
   place-items: center;
 }
+.studio .choiceDot[data-draft] {
+  right: 6px;
+  width: auto;
+  padding: 0;
+}
+.studio .navEntry:has(.choiceDot[data-draft]) {
+  --status-space: 56px;
+}
 .studio .choiceDot .unreadDot,
 .studio .unreadDot[data-choices] {
   background: var(--choices);
@@ -1663,13 +1693,13 @@ body:has(.nkzw-backdrop) .studio :is(.navTools, .top, .reviewHead, .padHead),
   padding-right: 56px;
 }
 .studio .navEntry:has(.choiceDot, .projectDot) .rowActions {
-  right: 28px;
+  right: var(--status-space, 28px);
 }
 .studio .navEntry:has(.choiceDot) .navButton {
-  padding-right: 56px;
+  padding-right: calc(var(--status-space, 28px) + 28px);
 }
 .studio .groupEntry:has(.choiceDot) .navButton {
-  padding-right: 83px;
+  padding-right: calc(var(--status-space, 28px) + 55px);
 }
 
 .studio .searchMatch > span,

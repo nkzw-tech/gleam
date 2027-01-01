@@ -418,3 +418,21 @@ test('another client cannot answer the same side question from a stale card or h
   assert.deepEqual(await desktop.client.call('requests', {}), []);
   assert.equal(desktop.events.filter((event) => event.type === 'request').length, 1);
 });
+
+test('a title tool replaces the preview only on the first turn', async (t) => {
+  const { client, events, next } = fixture(t);
+  const { id } = await client.call('create', { cwd: process.cwd() });
+  for (const expected of ['requested', 'not requested']) {
+    const done = next('completed');
+    await client.call('send', { text: 'Improve workspace filters', threadId: id });
+    await done;
+    const chat = await client.call('read', { threadId: id });
+    assert.equal(chat.title, 'Workspace filters');
+    assert.equal(chat.items.at(-1)?.text, expected);
+    assert(!chat.items.some((item) => item.text === 'gleam_set_title'));
+  }
+  assert.deepEqual(
+    events.filter((e) => e.type === 'title').map((e) => e.title),
+    ['Improve workspace filters', 'Workspace filters'],
+  );
+});

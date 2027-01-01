@@ -38,9 +38,13 @@ import {
   type MouseEvent,
   type KeyboardEvent,
 } from 'react';
+import { machineId } from '../agent/machines.ts';
 import { needsReply, questionTargets } from '../agent/workspace.ts';
 import { Wordmark } from './Brand.tsx';
-import { isClaude, newChatChoices, newChatModel, providerFor } from './models.ts';
+import { ChatFilters, matchesFilter, type ChatFilter } from './ChatFilters.tsx';
+import { includesProject, owningMachine, thisMachine, unavailable } from './destinations.ts';
+import { DeviceIcon } from './MachineIcon.tsx';
+import { isClaude, newChatChoices, newChatModel } from './models.ts';
 import { ungrouped } from './projects.ts';
 import { ResizableSidebar } from './ResizableSidebar.tsx';
 import { shortcutLabel } from './shortcuts.ts';
@@ -77,7 +81,7 @@ import { UsageRing } from './UsageRing.tsx';
 const ProjectIcons = lazy(() => import('./ProjectIcons.tsx'));
 const icons = new Map<string, Promise<string | null>>();
 export function Mark({ auto = true, project: p }: { auto?: boolean; project: Project }) {
-  const path = p.folders[0];
+  const path = machineId(p.id) ? undefined : p.folders[0];
   const [image, setImage] = useState<string | null>(null);
   useEffect(() => {
     if (!path || p.icon || !auto) {
@@ -338,7 +342,7 @@ function projectRows(chats: Array<Chat>, limit: number, active: string, editing:
   return { overflow, visible };
 }
 
-function StatusDot({ chat, nav }: { chat: Chat; nav: Navigation }) {
+function StatusDot({ chat, draft, nav }: { chat: Chat; draft: boolean; nav: Navigation }) {
   const container = useRef<HTMLElement | null>(null);
   const [show, setShow] = useState(false);
   const blocked = chat.blocker;
@@ -356,9 +360,10 @@ function StatusDot({ chat, nav }: { chat: Chat; nav: Navigation }) {
   return (
     <Popover.Root onOpenChange={setShow} open={show}>
       <Popover.Trigger
-        aria-label={label}
+        aria-label={draft ? 'Draft · ' + label : label}
         className="flat choiceDot"
         closeDelay={160}
+        data-draft={draft || undefined}
         delay={110}
         onClick={
           blocked
@@ -373,7 +378,13 @@ function StatusDot({ chat, nav }: { chat: Chat; nav: Navigation }) {
           container.current = node?.closest<HTMLElement>('[data-nkzw-accent]') ?? null;
         }}
       >
-        <span className="unreadDot nkzw-round" data-blocked={!!blocked || undefined} />
+        {draft ? (
+          <Badge className="threadBadge" data-status={blocked ? 'blocked' : 'choices'}>
+            Draft
+          </Badge>
+        ) : (
+          <span className="unreadDot nkzw-round" data-blocked={!!blocked || undefined} />
+        )}
       </Popover.Trigger>
       <Popover.Portal className="nkzw-portal" container={container}>
         <Popover.Positioner className="nkzw-positioner" side="right" sideOffset={6}>
@@ -474,15 +485,6 @@ function hiddenChatHint(chats: Array<Chat>, questions: Set<string>) {
     ? { blocked: false, choices: !!choices, label: labels.join(' · ') }
     : undefined;
 }
-function ThreadBadge({ children }: { children: string }) {
-  return (
-    <Badge className="threadBadge">
-      <TextShimmer duration={2600} intensity={38}>
-        {children}
-      </TextShimmer>
-    </Badge>
-  );
-}
 function Activity({ chats, questions }: { chats: Array<Chat>; questions: Set<string> }) {
   const waiting = chats.some((t) => needsReply(t, questions));
   const working = chats.some(workingOn);
@@ -494,7 +496,11 @@ function Activity({ chats, questions }: { chats: Array<Chat>; questions: Set<str
   return (
     <span aria-label={label} className="threadStatus" role="img" title={label}>
       {waiting ? (
-        <ThreadBadge>Reply</ThreadBadge>
+        <Badge className="threadBadge">
+          <TextShimmer duration={2600} intensity={38}>
+            Reply
+          </TextShimmer>
+        </Badge>
       ) : working ? (
         <CircleNotchIcon className="threadSpinner" size={15} weight="bold" />
       ) : (
@@ -504,10 +510,12 @@ function Activity({ chats, questions }: { chats: Array<Chat>; questions: Set<str
   );
 }
 export function Sidebar({
+  accounts,
   active,
   nav,
   reserve,
 }: {
+  accounts: () => void;
   active: string;
   nav: Navigation;
   reserve: number;
@@ -515,7 +523,21 @@ export function Sidebar({
   const { change, state } = useWindow();
   const requests = useRequests();
   const { claudeUsage, usage } = useLimits();
-  const { collapsed: hidden, cursor, models, offline, preferences, projects } = useWorkspace();
+  const data = useWorkspace();
+  const { collapsed: hidden, cursor, machines, models, offline, preferences, projects } = data;
+  const multi = !!machines?.length;
+  const local = thisMachine(data);
+  const current = owningMachine(machines, active);
+  const [kind, setKind] = useState<ChatFilter>('all');
+  const [scope, setScope] = useState('');
+  const devices: Array<typeof local | import('../agent/machines.ts').MachineView> = [
+    local,
+    ...(machines ?? []),
+  ];
+  const filter = multi ? devices.find((d) => d.id === scope) : undefined;
+  function matches(id: string) {
+    return !filter || (machineId(id) ?? local.id) === filter.id;
+  }
   const threads = useDirectory();
   const [expanded, expand] = useState(() => stored<Array<string>>('expandedProjects', []));
   const [menu, open] = useState<{
@@ -540,7 +562,7 @@ export function Sidebar({
   }
   function projectDrop(e: React.DragEvent<HTMLDivElement>) {
     const id = draggingProject.current;
-    if (!id || q || !e.dataTransfer.types.includes('application/x-gleam-project')) {
+    if (!id || !browsing || !e.dataTransfer.types.includes('application/x-gleam-project')) {
       return;
     }
     e.preventDefault();
@@ -575,11 +597,17 @@ export function Sidebar({
   }
   const questions = questionTargets(requests);
   const q = state.query.trim();
-  const search = useThreadSearch(q);
-  const candidates = Object.values(threads).flatMap((chat) => {
+  const browsing = !q && kind === 'all';
+  const search = useThreadSearch(filter && filter !== local ? '' : q);
+  const scoped = Object.values(threads).flatMap((chat) => {
+    if (!matches(chat.id)) {
+      return [];
+    }
     const project = projectFor(chat, projects);
     return project && !project.removed ? [{ chat, project }] : [];
   });
+  const candidates =
+    kind === 'all' ? scoped : scoped.filter(({ chat }) => matchesFilter(chat, kind));
   const { results, setQuery } = useSearch(candidates, {
     getKeywords: ({ project }) => [project.name],
     getLabel: ({ chat }) => chat.title,
@@ -587,9 +615,14 @@ export function Sidebar({
     query: state.query,
   });
   const byProject = new Map<Project, Array<Chat>>();
-  if (!q) {
+  if (browsing) {
     for (const project of projects) {
-      if (!project.removed) {
+      if (
+        !project.removed &&
+        (!filter ||
+          matches(project.id) ||
+          machines?.some((m) => m.id === scope && includesProject(m, project)))
+      ) {
         byProject.set(project, []);
       }
     }
@@ -621,7 +654,7 @@ export function Sidebar({
       if (shown.size >= search.limit) {
         break;
       }
-      if (shown.has(hit.thread.id)) {
+      if (!matchesFilter(hit.chat, kind) || !matches(hit.thread.id) || shown.has(hit.thread.id)) {
         continue;
       }
       const { chat } = hit;
@@ -684,6 +717,7 @@ export function Sidebar({
   const searchShortcut = shortcutLabel(preferences.shortcuts, 'search');
   function row(t: Chat, p?: Project) {
     const available = !needsReply(t, questions) && !workingOn(t);
+    const draft = available && t.hasDraft === true && t.id !== active;
     const blocked = available && t.blocker;
     const choices = !blocked && !!t.mockups?.length && available;
     const editing = t.id === state.editing;
@@ -698,16 +732,26 @@ export function Sidebar({
     ) : (
       <span>{t.title}</span>
     );
+    const device = owningMachine(machines, t.id) ?? local;
+    const marked =
+      multi && !editing ? (
+        <>
+          <DeviceIcon device={device} />
+          {label}
+        </>
+      ) : (
+        label
+      );
     const content = p ? (
       <>
         <Mark auto={preferences.icons} project={p} />
         <span className="projectName">
           <strong>{p.name}</strong>
-          <small {...(editing ? {} : drag('thread', t.id))}>{label}</small>
+          <small {...(editing ? {} : drag('thread', t.id))}>{marked}</small>
         </span>
       </>
     ) : (
-      label
+      marked
     );
     return (
       <div
@@ -732,7 +776,7 @@ export function Sidebar({
                 if (
                   event.pointerType === 'touch' ||
                   event.buttons ||
-                  offline[providerFor(t.id)] ||
+                  unavailable(data, t.id) ||
                   t.id === active ||
                   t.loaded ||
                   t.loading ||
@@ -746,18 +790,23 @@ export function Sidebar({
                 }, 100);
               }}
               onPointerLeave={cancelPrefetch}
-              title={t.title}
+              title={multi ? t.title + ' · ' + device.name : t.title}
             >
               {content}
-              {t.hasDraft && (
-                <span className="threadStatus">
-                  <ThreadBadge>Draft</ThreadBadge>
-                </span>
-              )}
-              {!blocked && !choices && <Activity chats={[t]} questions={questions} />}
+              {!blocked &&
+                !choices &&
+                (draft ? (
+                  <span className="threadStatus">
+                    <Badge className="threadBadge" data-status={isUnread(t) ? 'unread' : undefined}>
+                      Draft
+                    </Badge>
+                  </span>
+                ) : (
+                  <Activity chats={[t]} questions={questions} />
+                ))}
             </button>
             {(blocked || choices) && (
-              <StatusDot chat={t} key={blocked ? 'blocked' : 'choices'} nav={nav} />
+              <StatusDot chat={t} draft={draft} key={blocked ? 'blocked' : 'choices'} nav={nav} />
             )}
             <div className="rowActions">
               {p && newButton(p)}
@@ -777,7 +826,7 @@ export function Sidebar({
   }
   const choices = newChatChoices(models, preferences);
   function newButton(p: Project) {
-    if (choices) {
+    if (multi || choices) {
       const label = 'New chat in ' + p.name;
       return (
         <Button
@@ -805,31 +854,36 @@ export function Sidebar({
   const chat = menu?.t && threads[menu.t.id];
   const projectItems = project && (
     <>
-      {(choices ?? [{ value: undefined }]).map(({ value: model }) => (
+      {((multi ? undefined : choices) ?? [{ value: undefined }]).map(({ value: model }) => (
         <DropdownMenu.Item
           key={model ?? 'new'}
           onClick={() => {
             open(null);
-            nav.newChat(project, model);
+            if (multi && menu) {
+              nav.startChat(project, menu.anchor, true);
+            } else {
+              nav.newChat(project, model);
+            }
           }}
         >
           <NotePencilIcon />
           {model ? (isClaude(model) ? 'New Claude chat' : 'New Codex chat') : 'New chat'}
         </DropdownMenu.Item>
       ))}
-      {actions.map((item) => (
-        <DropdownMenu.Item
-          className={item.tone}
-          key={item.value}
-          onClick={() => {
-            open(null);
-            nav.edit({ kind: item.value as Edit['kind'], project });
-          }}
-        >
-          {item.icon}
-          {item.label}
-        </DropdownMenu.Item>
-      ))}
+      {!machineId(project.id) &&
+        actions.map((item) => (
+          <DropdownMenu.Item
+            className={item.tone}
+            key={item.value}
+            onClick={() => {
+              open(null);
+              nav.edit({ kind: item.value as Edit['kind'], project });
+            }}
+          >
+            {item.icon}
+            {item.label}
+          </DropdownMenu.Item>
+        ))}
     </>
   );
   return (
@@ -863,10 +917,19 @@ export function Sidebar({
               }
             }
           }}
-          placeholder="Search threads"
+          placeholder={kind === 'all' ? 'Search threads' : 'Search ' + kind}
           value={state.query}
         />
-        {!state.query && searchShortcut && <kbd>{searchShortcut}</kbd>}
+        {!multi && !state.query && searchShortcut && <kbd>{searchShortcut}</kbd>}
+        <ChatFilters
+          chats={scoped}
+          device={filter}
+          devices={devices}
+          kind={kind}
+          onDevice={setScope}
+          onKind={setKind}
+          shortcut={searchShortcut}
+        />
       </div>
       <div
         aria-busy={search.pending}
@@ -884,9 +947,9 @@ export function Sidebar({
           if (q && !chats.length) {
             return null;
           }
-          const solo = !q && p.id !== ungrouped && chats.length === 1 ? chats[0] : null;
-          const folded = !q && hidden.includes(p.id);
-          const canExpand = !q && !folded && chats.length > threadLimit;
+          const solo = browsing && p.id !== ungrouped && chats.length === 1 ? chats[0] : null;
+          const folded = browsing && hidden.includes(p.id);
+          const canExpand = browsing && !folded && chats.length > threadLimit;
           const showAll = expanded.includes(p.id);
           const { overflow, visible } = projectRows(
             chats,
@@ -926,7 +989,7 @@ export function Sidebar({
                 e.preventDefault();
                 hover('');
                 const t = threads[e.dataTransfer.getData('application/x-gleam-thread')];
-                if (t && projectFor(t) !== p) {
+                if (t && machineId(t.id) === machineId(p.id) && projectFor(t) !== p) {
                   attempt(move(t, p));
                 }
               }}
@@ -940,7 +1003,7 @@ export function Sidebar({
                       className="flat navButton"
                       type="button"
                       {...(p.id === ungrouped ? {} : context(p))}
-                      {...(!q && p.id !== ungrouped ? drag('project', p.id) : {})}
+                      {...(browsing && p.id !== ungrouped ? drag('project', p.id) : {})}
                       aria-expanded={!folded}
                       onClick={(e) => {
                         if (!chats.length) {
@@ -1012,6 +1075,29 @@ export function Sidebar({
               Show more
             </Button>
           )}
+        {!q && kind !== 'all' && !byProject.size && (
+          <div role="status">
+            <p>
+              {
+                {
+                  drafts: 'No drafts',
+                  reviews: 'No open reviews',
+                  unread: 'You’re all caught up',
+                  unsent: 'All messages sent',
+                }[kind]
+              }
+            </p>
+            <Button
+              onClick={() => {
+                setScope('');
+                setKind('all');
+              }}
+              variant="quiet"
+            >
+              Show all chats
+            </Button>
+          </div>
+        )}
         {q && !search.pending && !shown.size && (
           <p role="status">
             {search.failed
@@ -1021,23 +1107,30 @@ export function Sidebar({
                 : 'No matching chats'}
           </p>
         )}
-        {!q && cursor && (
-          <Button
-            action={() =>
-              moreThreads()
-                .then(() => {})
-                .catch(reportError)
-            }
-            variant="quiet"
-          >
-            Show older chats
-          </Button>
-        )}
+        {!q &&
+          ((cursor && (!filter || filter.id === 'local')) ||
+            machines?.some((m) => m.cursor && m.online && (!filter || filter.id === m.id))) && (
+            <Button
+              action={() =>
+                moreThreads(filter?.id)
+                  .then(() => {})
+                  .catch(reportError)
+              }
+              variant="quiet"
+            >
+              Show older chats
+            </Button>
+          )}
       </div>
       <div className="row">
         <Icon icon={<GearSixIcon />} label="Settings" onClick={() => change({ settings: true })} />
         <i />
-        <UsageRing claude={claudeUsage} codex={usage} />
+        <UsageRing
+          accounts={accounts}
+          claude={current ? current.claudeUsage : claudeUsage}
+          codex={current ? current.usage : usage}
+          device={multi ? (current ?? local) : undefined}
+        />
       </div>
       {menu && (
         <DropdownMenu

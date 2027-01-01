@@ -1,5 +1,6 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { basename } from 'node:path';
+import { machineId } from '../agent/machines.ts';
 import { agentCapabilities, protocolVersion, readReceipt } from '../agent/protocol.ts';
 import { previewTitle, threadStatus } from '../codex/protocol.ts';
 import { messageReceipt } from './catalog.mjs';
@@ -43,7 +44,9 @@ function open(sealed, key, purpose) {
   }
   if (
     typeof value.thread !== 'string' ||
-    (!isClaude(value.thread) && !uuid.test(value.thread.replace(/^new:/, '')))
+    (!machineId(value.thread.replace(/^new:/, '')) &&
+      !isClaude(value.thread) &&
+      !uuid.test(value.thread.replace(/^new:/, '')))
   ) {
     throw Error('Invalid destination.');
   }

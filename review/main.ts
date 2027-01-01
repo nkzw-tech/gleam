@@ -10,6 +10,7 @@ import type {
   Commit,
   Repo,
   ReviewContent,
+  PreviewLine,
   ReviewFile,
   ReviewMethod,
   ReviewMethods,
@@ -516,6 +517,72 @@ async function blobs(root: string, files: Array<Row>, budget: { left: number }) 
   }
   return data;
 }
+// Send only the first hunk for the inline preview. Expanded Codiff reviews
+// fetch full file content separately, including all other hunks and files.
+async function preview(
+  repo: Head,
+  ranges: Array<Comparison>,
+  path?: string,
+): Promise<Array<PreviewLine>> {
+  if (typeof path !== 'string' || !path || path.includes('\0')) {
+    throw Error('Choose a changed file.');
+  }
+  for (const range of ranges) {
+    const file = (await rows(repo.root, range)).find((row) => row.path === path);
+    if (!file || file.binary) {
+      continue;
+    }
+    if (file.status === 'untracked') {
+      const bytes = await workingFile(repo.root, path);
+      if (!bytes || bytes.includes(0)) {
+        return [];
+      }
+      return bytes
+        .toString()
+        .replace(/\n$/, '')
+        .split(/\r?\n/, 12)
+        .map((line, i) => ({ line: i + 1, sign: '+', text: line.slice(0, 500) }));
+    }
+    const patch = await text(
+      repo.root,
+      '--literal-pathspecs',
+      'diff',
+      '--no-ext-diff',
+      '--no-textconv',
+      '--no-color',
+      '-U3',
+      ...range.refs,
+      '--',
+      ...(file.oldPath ? [file.oldPath] : []),
+      path,
+    );
+    const header = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@.*\n/m.exec(patch);
+    if (!header) {
+      continue;
+    }
+    let old = Number(header[1]),
+      next = Number(header[2]);
+    const lines: Array<PreviewLine> = [];
+    for (const row of patch.slice(header.index + header[0].length).split(/\r?\n/, 14)) {
+      const sign = row[0];
+      if (sign === '\\') {
+        continue;
+      }
+      if (lines.length === 12 || (sign !== ' ' && sign !== '+' && sign !== '-')) {
+        break;
+      }
+      lines.push({ line: sign === '-' ? old : next, sign, text: row.slice(1, 501) });
+      if (sign !== '+') {
+        old++;
+      }
+      if (sign !== '-') {
+        next++;
+      }
+    }
+    return lines;
+  }
+  return [];
+}
 async function content(repo: Head, ranges: Array<Comparison>): Promise<ReviewContent> {
   const result = new Map<string, ChangedFile>();
   const budget = { left: maxTotal };
@@ -734,6 +801,8 @@ export async function review(
       return status(repo, threadId, tracked);
     case 'history':
       return history(repo, tracked, request);
+    case 'preview':
+      return preview(repo, await comparisons(repo, tracked, request.target), request.target?.path);
     case 'diff':
       return content(repo, await comparisons(repo, tracked, request.target));
     default:

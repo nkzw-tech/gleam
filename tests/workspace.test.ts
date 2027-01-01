@@ -301,6 +301,19 @@ test('history and final events preserve repeated item IDs in separate turns', ()
   assert.deepEqual(upsertById([item, next], final, sameItem), [item, final]);
 });
 
+test('a sliding history page never replays the oldest reply after a streaming answer', () => {
+  const old = { ...item, turnId: 'older' };
+  const latest = { ...item, turnId: 'latest' };
+  const delta = { ...latest, text: 'live' };
+  const extra = { ...item, id: 'action' };
+  assert.deepEqual(mergeItems([item, latest], [old, item, extra, delta], [old, item]), [
+    item,
+    extra,
+    delta,
+  ]);
+  assert.deepEqual(mergeItems([item], [old, delta], [old]), [item, delta]);
+});
+
 test('redacted reconnect preserves identity and discards post-cancellation deltas from either provider', async () => {
   const { approval, delivery, interrupted, leaf, thread: root } = failures;
   const clientId = 'gleam-' + delivery.receipt;

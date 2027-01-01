@@ -12,8 +12,12 @@ export function connectRelay(config, routes, open) {
     const url = new URL('/v1/relay', config.origin);
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
     const primary = currentAgent() === 'primary';
-    const token = primary ? config.keys.RELAY : process.env.GLEAM_AGENT_TOKEN;
-    if (!primary && !/^r1_[0-9a-f]{64}$/.test(token ?? '')) {
+    const token = primary
+      ? config.keys.RELAY
+      : config.machine
+        ? config.keys.MACHINE
+        : process.env.GLEAM_AGENT_TOKEN;
+    if (!primary && !/^[rm]1_[0-9a-f]{64}$/.test(token ?? '')) {
       throw Error('Missing agent relay credential.');
     }
     const socket = new WebSocket(url.href, {

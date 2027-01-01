@@ -260,8 +260,28 @@ private enum StoreSmoke {
         precondition(library.models(for: chat).isEmpty)
         precondition(library.models(for: .withoutProject) == [model])
         library.newChatAgent = "codex"
+        library.readOnly = true
+        precondition(!library.canControl(Conversation.withoutProject.id))
+        library.readOnly = nil
+        precondition(library.canControl(Conversation.withoutProject.id))
         precondition(library.models(for: .withoutProject).isEmpty)
         precondition(model.choice("unsupported").effort == "medium")
+        let owner = UUID().uuidString.lowercased()
+        let scoped = "ws:" + owner + ":" + UUID().uuidString.lowercased()
+        var remoteConversation = Conversation(id: "new:" + scoped, title: "Remote", project: "Example", updated: 0)
+        precondition(ChatMachine.owner(remoteConversation.id) == owner)
+        precondition(!library.canControl(remoteConversation.id))
+        library.newChatAgent = nil
+        library.machines = [ChatMachine(id: owner, name: "Remote", icon: "mini", models: [model],
+                                        online: true, readOnly: true)]
+        precondition(!library.canControl(remoteConversation.id))
+        precondition(library.models(for: remoteConversation) == [model])
+        remoteConversation = Conversation(id: scoped, title: "Remote", project: "Example", updated: 0)
+        precondition(library.models(for: remoteConversation).isEmpty)
+        precondition(ChatMachine.owner("claude:" + scoped) == owner)
+        precondition(ChatMachine.owner("claude:" + UUID().uuidString) == nil)
+        library.machines = nil
+        library.newChatAgent = "codex"
         let message = Conversation.withoutProject.draft
         reopened.updateReferences(message, adding: reply)
         reopened.updateReferences(message, adding: picture)
@@ -323,6 +343,97 @@ private enum StoreSmoke {
         precondition(reopened.chatDrafts[message.key] == nil)
     }
 
+    static func independentPairings(_ storage: URL, thread: String) async throws {
+        let primary = GleamStore(storage: storage, observeNetwork: false, api: GleamServer(
+            origin: Pairing.server, token: Pairing.token, messagingKey: Data(repeating: 7, count: 32)))
+        let mini = GleamStore(storage: storage, observeNetwork: false, api: GleamServer(
+            origin: Pairing.server, token: "g1_" + String(repeating: "5", count: 64),
+            messagingKey: Data(repeating: 9, count: 32), agent: "mini"))
+        primary.peers = [mini]
+        await primary.forEachSession { session in
+            await session.refresh()
+            await session.loadThreads()
+        }
+        precondition(primary.connectionError == nil && mini.connectionError == nil)
+        precondition(primary.library.conversations?.first?.id == thread)
+        precondition(mini.library.conversations?.first?.id == thread)
+        precondition(mini.library.conversations?.first?.title == "On mini")
+        precondition(primary.library.conversations?.first?.title != "On mini")
+        let draft = Conversation.withoutProject.draft
+        primary.editMessage(draft, text: "Primary")
+        mini.editMessage(draft, text: "Mini")
+        let unavailable = GleamStore(storage: storage, observeNetwork: false, api: GleamServer(
+            origin: nil, token: "", messagingKey: Data(repeating: 1, count: 32)))
+        let reopened = GleamStore(storage: storage, observeNetwork: false, api: mini.api)
+        unavailable.peers = [reopened]
+        await unavailable.forEachSession { await $0.loadThreads() }
+        precondition(unavailable.threadError != nil && reopened.threadError == nil)
+        precondition(reopened.promptText(draft) == "Mini" && primary.promptText(draft) == "Primary")
+        // A relay's installation identity survives reopening the cache. Same titles, host and
+        // thread IDs must never merge unrelated machines. Transport failures change the route
+        // for the next navigation without migrating a draft or elevating read-only access.
+        guard let workspace = mini.library.workspaceID else { fatalError("No workspace ID") }
+        precondition(reopened.library.workspaceID == workspace)
+        let route = UUID().uuidString
+        let proxy = ChatMachine(id: route, name: "mini", icon: "mini", models: [], online: true,
+                                readOnly: true, workspaceID: workspace)
+        let forwarded = ChatWorkspace(store: primary, machine: proxy)
+        let first = ChatWorkspace(store: primary, machine: nil)
+        let direct = ChatWorkspace(store: mini, machine: nil)
+        precondition(direct.name == "Office" && direct.iconAsset == "Workspace-tower")
+        precondition(reopened.workspaceName == direct.name && reopened.library.workspaceIcon == "tower")
+        let visible = ChatWorkspace.preferred([first, forwarded, direct])
+        precondition(visible.count == 2 && visible[1].store === mini && visible[1].machine == nil)
+        precondition(reopened.relayOnline == false && reopened.library.workspaceID == workspace)
+        let offlineMini = ChatWorkspace(store: reopened, machine: nil)
+        let fallback = ChatWorkspace.preferred([first, offlineMini, forwarded])
+        precondition(fallback.count == 2 && fallback[1].machine?.id == route && fallback[1].readOnly)
+        precondition(fallback[1].id == visible[1].id && reopened.promptText(draft) == "Mini")
+        await reopened.loadThreads()
+        precondition(reopened.relayOnline == true)
+        precondition(ChatWorkspace.preferred([forwarded, offlineMini]).first?.store === reopened)
+        var legacy = proxy
+        legacy.workspaceID = nil
+        precondition(ChatWorkspace.preferred([direct, ChatWorkspace(store: primary, machine: legacy)]).count == 2)
+        let item = GleamApp(id: "test", title: "Preview", subtitle: "", kind: .web, revision: "rev",
+                            icon: "", updatedAt: 0, pinned: nil, cover: nil)
+        let scoped = "ws:" + route + ":" + thread
+        primary.recordOrigin(appID: item.id, revision: item.revision, thread: scoped)
+        precondition(primary.appChat(item).id == scoped)
+        precondition(!primary.library.canControl(scoped))
+
+        // A real encrypted request still reaches the right relay after the first host disappears.
+        let change = SyncedPrompt(revision: UUID().uuidString, text: "On the other Mac", base: "")
+        let saved = try await reopened.api.chat(ChatQuery(thread: thread, promptChange: change, action: "promptDraft"))
+        let original = try await primary.api.chat(ChatQuery(thread: thread, action: "promptDraft"))
+        precondition(saved.promptDraft?.text == change.text && original.promptDraft?.text != change.text)
+
+        // Switching libraries must not spawn another writer for an active outbox.
+        primary.typePrompt(draft, text: "Still typing")
+        let next = GleamStore.sessions(primary: mini.api, others: [primary.api, primary.api, mini.api],
+                                       reusing: primary, storage: storage, observeNetwork: false)
+        precondition(next === mini && next.ownsLibrary && next.peers.count == 1)
+        precondition(next.peers.first === primary && primary.peers.isEmpty && !primary.ownsLibrary)
+        precondition(primary.flushPrompt(draft) && primary.promptText(draft) == "Still typing")
+        let missing = Conversation(id: scoped, title: "Disconnected", project: "", updated: 0)
+        primary.editMessage(missing.draft, text: "Keep this draft when forwarding stops")
+        let index = primary.chatHomeIndex
+        precondition(index.draftRoutes.contains(route))
+        precondition(index.counts[.all] == (primary.library.conversations ?? []).count)
+        precondition(index.counts(routes: [], draftRoutes: [])[.all] == 0)
+        precondition(index.counts(routes: [], draftRoutes: [])[.unread] == 0)
+        precondition(index.counts(routes: ["local"], draftRoutes: index.draftRoutes)[.drafts] == index.drafts.count)
+        precondition(index.counts(routes: ["local"], draftRoutes: ["local"])[.drafts] == index.drafts.count - 1)
+        primary.typePrompt(draft, text: "Repaired")
+        let replacement = GleamServer(origin: primary.api.origin, token: "new", messagingKey: primary.api.messagingKey)
+        let repaired = GleamStore.sessions(primary: replacement, others: [mini.api], reusing: next,
+                                           storage: storage, observeNetwork: false)
+        precondition(repaired !== primary && repaired.promptText(draft) == "Repaired")
+        primary.editMessage(draft, text: "Stale")
+        let restored = GleamStore(storage: storage, observeNetwork: false, api: replacement)
+        precondition(restored.promptText(draft) == "Repaired")
+    }
+
     static func main() async throws {
         let legacy = try JSONDecoder().decode(ChatPage.self, from: Data(#"{"id":"old","items":[]}"#.utf8))
         precondition(legacy.wait == nil && legacy.provider == nil && legacy.visibleItems?.isEmpty == true)
@@ -341,9 +452,13 @@ private enum StoreSmoke {
             _ = await liveChat(thread, store: observer, observer: true)
             return
         }
+        if ProcessInfo.processInfo.environment["GLEAM_TRACE"] != nil {
+            try await independentPairings(storage.appending(path: "pairings"), thread: CommandLine.arguments[3])
+        }
         try await checkStorage(storage.appending(path: "migration"))
         try await typing(storage.appending(path: "typing-test"))
         try await prompts(storage.appending(path: "prompt-test"))
+        Pairing.messagingKey = Data(repeating: 7, count: 32)
         let app = GleamStore(storage: storage, observeNetwork: false)
         await app.refresh()
         precondition(app.library.items.count == 2)
@@ -425,7 +540,6 @@ private enum StoreSmoke {
             fatalError("Invalid file path accepted")
         } catch GleamError.invalid {}
 
-        Pairing.messagingKey = Data(repeating: 7, count: 32)
         let message = Conversation.withoutProject.draft
         app.editMessage(message, text: "A")
         precondition(app.send(message))

@@ -4,6 +4,7 @@ import { chmod, mkdtemp, writeFile, rm, symlink, mkdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'vite-plus/test';
+import { RemoteReview } from '../agent/remoteReview.ts';
 import { review, repositories, trackRepositories } from '../review/main.ts';
 import type { ReviewMethods } from '../review/types.ts';
 
@@ -169,4 +170,44 @@ test('a thread spans unique roots and keeps committed and working scopes togethe
     assert.equal(repo.threadFiles[0].path, 'a');
     assert.equal(repo.files[0].path, 'draft');
   }
+});
+
+test('remote previews use the checkout from the agent thread, never a caller-supplied path', async (t) => {
+  const { commit, cwd, save } = await fixture(t);
+  const tracker = new RemoteReview(join(cwd, '.git'));
+  const threadId = 'remote';
+  const request = { cwd: '/different', method: 'repositories', threadId };
+  await assert.rejects(tracker.read(request), /Reopen/);
+  tracker.observe('list', { threads: [{ cwd, id: threadId }] });
+  await save('code.swift', 'one\ntwo\nthree\n');
+  await commit('Original');
+  await save('code.swift', 'one\nnew\nthree\n');
+  await save('fresh.txt', 'line\n'.repeat(80));
+  await symlink(join(cwd, 'code.swift'), join(cwd, 'alias.swift'));
+  const [repo] = (await tracker.read(request)) as ReviewMethods['repositories'][1];
+  assert.equal(repo.files.length, 3);
+  await assert.rejects(tracker.read({ ...request, method: 'diff' }), /Select/);
+  const read = (path: string) =>
+    tracker.read({
+      cwd: repo.root,
+      method: 'preview',
+      target: { path, scope: 'working' },
+      threadId,
+    });
+  assert.deepEqual(await read('code.swift'), [
+    { line: 1, sign: ' ', text: 'one' },
+    { line: 2, sign: '-', text: 'two' },
+    { line: 2, sign: '+', text: 'new' },
+    { line: 3, sign: ' ', text: 'three' },
+  ]);
+  assert.equal(((await read('fresh.txt')) as Array<unknown>).length, 12);
+  assert.deepEqual(await read('alias.swift'), []);
+  assert.deepEqual(await read('../other'), []);
+  await assert.rejects(tracker.read({ ...request, cwd: repo.root, method: 'begin' }), /Select/);
+  await tracker.track(threadId, 'begin');
+  await commit('Local changes');
+  await tracker.track(threadId, 'finish');
+  const [updated] = (await tracker.read(request)) as ReviewMethods['repositories'][1];
+  assert.equal(updated.threadCommits, 1);
+  tracker.close();
 });

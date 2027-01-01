@@ -138,6 +138,38 @@ function publicItem(row) {
   };
 }
 
+// Both endpoints reconstruct the same private standalone snapshot. A secondary
+// credential can never pick an arbitrary installation, file tree or storage key.
+/** @param {Record<string,any>} meta */
+export function snapshotManifest({ agent, icon, source, title }) {
+  check(
+    typeof agent === 'string' &&
+      validID.test(agent) &&
+      agent !== 'primary' &&
+      typeof source?.id === 'string' &&
+      /^[a-f0-9]{64}$/.test(source.id) &&
+      typeof source.version === 'string' &&
+      /^[a-f0-9]{64}$/.test(source.version),
+    'Invalid preview source.',
+  );
+  const args = {
+    agent,
+    icon,
+    id: 'chat-' + source.id.slice(0, 24),
+    kind: 'web',
+    pinned: false,
+    subtitle: '',
+    title,
+  };
+  validateRelease(args, true);
+  const manifest = Buffer.from(
+    JSON.stringify({ source: { id: source.id, version: source.version } }),
+  ).toString('base64');
+  const start = '{"files":{"index.html":"';
+  const end = '","gleam.json":"' + manifest + '"}}';
+  return { args, end, manifest, start };
+}
+
 const fields =
   'r.id,r.revision,r.title,r.subtitle,r.kind,r.icon,r.pinned,r.cover IS NOT NULL AS hasCover,r.updatedAt';
 export class Catalog {
@@ -182,6 +214,7 @@ export class Catalog {
       CREATE TABLE IF NOT EXISTS spaces(id TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES identities(id),shared INTEGER NOT NULL) STRICT;
       CREATE TABLE IF NOT EXISTS members(space TEXT REFERENCES spaces(id),identity TEXT REFERENCES identities(id),PRIMARY KEY(space,identity)) STRICT;
       CREATE TABLE IF NOT EXISTS agents(id TEXT PRIMARY KEY,identity TEXT NOT NULL REFERENCES identities(id),space TEXT NOT NULL REFERENCES spaces(id),relay TEXT UNIQUE) STRICT;
+      CREATE TABLE IF NOT EXISTS invitation_owners(id TEXT PRIMARY KEY REFERENCES invitations(id) ON DELETE CASCADE,agent TEXT NOT NULL REFERENCES agents(id)) STRICT;
       CREATE TABLE IF NOT EXISTS bindings(device TEXT PRIMARY KEY REFERENCES phones(id) ON DELETE CASCADE,agent TEXT NOT NULL REFERENCES agents(id)) STRICT;
       CREATE TABLE IF NOT EXISTS installations(key TEXT PRIMARY KEY,agent TEXT NOT NULL REFERENCES agents(id),slug TEXT NOT NULL,space TEXT NOT NULL REFERENCES spaces(id),application TEXT NOT NULL,UNIQUE(agent,slug)) STRICT;
       CREATE TABLE IF NOT EXISTS message_routes(receipt TEXT PRIMARY KEY REFERENCES messages(receipt),agent TEXT NOT NULL REFERENCES agents(id)) STRICT;
@@ -211,6 +244,23 @@ export class Catalog {
    * @param {Record<string,any>} args */
   manageScope(args) {
     switch (args.operation) {
+      case 'machine': {
+        const { id, relay } = args;
+        check(
+          typeof id === 'string' &&
+            validID.test(id) &&
+            id !== 'primary' &&
+            typeof relay === 'string' &&
+            /^[a-f0-9]{64}$/.test(relay),
+          'Invalid machine.',
+        );
+        const row = this.db.prepare('SELECT relay FROM agents WHERE id=?').get(id);
+        if (row) {
+          check(row.relay === relay, 'This machine name is already registered.');
+          return this.forAgent(id).context;
+        }
+        return this.addAgent(id, 'owner', 'personal', relay).context;
+      }
       case 'agent':
         return this.addAgent(args.id, args.identity, args.space, args.relay).context;
       case 'grant':
@@ -247,6 +297,22 @@ export class Catalog {
         .run(agent, identity, space, relay ?? null);
     });
     return this.forAgent(agent);
+  }
+
+  /** Scoped machine credentials never authorize host administration.
+   * @param {string} digest @param {Record<string,any>} args */
+  machine(digest, args) {
+    const agent = this.db.prepare('SELECT id FROM agents WHERE relay=?').get(digest)?.id;
+    if (!agent || agent === 'primary' || agent !== args?.agent) {
+      throw new RequestError('Unauthorized.', 401);
+    }
+    return this.forAgent(agent);
+  }
+
+  /** @param {string} digest @param {Record<string,any>} args */
+  machineDevice(digest, args) {
+    const machine = this.machine(digest, args);
+    return args.operation === 'verify' ? machine.context : machine.pairing(args.operation, args);
   }
 
   /** @param {string} agent */
@@ -362,7 +428,16 @@ export class Catalog {
     const now = Date.now();
     this.db.prepare('DELETE FROM invitations WHERE expires<=?').run(now);
     if (action === 'invite') {
-      this.db.prepare('INSERT INTO invitations VALUES (?,?,NULL)').run(id, now + 120_000);
+      this.transaction(() => {
+        this.db.prepare('INSERT INTO invitations VALUES (?,?,NULL)').run(id, now + 120_000);
+        this.db.prepare('INSERT INTO invitation_owners VALUES (?,?)').run(id, this.agent);
+      });
+    } else if (
+      (action === 'inspect' || action === 'cancel') &&
+      (this.db.prepare('SELECT agent FROM invitation_owners WHERE id=?').get(id)?.agent ??
+        'primary') !== this.agent
+    ) {
+      throw new RequestError('Invitation expired.', 410);
     } else if (action === 'inspect') {
       const row = this.db.prepare('SELECT claim FROM invitations WHERE id=?').get(id);
       if (!row) {

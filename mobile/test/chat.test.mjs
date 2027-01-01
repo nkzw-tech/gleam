@@ -8,7 +8,7 @@ import parity from '../../agent/fixtures/status.json' with { type: 'json' };
 import { Blockers } from '../../codex/blockers.ts';
 import { lifecycleEvent, toThread } from '../../codex/protocol.ts';
 import { ReviewIndex } from '../../codex/reviewIndex.ts';
-import { chatChannel, proxyChat } from '../chat-channel.mjs';
+import { chatChannel, proxyChat, relayOnline } from '../chat-channel.mjs';
 import { ChatSession } from '../chat.mjs';
 import { conversationDirectory } from '../messages.mjs';
 
@@ -309,6 +309,8 @@ void test('the private channel passes only sealed pages and releases sockets', a
     }
     rmSync(home, { force: true, recursive: true });
   });
+  assert.equal(await relayOnline(), true);
+  assert.equal(await relayOnline('other'), false);
   const page = open(await proxyChat(seal(query())));
   assert.equal(page.items[0].text, 'Ski trip');
 });
@@ -1205,6 +1207,18 @@ void test(
     session.links.clear();
     const request = async (args) =>
       open(await session.handle(seal({ ...query(), preview, previewOffset: 0, ...args }), call));
+    const readOnly = async (action) =>
+      open(
+        await session.handle(
+          seal({ ...query(), action, preview, previewOffset: 0 }),
+          call,
+          key,
+          true,
+        ),
+      );
+    assert.ok((await readOnly('preview')).version);
+    assert.ok((await readOnly('reviewChoices')).error);
+    assert.ok((await readOnly('addApp')).error);
     const { version } = await request({ action: 'preview' });
     assert.ok(version);
     const state = await request({ action: 'reviewChoices', version });

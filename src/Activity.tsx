@@ -4,21 +4,37 @@ import { BrowserIcon } from '@phosphor-icons/react/Browser';
 import { PulseIcon } from '@phosphor-icons/react/Pulse';
 import { WarningCircleIcon } from '@phosphor-icons/react/WarningCircle';
 import { useRef, useEffect, useState } from 'react';
+import { machineId } from '../agent/machines.ts';
 import type { Inspector, Item, Problem } from '../agent/protocol.ts';
 import { Command } from './Command.tsx';
 import { Photo } from './Filmstrip.tsx';
 import { fit, ZoomControl } from './ImageZoom.tsx';
-import { attempt, attachFiles, rpc, useLimits } from './state.ts';
+import { isClaude } from './models.ts';
+import { attempt, attachFiles, rpc, useLimits, useWorkspace } from './state.ts';
 import { WindowDetails, period } from './UsageRing.tsx';
 
-export function ProblemDetails({ problem, text }: { problem?: Problem; text: string }) {
-  const { usage } = useLimits();
+export function ProblemDetails({
+  problem,
+  text,
+  threadId,
+}: {
+  problem?: Problem;
+  text: string;
+  threadId: string;
+}) {
+  const local = useLimits();
+  const { machines } = useWorkspace();
+  const host = machineId(threadId);
+  const machine = machines?.find((m) => m.id === host);
+  const limits = host ? machine : local;
+  const claude = isClaude(threadId);
+  const usage = claude ? limits?.claudeUsage : limits?.usage;
   const labels = {
-    auth: 'Check your Codex sign-in',
+    auth: claude ? 'Check your Claude sign-in' : 'Check your Codex sign-in',
     budget: 'Spending limit reached',
-    busy: 'Codex is busy',
+    busy: claude ? 'Claude is busy' : 'Codex is busy',
     context: 'Context window full',
-    limit: 'Codex usage limit reached',
+    limit: claude ? 'Claude usage limit reached' : 'Codex usage limit reached',
     rate: 'Too many requests',
   };
   const [help, toggle] = useState(false);
@@ -49,8 +65,17 @@ export function ProblemDetails({ problem, text }: { problem?: Problem; text: str
           </Button>
           {help && (
             <span>
-              Check your account in Codex on the Mac. If needed, run <code>codex login</code> in
-              Terminal.
+              {host || claude ? (
+                <>
+                  Check your {claude ? 'Claude' : 'Codex'} sign-in on{' '}
+                  {host ? (machine?.name ?? 'the remote machine') : 'this machine'}.
+                </>
+              ) : (
+                <>
+                  Check your account in Codex on the Mac. If needed, run <code>codex login</code> in
+                  Terminal.
+                </>
+              )}
             </span>
           )}
         </>
@@ -113,7 +138,7 @@ function Picture({
       ) : src === '' ? (
         <>
           <span>{label} · Preview unavailable</span>
-          {item.type === 'user' && (
+          {!machineId(threadId) && item.type === 'user' && (
             <>
               <input
                 accept="image/png,image/jpeg,image/webp,image/gif"

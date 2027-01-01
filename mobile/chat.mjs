@@ -4,8 +4,15 @@ import { request } from 'node:http';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { machineId } from '../agent/machines.ts';
 import { capabilitiesFor, protocolVersion, readReceipt, resetsThread } from '../agent/protocol.ts';
-import { dynamicCall, codexEffect, ReviewResolutions, toolItem } from '../agent/tools.ts';
+import {
+  dynamicCall,
+  codexEffect,
+  FirstTitles,
+  ReviewResolutions,
+  toolItem,
+} from '../agent/tools.ts';
 import {
   closedTurns,
   createRelayGraph,
@@ -19,11 +26,13 @@ import { inspector, picture } from '../codex/inspection.ts';
 import { lifecycleEvent, previewTitle, threadStatus, toItem } from '../codex/protocol.ts';
 import { Ancestry } from '../codex/reliability.ts';
 import { question, sideQuestion, sideReply } from '../codex/requests.ts';
+import { reviewLinks } from '../codex/reviewLinks.ts';
 import { usage, usageSnapshot } from '../codex/usage.ts';
 import { LiveUpdates } from './live.mjs';
 import { isClaude, listThreads } from './messages.mjs';
 import { phoneLink, PreviewError, previewID, previewMetadata } from './phone-links.mjs';
 import { readWidget, widgetPath } from './widgets.mjs';
+import { destinationMachine } from './workspacePhone.mjs';
 
 /** @param {string} data */
 const sha = (data) => createHash('sha256').update(data).digest('hex');
@@ -45,7 +54,8 @@ const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
  *   revision?: number,
  *   threads?: import('./contracts.ts').DesktopThread[],
  *   usage?: PhoneUsage,
- *   waiting?: string[]
+ *   waiting?: string[],
+ *   workspace?: {icon:import("../agent/machines.ts").MachineIcon,name:string}
  * }} Companion
  */
 /** @returns {Promise<Companion>} @param {object} payload @param {AbortSignal} [signal] */
@@ -202,6 +212,277 @@ function expired(limits, now) {
 }
 
 export class ChatSession {
+  /** @param {string} thread @param {string} version @param {string|{name:string,html:string,version:string,sourceID:string}} source */
+  async installPreview(thread, version, source) {
+    const { spawn } = await import('node:child_process');
+    const { fileURLToPath } = await import('node:url');
+    const cli = fileURLToPath(new URL('./cli.mjs', import.meta.url));
+    const child = spawn(
+      process.execPath,
+      [
+        cli,
+        'publish',
+        '--from-chat',
+        '--thread',
+        thread,
+        '--version',
+        version,
+        ...(typeof source === 'string' ? ['--', source] : ['--snapshot']),
+      ],
+      { stdio: ['pipe', 'pipe', 'ignore'], timeout: 25_000 },
+    );
+    const output = await new Promise((resolve, reject) => {
+      let response = '';
+      child.stdout.setEncoding('utf8').on('data', (chunk) => {
+        response += chunk;
+      });
+      child.once('error', reject);
+      child.once('close', (code) => {
+        if (code === 0) {
+          resolve(response);
+        } else {
+          reject(Error('Could not add app.'));
+        }
+      });
+      child.stdin.on('error', reject);
+      child.stdin.end(typeof source === 'string' ? undefined : JSON.stringify(source));
+    });
+    const { id, revision } = JSON.parse(output);
+    return { installedApp: { id, revision } };
+  }
+  /** @type {import('./workspacePhone.mjs').Hub|undefined} */
+  hub;
+
+  /** @type {Map<string,import('../agent/protocol.ts').IndexedReview[]>} */
+  workspaceReviews = new Map();
+
+  /** @param {import('../agent/protocol.ts').AgentEvent} event */
+  workspaceEvent(event) {
+    if (!('threadId' in event)) {
+      return;
+    }
+    const { threadId, type } = event;
+    if (type === 'reviewIndex') {
+      this.workspaceReviews.set(threadId, event.reviews);
+    }
+    if (type === 'threadChange' && event.change === 'delete') {
+      this.workspaceReviews.delete(threadId);
+    }
+    if (type === 'completed') {
+      this.closed.close(threadId, event.turnId);
+    }
+    if (type === 'delta') {
+      if (this.closed.has(threadId, event.turnId)) {
+        return;
+      }
+      this.streaming.delta(event);
+    } else if (
+      type === 'completed' ||
+      type === 'started' ||
+      resetsThread(event) ||
+      (type === 'item' && event.item.id === this.streaming.get(threadId)?.id)
+    ) {
+      this.streaming.delete(threadId);
+    }
+    this.updates.signal(threadId, type === 'delta');
+    if (type !== 'delta' && type !== 'item') {
+      this.changed?.();
+    }
+  }
+
+  /** @param {Record<string,any>} input @param {import('../agent/machines.ts').MachineView} machine @param {string|undefined} subscription */
+  async workspacePage(input, machine, subscription) {
+    const hub = this.hub;
+    const { action, cursor, thread: threadId } = input;
+    const source = machine.threads.find((t) => t.id === threadId && !t.parentId);
+    if (
+      !hub ||
+      !source ||
+      !machine.online ||
+      (cursor && (action || typeof cursor !== 'string' || cursor.length > 4096))
+    ) {
+      throw Error('Unavailable');
+    }
+    const requests = machine.requests.filter(
+      (r) => (r.rootThreadId ?? r.threadId) === threadId && !r.questions.some((q) => q.secret),
+    );
+    if (action === 'preview' || action === 'reviewChoices' || action === 'addApp') {
+      if (!/^[a-f0-9]{64}$/.test(input.preview)) {
+        throw Error('Invalid preview');
+      }
+      const handle = threadId + ':' + input.preview;
+      if (!this.links.has(handle)) {
+        // A restored app or cached phone page may reference an older turn.
+        // Rebuild only from this workspace's conversation, never a supplied path.
+        /** @type {import('../agent/protocol.ts').AgentAPI['history']['result']} */
+        let page = await hub.call('read', { threadId });
+        const scanned = new Set();
+        for (;;) {
+          for (const item of page.items) {
+            if (item.type === 'assistant') {
+              this.renderLinks({ ...item }, threadId, input);
+            }
+          }
+          const next = page.cursor;
+          if (
+            this.links.has(handle) ||
+            threadId.startsWith('claude:') ||
+            !next ||
+            scanned.has(next) ||
+            scanned.size >= 9
+          ) {
+            break;
+          }
+          scanned.add(next);
+          page = await hub.call('history', { cursor: next, threadId });
+        }
+      }
+      const path = this.links.get(handle);
+      if (!path) {
+        throw Error('Reopen this chat to view the preview.');
+      }
+      if (action === 'addApp') {
+        if (typeof input.version !== 'string' || !/^[a-f0-9]{64}$/.test(input.version)) {
+          throw Error('Reopen the latest preview.');
+        }
+        /** @type {{html:string,name:string,version:string}} */
+        const snapshot = await hub.resource(threadId, 'artifact', {
+          action: 'snapshot',
+          path,
+          version: input.version,
+        });
+        destinationMachine(hub, threadId, true);
+        return this.installPreview(threadId, input.version, {
+          ...snapshot,
+          sourceID: input.preview,
+        });
+      }
+      const request =
+        action === 'reviewChoices'
+          ? {
+              action: 'sync',
+              path,
+              sync: { base: input.choiceBase, body: input.choiceBody },
+              version: input.version,
+            }
+          : { action: 'read', offset: input.previewOffset ?? 0, path, version: input.version };
+      /** @type {Awaited<ReturnType<typeof phoneLink>>} */
+      const reply = await hub.resource(threadId, 'artifact', request);
+      return reply;
+    }
+    if (action) {
+      if (action === 'changes') {
+        return { changes: await hub.call('review', { method: 'changes', threadId }) };
+      }
+      if (
+        action === 'inspect' &&
+        typeof input.item === 'string' &&
+        typeof input.turnId === 'string'
+      ) {
+        return {
+          inspection:
+            (await hub.call('inspect', { itemId: input.item, threadId, turnId: input.turnId })) ??
+            {},
+        };
+      }
+      if (action === 'respond') {
+        const request = requests.find((r) => r.id === input.requestID);
+        if (!request) {
+          throw Error('Closed');
+        }
+        await hub.call('respond', validateAnswer(request, input));
+      } else if (action === 'stop' && typeof input.turnId === 'string') {
+        // A thread list can predate a turn and can omit its ID.
+        const active = await hub.call('read', { threadId });
+        if (!active.active || input.turnId !== active.turnId) {
+          throw Error('Turn changed.');
+        }
+        await hub.call('interrupt', { threadId, turnId: active.turnId });
+      } else if (
+        action === 'mark' &&
+        typeof input.unread === 'boolean' &&
+        source.readState &&
+        source.readState.revision === input.revision
+      ) {
+        return {
+          accepted: true,
+          ...readReceipt(
+            await hub.call('mark', {
+              expectedRevision: input.revision,
+              threadId,
+              unread: input.unread,
+            }),
+          ),
+        };
+      } else if (
+        action === 'rename' &&
+        typeof input.title === 'string' &&
+        input.title.trim() &&
+        input.title.length <= 240
+      ) {
+        await hub.call('rename', { threadId, title: input.title.trim() });
+      } else if (action === 'archive' && !source.active) {
+        await hub.call('archive', { threadId });
+      } else if (action === 'branch' && (!input.turnId || uuid.test(input.turnId))) {
+        const fork = await hub.call('branch', {
+          cwd: source.cwd,
+          lastTurnId: input.turnId,
+          projectId: source.projectId,
+          threadId,
+        });
+        const branch = await this.nameBranch(threadId, source.title, fork.id, (title) =>
+          hub.call('rename', { threadId: fork.id, title }),
+        );
+        return { ...branch, accepted: true };
+      } else {
+        throw Error('Unsupported action');
+      }
+      return { accepted: true };
+    }
+    const claude = threadId.startsWith('claude:');
+    const page =
+      cursor && !claude
+        ? { ...source, ...(await hub.call('history', { cursor, threadId })) }
+        : await hub.call('read', { threadId });
+    let rows = page.items;
+    if (claude) {
+      const end = cursor ? rows.findIndex((r) => r.id === cursor) : rows.length;
+      if (end < 0) {
+        throw Error('Invalid page');
+      }
+      const start = Math.max(0, end - 40);
+      page.cursor = start ? rows[start].id : undefined;
+      rows = rows.slice(start, end);
+    }
+    const items = [];
+    for (const item of rows) {
+      const row = phoneRow(item, item.clientId?.replace(/^gleam-/, ''));
+      if (row) {
+        delete row.questions;
+        delete row.pictures;
+        items.push(row);
+      }
+    }
+    const queue =
+      !cursor && !claude && input.showQueue && page.active
+        ? await hub.call('queue', { threadId }).catch(() => null)
+        : null;
+    const result = await this.page(input, subscription, {
+      active: !!page.active,
+      cursor: page.cursor,
+      items,
+      requests: cursor ? [] : requests,
+      sharedQueue: queue
+        ?.filter((m) => m.clientId.startsWith('gleam-desktop-'))
+        .map(({ queuedId: id, text }) => ({ id, text: text.slice(0, 2000) })),
+      ...readReceipt(page.readState),
+      insight: page.insight,
+      turnId: page.turnId,
+      waitingFor: page.waiting,
+    });
+    return { ...result, canReviewChanges: machine.phone === 'control' && !!source.cwd };
+  }
+
   /** @type {((id: string, title: string) => string) | undefined} */
   branchTitle;
 
@@ -367,6 +648,7 @@ export class ChatSession {
   toolScope;
   /** @type {Map<string,string>} */
   turnClients = new Map();
+  titles = new FirstTitles();
   resolving = new ReviewResolutions();
   /** @param {string} thread @param {string} turn @param {string} status */
   finishReview(thread, turn, status) {
@@ -658,7 +940,9 @@ export class ChatSession {
     for (const thread of threads) {
       const row = byId.get(thread.id);
       const entries = new Map(row?.mockups.map((m) => [m.path, m]));
-      for (const review of this.reviews?.list(thread.id) ?? []) {
+      for (const review of (machineId(thread.id)
+        ? this.workspaceReviews.get(thread.id)
+        : this.reviews?.list(thread.id)) ?? []) {
         if (review.remaining === 0) {
           entries.delete(review.path);
         } else {
@@ -699,11 +983,13 @@ export class ChatSession {
     this.claudeRead = undefined;
     this.claudeDirty = true;
     this.turnClients.clear();
+    this.titles.clear();
     this.blockers?.disconnect();
   }
   /** @param {import('../agent/protocol.ts').ThreadReset} event */
   resetThread(event) {
     this.resolving.delete(event.threadId);
+    this.titles.cancel(event.threadId);
     this.activity.reset(event.threadId);
     this.streaming.delete(event.threadId);
     this.questionHeads.delete(event.threadId);
@@ -733,7 +1019,10 @@ export class ChatSession {
       this.turnClients.set(p.threadId + ':' + p.turnId, p.item.clientId);
     }
     if (method === 'turn/completed' && p.turn) {
+      this.titles.cancel(p.threadId, p.turn.id);
       this.turnClients.delete(p.threadId + ':' + p.turn.id);
+    } else if (method === 'thread/name/updated') {
+      this.titles.cancel(p.threadId);
     }
     const children =
       method === 'thread/started' && p.thread?.parentThreadId
@@ -758,8 +1047,10 @@ export class ChatSession {
         p.tool.startsWith('gleam_')
       ) {
         void dynamicCall(
-          this.toolScope?.(p.threadId, this.turnClients.get(p.threadId + ':' + p.turnId)) ?? {
+          {
             device: 'iphone',
+            ...this.toolScope?.(p.threadId, this.turnClients.get(p.threadId + ':' + p.turnId)),
+            setTitle: this.titles.forTurn(p.threadId, p.turnId),
           },
           p,
         )
@@ -918,7 +1209,7 @@ export class ChatSession {
     const now = Date.now();
     if (
       !(
-        (typeof thread === 'string' && uuid.test(thread)) ||
+        (typeof thread === 'string' && (uuid.test(thread) || machineId(thread))) ||
         isClaude(thread) ||
         (thread === 'directory' &&
           ((typeof input.directory === 'string' && !input.action) ||
@@ -942,11 +1233,29 @@ export class ChatSession {
     let result;
     const claude = isClaude(thread);
     try {
-      if (readOnly && input.action && !['visualSearch', 'changes'].includes(input.action)) {
+      if (
+        readOnly &&
+        input.action &&
+        !['visualSearch', 'changes', 'preview'].includes(input.action)
+      ) {
         throw Error('Read only');
       }
-      const source = claude && this.claude ? await listedClaude(this.claude, thread) : undefined;
-      if (claude && !source) {
+      const machine = machineId(thread)
+        ? destinationMachine(
+            this.hub,
+            thread,
+            !!input.action && !['inspect', 'preview'].includes(input.action),
+          )
+        : undefined;
+      const source =
+        !machine && claude && this.claude ? await listedClaude(this.claude, thread) : undefined;
+      if (machine && !(typeof input.listen === 'string' && !input.action)) {
+        const live =
+          input.subscribe && !input.action && !input.cursor
+            ? this.updates.subscribe(thread, key)
+            : undefined;
+        result = { ...(await this.workspacePage(input, machine, live)), live };
+      } else if (!machine && claude && !source) {
         result = { error: 'This chat is no longer available.' };
       } else if (thread === 'directory') {
         if (input.action === 'upload') {
@@ -978,6 +1287,9 @@ export class ChatSession {
           for (;;) {
             const frame = await this.updates.next(ticket, thread, key, this.streaming, (row) => {
               this.renderLinks(row, thread, input, true);
+              if (machine) {
+                return Promise.resolve();
+              }
               return this.describePreviews([row], thread, input.visualSearch === true);
             });
             if (!frame.live || frame.unchanged || Date.now() >= until) {
@@ -1076,32 +1388,14 @@ export class ChatSession {
         const handle = thread + ':' + input.preview;
         await this.restorePreviews(thread, [input.preview], rpc, input.action !== 'reviewChoices');
         const raw = this.links.get(handle);
+        if (readOnly && (!raw || /^https?:/i.test(raw))) {
+          throw Error('Read only');
+        }
         if (input.action === 'addApp') {
           if (!raw || typeof input.version !== 'string' || !/^[a-f0-9]{64}$/.test(input.version)) {
             throw Error('Open the latest preview to add it to Apps.');
           }
-          const { execFile } = await import('node:child_process');
-          const { promisify } = await import('node:util');
-          const { fileURLToPath } = await import('node:url');
-          // Bundle and upload in a separate process so large HTML files don't block chat streaming.
-          const cli = fileURLToPath(new URL('./cli.mjs', import.meta.url));
-          const { stdout } = await promisify(execFile)(
-            process.execPath,
-            [
-              cli,
-              'publish',
-              '--from-chat',
-              '--thread',
-              thread,
-              '--version',
-              input.version,
-              '--',
-              raw,
-            ],
-            { timeout: 25_000 },
-          );
-          const { id, revision } = JSON.parse(stdout);
-          result = { installedApp: { id, revision } };
+          result = await this.installPreview(thread, input.version, raw);
         } else if (!raw && this.pictures.has(handle) && !claude && input.action === 'preview') {
           result = await this.photo(rpc, handle, input);
         } else {
@@ -1166,6 +1460,7 @@ export class ChatSession {
             ) {
               throw Error('Invalid title');
             }
+            this.titles.cancel(threadId);
             await rpc('thread/name/set', { name: input.title.trim(), threadId });
           } else if (input.action === 'archive') {
             if (source.status.type === 'active') {
@@ -1591,9 +1886,22 @@ export class ChatSession {
         row.text = row.text.slice(0, open + 1);
       }
     }
+    const remote = machineId(threadId);
+    const roots = remote ? (this.hub?.views().find((m) => m.id === remote)?.reviewRoots ?? []) : [];
     row.text = row.text.replaceAll(
       /(!?\[([^\]\n]*)\])\((?:<([^>\n]+)>(?:#[^)\n]*)?|((?:\/|~\/|file:\/\/)[^)\n]*?\.html?(?:[?#][^)\n]*)?|[^\s)]+))\)/gi,
       (match, prefix, label, quoted, plain) => {
+        if (remote) {
+          const link = reviewLinks(match, roots)[0];
+          if (!link) {
+            return match;
+          }
+          const id = this.registerPreview(threadId, link.path);
+          if (input.richMedia && !row.previews?.some((page) => page.id === id)) {
+            (row.previews ??= []).push({ id, kind: 'page', label });
+          }
+          return prefix + '(gleam-preview://open/' + id + ')';
+        }
         const raw = quoted ?? plain;
         if (input.widgetCards && /\.widget\.json$/i.test(raw) && widgetPath(raw)) {
           const id = this.registerPreview(threadId, raw);
@@ -1672,8 +1980,21 @@ export class ChatSession {
       hideLive ? '' : answerText(text, phase, true),
     );
     const { active, items } = snapshot;
-    const capabilities = capabilitiesFor(threadId);
+    const remote = machineId(threadId);
+    if (remote && snapshot.insight?.problem === 'limit') {
+      const machine = this.hub?.views().find((m) => m.id === remote);
+      snapshot.limits = threadId.startsWith('claude:') ? machine?.claudeUsage : machine?.usage;
+    }
+    const capabilities = remote
+      ? { ...capabilitiesFor(threadId), imageHistory: false, steer: false }
+      : capabilitiesFor(threadId);
     for (const row of items) {
+      if (remote) {
+        if (row.type === 'assistant') {
+          this.renderLinks(row, threadId, input, active && row === items.at(-1));
+        }
+        continue;
+      }
       if (row.pictures && input.inlineImages && capabilities.imageHistory) {
         row.images = row.pictures.map(({ index, label }) => ({
           id: this.registerPicture(threadId, row.turnId, row.id, index),
@@ -1685,7 +2006,9 @@ export class ChatSession {
         this.renderLinks(row, threadId, input, active && row === items.at(-1));
       }
     }
-    await this.describePreviews(items, threadId, input.visualSearch === true);
+    if (!remote) {
+      await this.describePreviews(items, threadId, input.visualSearch === true);
+    }
     const page = {
       ...snapshot,
       capabilities,

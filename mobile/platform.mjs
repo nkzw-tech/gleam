@@ -1,13 +1,21 @@
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+  renameSync,
+  linkSync,
+  unlinkSync,
+} from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { confirm, isCancel, text } from '@voidzero-dev/vite-plus-prompts';
 import { accessFetch, accessHeaders } from './access.mjs';
-import { validateRelease, validID } from './catalog.mjs';
+import { snapshotManifest, validateRelease, validID } from './catalog.mjs';
 import { wired } from './devices.mjs';
-import { agentHome, currentAgent, Registry, scopedAction } from './registry.mjs';
+import { agentHome, currentAgent, Registry, scopedAction, selectMachine } from './registry.mjs';
 
 const root = import.meta.dirname;
 const projectPattern = /^[a-z0-9][a-z0-9-]{0,62}$/;
@@ -85,7 +93,18 @@ function profile(config, home = localHome()) {
     home,
     sha(JSON.stringify([config.platform, config.project, config.origin])),
   );
-  return { ...config, directory, keys: read(join(directory, 'credentials.json')) };
+  const keys = read(join(directory, 'credentials.json'));
+  if (config.machine) {
+    if (
+      !validID.test(config.machine) ||
+      config.machine === 'primary' ||
+      !/^m1_[a-f0-9]{64}$/.test(keys.MACHINE)
+    ) {
+      throw Error('Invalid machine profile.');
+    }
+    selectMachine(config.machine);
+  }
+  return { ...config, directory, keys };
 }
 
 /** @param {string} raw */
@@ -115,6 +134,109 @@ export function localSetup(raw) {
   writeFileSync(configFile, JSON.stringify(config), { flag: 'wx', mode: 0o600 });
   return configured();
 }
+// A join can stop between credential verification and profile activation.
+// Publish only complete files, and never replace a different registration.
+/** @param {string} path @param {string} contents */
+function createPrivateFile(path, contents) {
+  const temp = path + '.' + random();
+  writeFileSync(temp, contents, { flag: 'wx', mode: 0o600 });
+  try {
+    try {
+      linkSync(temp, path);
+    } catch (error) {
+      if (!Error.isError(error) || !('code' in error) || error.code !== 'EEXIST') {
+        throw error;
+      }
+    }
+    return readFileSync(path, 'utf8');
+  } finally {
+    unlinkSync(temp);
+  }
+}
+
+// Only transfer this packet over a private pipe. The receiving machine cannot
+// administer the catalog, mint machines or access another relay’s phone bindings.
+/** @param {import('./contracts.ts').Host} config @param {string} machine */
+export async function registerMachine(config, machine, manage = job) {
+  if (
+    !validID.test(machine) ||
+    machine === 'primary' ||
+    config.machine ||
+    config.local ||
+    !config.keys.PUBLISH
+  ) {
+    throw Error('Register a new machine from the original Void host.');
+  }
+  // Retain the credential privately so an interrupted SSH pipe can be retried
+  // without silently rebinding a machine already paired to another device.
+  const dir = join(config.directory, 'machines');
+  mkdirSync(dir, { mode: 0o700, recursive: true });
+  const file = join(dir, machine + '.token');
+  const token = createPrivateFile(file, 'm1_' + randomBytes(32).toString('hex'));
+  if (!/^m1_[0-9a-f]{64}$/.test(token)) {
+    throw Error('Invalid machine credential.');
+  }
+  const result = await manage(config, {
+    action: 'scope',
+    args: {
+      id: machine,
+      operation: 'machine',
+      relay: sha(token),
+    },
+  });
+  if (result.agent !== machine) {
+    throw Error('Check the host version before registering a machine.');
+  }
+  return { machine, origin: config.origin, token };
+}
+
+/** @param {string} packet */
+export async function joinMachine(packet, manage = job) {
+  if (existsSync(configFile) || process.env.GLEAM_AGENT || process.env.GLEAM_REMOTE) {
+    throw Error('Join from a machine without an existing relay configuration.');
+  }
+  let input;
+  try {
+    input = JSON.parse(packet);
+  } catch {
+    throw Error('Invalid machine registration.');
+  }
+  const { machine, token } = input ?? {};
+  if (
+    typeof machine !== 'string' ||
+    !validID.test(machine) ||
+    machine === 'primary' ||
+    typeof token !== 'string' ||
+    !/^m1_[0-9a-f]{64}$/.test(token) ||
+    typeof input.origin !== 'string'
+  ) {
+    throw Error('Invalid machine registration.');
+  }
+  const host = origin(input.origin);
+  const config = { apps: {}, machine, origin: host, platform: 'machine', project: machine };
+  const directory = join(localHome(), sha(JSON.stringify([config.platform, machine, host])));
+  const keys = { MACHINE: token };
+  const result = await manage(
+    { ...config, directory, keys },
+    {
+      action: 'device',
+      args: { agent: machine, operation: 'verify' },
+    },
+  );
+  if (result.agent !== machine) {
+    throw Error('The host did not recognize this machine.');
+  }
+  mkdirSync(directory, { mode: 0o700, recursive: true });
+  mkdirSync(join(configFile, '..'), { mode: 0o700, recursive: true });
+  const credentials = JSON.stringify(keys);
+  if (
+    createPrivateFile(join(directory, 'credentials.json'), credentials) !== credentials ||
+    createPrivateFile(configFile, JSON.stringify(config)) !== JSON.stringify(config)
+  ) {
+    throw Error('A different relay registration already exists.');
+  }
+}
+
 export function configured() {
   return existsSync(configFile) ? profile(read(configFile)) : null;
 }
@@ -142,6 +264,9 @@ async function ask(value, message, placeholder) {
 export async function setup(options, { cwd = root, execute = invoke, home = localHome() } = {}) {
   const file = cwd === root ? configFile : join(cwd, 'platform.local.json');
   const current = existsSync(file) ? read(file) : null;
+  if (current?.machine) {
+    throw Error('Run host setup on the original Mac.');
+  }
   const platform = origin(
     await ask(options.platform || current?.platform, 'Void platform URL', 'platform.example.com'),
   );
@@ -271,12 +396,19 @@ export function deployApp(target, alias, config) {
 
 /** @param {import('./contracts.ts').Host} config @param {import('./contracts.ts').Job} job */
 export async function job(config, { action, args }) {
-  /** @param {string} path @param {string} method @param {string|Buffer<ArrayBuffer>} body */
-  async function request(path, method, body) {
+  if (
+    config.machine &&
+    (!['snapshot', 'device'].includes(action) || args.agent !== config.machine)
+  ) {
+    throw Error('Run this command on the original Mac.');
+  }
+  /** @param {string} path @param {string} method @param {string|Buffer<ArrayBuffer>} body @param {Record<string,string>} [headers] */
+  async function request(path, method, body, headers) {
     const response = await accessFetch(config.origin, '/v1/' + path, {
       body,
       headers: {
-        authorization: 'Bearer ' + config.keys.PUBLISH,
+        ...headers,
+        authorization: 'Bearer ' + (config.machine ? config.keys.MACHINE : config.keys.PUBLISH),
         'content-type': method === 'PUT' ? 'application/octet-stream' : 'application/json',
       },
       method,
@@ -289,6 +421,34 @@ export async function job(config, { action, args }) {
       );
     }
     return response.json();
+  }
+  if (action === 'snapshot') {
+    const { agent, files, icon, title } = args;
+    if (
+      !config.machine ||
+      args.kind !== 'web' ||
+      args.upstream ||
+      args.cover ||
+      args.artwork ||
+      !files ||
+      Object.keys(files).length !== 2 ||
+      !files['gleam.json'] ||
+      !files['index.html']
+    ) {
+      throw Error('Choose a standalone chat preview.');
+    }
+    validateRelease(args);
+    const { source } = JSON.parse(Buffer.from(files['gleam.json'], 'base64').toString());
+    const meta = { agent, icon, source, title };
+    const { args: snapshot, end, manifest, start } = snapshotManifest(meta);
+    if (args.id !== snapshot.id || files['gleam.json'] !== manifest) {
+      throw Error('Choose the original chat preview.');
+    }
+    const html = files['index.html'];
+    const digest = createHash('sha256').update(start).update(html).update(end).digest('hex');
+    return request('snapshot/' + digest, 'PUT', html, {
+      'x-gleam-snapshot': Buffer.from(JSON.stringify(meta)).toString('base64'),
+    });
   }
   /** @type {Record<string,string>|undefined} */
   let assets;

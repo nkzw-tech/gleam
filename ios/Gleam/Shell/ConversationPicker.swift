@@ -80,16 +80,26 @@ struct ConversationPicker: View {
 }
 
 struct ProjectPicker: View {
+    @Environment(GleamStore.self) private var store
     let projects: [ChatProject]
+    var allowUnassigned = true
     let choose: (Conversation) -> Void
     @State private var search = ""
     var body: some View {
         List {
-            if search.isEmpty || "No project".localizedStandardContains(search) {
+            if allowUnassigned && (search.isEmpty || "No project".localizedStandardContains(search)) {
                 Button("No project", systemImage: "bubble.left.and.bubble.right") { choose(.withoutProject) }
             }
             ForEach(projects.filter { $0.local != true && (search.isEmpty || $0.name.localizedStandardContains(search)) }) { project in
-                Button(project.name, systemImage: "folder") { choose(project.newChat) }
+                let machine = store.library.machine(for: project.id)
+                Button {
+                    choose(project.newChat)
+                } label: {
+                    Label { Text(project.name) } icon: {
+                        if let machine { Image(machine.iconAsset) } else { Image(systemName: "folder") }
+                    }
+                    if let machine { Text(machine.name).foregroundStyle(.secondary) }
+                }.disabled(machine?.online == false)
             }
         }
         .tint(.primary)

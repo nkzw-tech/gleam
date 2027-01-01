@@ -19,6 +19,18 @@ Keep these states distinct in the UI and in tests. A retry after a lost connecti
 - **The host** stores the catalog, revisions, receipts and queued messages. Chat payloads are sealed between paired endpoints. The host can read published app bundles, including HTML explicitly added to Apps. Choose a host you trust.
 - **The iPhone shell** owns navigation, chats, pairing, downloads, drafts and delivery. Scope local state to the host and paired agent. Keep personal apps, content and credentials out of the binary.
 
+## Workspace routing
+
+Keep local identifiers unchanged. Additional machines get a stable pairing UUID. Scope thread, parent, project, subagent and approval IDs at the transport boundary in `agent/machines.ts`. Only strip a scope after selecting its owner. Never retry on a different machine or translate a remote path to a local one. A project link groups sidebar entries only. New chats must use the selected checkout’s original project ID and folders.
+
+The CLI worker runs over authenticated SSH stdio. It uses that account’s Codex and Claude Code adapters. The pairing code authorizes one connection registration. It does not replace SSH authentication. Store the resulting key only in the private connection registry. The renderer receives a public workspace view. With an empty registry there are no connections or polling timers.
+
+Electron and the paired Mac relay each run a `MachineHub`. Electron merges scoped summaries through the Fate workspace mutation. The relay applies phone access to the directory and every request before passing data over the existing encrypted channel. A read-only device cannot gain control through a workspace grant. Treat the desktop summary cache as disposable. Keep drafts and the phone outbox separate. A reconnect can repeat reads, never an unacknowledged write.
+
+A phone can instead pair with each relay directly. The connection identity includes the host and relay agent ID. Keep keys, subscriptions, offline state, SQLite data and outboxes separate even when two machines return the same thread ID. Share a persistent random `workspaceID` between the account’s SSH worker and personal relay. Group by that identifier only for navigation. Prefer a reachable direct relay, then an authorized forwarding route. Keep opaque route IDs for requests and never replay pending messages on another connection. The `relayOnline` field describes transport availability separately from the cached encrypted directory. Send every operation through the selected thread’s store. A failed relay must not prevent access to another relay. A shared Void host can mint a relay credential scoped to one agent via `gleam relay register`. It may publish a standalone HTML snapshot into that agent’s private library. It does not grant catalog administration.
+
+For forwarded chats, send verified attachment manifests across SSH and resolve files on the recipient before submitting to the provider. Never forward a sender’s filesystem path as an image. The desktop note picker uses the paired workspace root and its owner’s `~/Notes` directory. Scope recovery drafts to the machine and use versioned saves. The worker authorizes HTML by thread and review root. Keep previews isolated from the desktop bridge and route conditional feedback writes back to that worker. A read-only phone cannot submit choices or install snapshots. On explicit installation, verify the preview version on the owner and send the source over the existing authenticated channel. The gateway binds the preview handle to its scoped thread, publishes the verified bytes and records the revision in its local routes database. Only exact revision matches can supply app context on a forwarded turn.
+
 ## Shared conversation state
 
 `agent/protocol.ts` describes provider capabilities, operations and events. The Codex adapter and the Mac relay use the same mapping for lifecycle changes, waiting states and activity. A Claude session uses the same event types. Check capabilities before offering an operation. A waiting flag can explain why a turn has paused, but only the connection that owns the request can answer it.
@@ -51,6 +63,8 @@ Exercise changes with `agent/fixtures/status.json` and `agent/fixtures/failures.
 ## Agent tools and prompts
 
 `agent/tools.ts` defines the tool schemas, turn context, argument checks and shared results. Codex registers dynamic tools when Gleam creates a thread. The desktop connection and Mac relay both handle `item/tool/call`. Claude Code uses the same handlers via its SDK-hosted MCP server over the existing control stream. No extra listener or global provider configuration is required.
+
+Only the first turn of a new unnamed chat invites the agent to call `set_title`. Keep the first-line preview if the agent skips it. The handler is bound to that conversation and turn, accepts no target ID and yields to manual renames. Title calls are metadata and stay out of the transcript.
 
 The host supplies the review root, read-only pins, app identity and eligible review tokens. Never accept a model-supplied thread ID or read a model-supplied feedback path. Explicit attachments stay with the message. A successful presentation produces a normal inline artifact from the provider's recorded tool result. Replaying a transcript must never execute a tool. Resolve a mockup only on successful completion of the corresponding turn, against the same thread and revision.
 

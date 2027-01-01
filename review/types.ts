@@ -45,12 +45,14 @@ export type ReviewContent = {
   source: ReviewSource;
 };
 type Request = { cwd: string; threadId: string };
+export type PreviewLine = { line: number; sign: '+' | '-' | ' '; text: string };
 export type ReviewMethods = {
   begin: [Request, null];
   cancel: [Request, null];
   diff: [Request & { target: ReviewTarget }, ReviewContent];
   finish: [Request, null];
   history: [Request & { filter: string; head: string; skip: number }, Array<Commit>];
+  preview: [Request & { target: ReviewTarget }, Array<PreviewLine>];
   pull: [{ url: string }, ReviewContent];
   repositories: [Request & { folders: Array<string> }, Array<Repo>];
   status: [Request, Repo | null];

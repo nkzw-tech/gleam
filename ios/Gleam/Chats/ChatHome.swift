@@ -4,21 +4,43 @@ struct ChatFilters: View {
     @Binding var filter: ChatFilter
     let counts: [ChatFilter: Int]
 
+    @Binding var workspace: String?
+    let workspaces: [ChatWorkspace]
+
+    private var selected: ChatWorkspace? {
+        workspaces.count > 1 ? workspaces.first { $0.id == workspace } : nil
+    }
+
+    private var chats: some View {
+        Picker("Filter chats", selection: $filter) {
+            ForEach(ChatFilter.allCases, id: \.self) { option in
+                Text("\(option.rawValue) (\(counts[option, default: 0], format: .number))").tag(option)
+            }
+        }
+        .pickerStyle(.inline)
+    }
+
     var body: some View {
         let unread = counts[.unread, default: 0]
+        let active = filter != .all || selected != nil
         Menu {
-            Picker("Filter chats", selection: $filter) {
-                ForEach(ChatFilter.allCases, id: \.self) { option in
-                    if let count = counts[option] {
-                        Text("\(option.rawValue) (\(count, format: .number))").tag(option)
-                    } else {
-                        Text(option.rawValue).tag(option)
+            if workspaces.count > 1 {
+                Section("Chats") { chats.menuActionDismissBehavior(.disabled) }
+                Section("Workspace") {
+                    Picker("Workspace", selection: $workspace) {
+                        Label("All workspaces", systemImage: "rectangle.stack").tag(String?.none)
+                        ForEach(workspaces) { machine in
+                            Label(machine.name, image: machine.iconAsset).tag(Optional(machine.id))
+                        }
                     }
+                    .pickerStyle(.inline)
+                    .menuActionDismissBehavior(.disabled)
                 }
+            } else {
+                chats
             }
-            .pickerStyle(.inline)
         } label: {
-            Image(systemName: filter == .all ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill")
+            Image(systemName: !active ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill")
                 .font(.title3.weight(.medium))
                 .frame(width: 44, height: 44)
                 .foregroundStyle(.tint)
@@ -35,7 +57,7 @@ struct ChatFilters: View {
         }
         .menuOrder(.fixed)
         .accessibilityLabel("Filter chats")
-        .accessibilityValue("\(filter.rawValue), \(unread) unread")
+        .accessibilityValue("\(filter.rawValue), \(unread) unread, \(selected?.name ?? "All workspaces")")
     }
 }
 

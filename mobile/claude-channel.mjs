@@ -1,6 +1,10 @@
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { createConnection } from 'node:net';
-import { join } from 'node:path';
+import { homedir } from 'node:os';
+import { delimiter, isAbsolute, join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { setTimeout as wait } from 'node:timers/promises';
 import WebSocket, { createWebSocketStream } from 'ws';
 
 /** @param {string} data */
@@ -79,4 +83,31 @@ export function connectClaude(data, emit, disconnected, remote) {
       });
     },
   };
+}
+
+// The packaged CLI includes the same isolated, single-writer Claude host as
+// the SSH worker. It exits on its own when no sessions or clients remain.
+/** @param {string} data @param {AbortSignal} signal */
+export async function startMachineClaude(data, signal) {
+  const script = existsSync(join(import.meta.dirname, 'claude.mjs'))
+    ? join(import.meta.dirname, 'claude.mjs')
+    : join(import.meta.dirname, '..', 'dist', 'claude.mjs');
+  const binary = (process.env.PATH ?? '')
+    .split(delimiter)
+    .filter(isAbsolute)
+    .map((dir) => join(dir, 'claude'))
+    .find((path) => existsSync(path));
+  if (!binary || !existsSync(script) || signal.aborted) {
+    return;
+  }
+  const child = spawn(process.execPath, [script, data, binary], {
+    cwd: homedir(),
+    detached: true,
+    stdio: 'ignore',
+  });
+  child.on('error', () => {});
+  child.unref();
+  for (let i = 0; i < 60 && child.exitCode == null && !existsSync(claudeSocket(data)); i++) {
+    await wait(50, undefined, { signal });
+  }
 }

@@ -950,3 +950,73 @@ test('a phone turn tracks both checkouts without Electron and exports only scope
   tracker.replace(new Map());
   await assert.rejects(tracker.changes(thread), /unavailable/);
 });
+
+void test('a phone title tool names only the new Codex turn', async (t) => {
+  const { db, routes, thread } = fixture(t);
+  const key = randomBytes(32);
+  const session = new ChatSession(key, async () => ({}));
+  const writes = [];
+  const rpc = async (method, params) => {
+    if (method === 'thread/start') {
+      return { thread: { id: thread } };
+    }
+    if (method === 'turn/start') {
+      assert.match(params.additionalContext.gleam.value, /set_title/);
+      return { turn: { id: 'first' } };
+    }
+    if (method === 'thread/read') {
+      return { thread: { id: thread } };
+    }
+    assert.equal(method, 'thread/name/set');
+    writes.push(params);
+  };
+  const event = phoneMessage(db, key, { thread: 'new:unassigned' });
+  assert.equal(
+    await deliver(
+      routes,
+      event,
+      rpc,
+      key,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      session.titles,
+    ),
+    'started',
+  );
+  const call = (turnId) =>
+    new Promise((resolve) =>
+      session.receive(
+        {
+          id: 4,
+          method: 'item/tool/call',
+          params: {
+            arguments: { title: 'Workspace filters' },
+            threadId: thread,
+            tool: 'gleam_set_title',
+            turnId,
+          },
+        },
+        resolve,
+      ),
+    );
+  await call('other');
+  assert.equal(writes.length, 0);
+  await call('first');
+  await call('first');
+  assert.deepEqual(writes, [{ name: 'Workspace filters', threadId: thread }]);
+});
+
+void test('workspace names and icons survive a relay restart without the desktop', (t) => {
+  const { routes } = fixture(t);
+  const label = { icon: 'laptop', name: 'Office' };
+  routes.workspaceLabel('primary-id', label);
+  const restored = new Routes(routes.home);
+  try {
+    assert.deepEqual(restored.workspaceLabel('primary-id'), label);
+    assert.equal(restored.workspaceLabel('other-id'), undefined);
+  } finally {
+    restored.close();
+  }
+});

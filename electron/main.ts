@@ -1,5 +1,6 @@
 import { mkdirSync } from 'node:fs';
 import { lstat, readFile } from 'node:fs/promises';
+import { hostname } from 'node:os';
 import { homedir } from 'node:os';
 import { join, resolve, extname, delimiter } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
@@ -17,6 +18,9 @@ import {
   session,
   shell,
 } from 'electron';
+import { MachineHub } from '../agent/machineHub.ts';
+import { machineId, type MachineAction } from '../agent/machines.ts';
+import { projectOrigins, compareOrigins, type Checkout } from '../agent/projectOrigins.ts';
 import { type AgentEvent, type AgentAPI, resetsThread } from '../agent/protocol.ts';
 import { ReviewResolutions } from '../agent/tools.ts';
 import { ClaudeClient } from '../claude/client.ts';
@@ -80,7 +84,18 @@ const update = (event: AgentEvent) => {
     win.webContents.send('codex-event', event);
   }
 };
-const git = (method: string, params: unknown) => review(method, params, data);
+const hub = new MachineHub(data, update, (views) => {
+  if (win && !win.isDestroyed()) {
+    win.webContents.send('machines', views);
+  }
+});
+const git = (method: string, params: unknown) => {
+  const input = params as { threadId: string };
+  if (machineId(String(input?.threadId))) {
+    return hub.call('review', { ...input, method });
+  }
+  return review(method, params, data);
+};
 let search: ThreadSearch | undefined;
 function publishReviews(threadId: string) {
   if (reviewIndex) {
@@ -364,6 +379,8 @@ function handle<Args extends Array<unknown>, Result>(
         'previewImage',
         'previewVideo',
         'openFolder',
+        'workspaceNote',
+        'workspaceUpload',
         'artifact',
         'releaseArtifact',
         'remainingChoices',
@@ -414,6 +431,22 @@ function themeReview(frame: Electron.WebFrameMain) {
     });
 }
 function register() {
+  if (!runner) {
+    hub.start();
+  }
+  handle('projectMatches', async (id: string, projects: Array<Checkout>) => {
+    if (runner) {
+      return {};
+    }
+    const [local, remote] = await Promise.all([projectOrigins(projects), hub.origins(id)]);
+    return compareOrigins(local, remote);
+  });
+  handle('machines', (action: MachineAction) => {
+    if (runner) {
+      return [];
+    }
+    return hub.manage(action);
+  });
   ipcMain.on('review-accents', (event, top: string, bottom: string) => {
     if (!trusted(event) || !accents.has(top) || !accents.has(bottom)) {
       return;
@@ -445,23 +478,48 @@ function register() {
   );
   let prompts: PromptDrafts | undefined;
   handle('promptDraft', (thread: string, change?: DraftChange) => {
-    if (runner || (!process.env.GLEAM_TEST_DRAFTS && !draftsEnabled())) {
+    if (machineId(thread) || runner || (!process.env.GLEAM_TEST_DRAFTS && !draftsEnabled())) {
       return null;
     }
     prompts ??= new PromptDrafts(join(data, 'prompts.sqlite'));
     return prompts.sync(thread, change);
   });
-  handle('addApp', (url: string, thread: string) => {
-    const { path, version } = artifacts.installedSource(url);
-    return addApp(path, thread, version);
+  handle('addApp', async (url: string, thread: string) => {
+    const source = machineId(thread)
+      ? await artifacts.remoteSnapshot(url, thread)
+      : artifacts.installedSource(url);
+    return addApp(source, thread);
   });
   handle('mobileDevices', mobileDevices);
   handle('mobileRelay', mobileRelay);
   handle('mobileProjects', companion.projects);
   handle('mobileThreads', companion.threads);
-  handle('artifact', (path: string, mounted?: boolean) => artifacts.load(path, mounted));
+  handle('workspaceNote', (threadId: string, request: unknown) =>
+    hub.resource(threadId, 'note', request),
+  );
+  handle('workspaceUpload', (threadId: string, path: string) => hub.upload(threadId, path));
+  handle('artifact', (path: string, mounted?: boolean, threadId?: string) =>
+    threadId && machineId(threadId)
+      ? artifacts.loadRemote(path, mounted ?? false, threadId, (params) =>
+          hub.resource(threadId, 'artifact', params),
+        )
+      : artifacts.load(path, mounted),
+  );
   handle('releaseArtifact', (url: string) => artifacts.release(url));
   handle('codex', async (method: keyof AgentAPI, params: AgentAPI[keyof AgentAPI]['params']) => {
+    const input = params as import('../agent/machineHub.ts').RouteFields;
+    const target = machineId(
+      String(input.threadId || input.parentId || input.id || input.projectId),
+    );
+    if (target) {
+      if (method === 'create' && !machineId(String(input.projectId))) {
+        throw Error('Choose a remote project.');
+      }
+      return hub.call(method, params);
+    }
+    if (machineId(String(input.projectId))) {
+      throw Error('Cannot move a chat between machines.');
+    }
     await configured.promise;
     if (!runner && method === 'send' && 'threadId' in params && 'cwd' in params && params.cwd) {
       const { cwd, threadId } = params;
@@ -507,6 +565,7 @@ function register() {
     refreshBlocker(threadId);
   });
   handle('syncReviews', (threads: Array<ReviewThread>) => {
+    threads = threads.filter((t) => !machineId(t.id));
     if (!reviewIndex) {
       return;
     }
@@ -525,9 +584,14 @@ function register() {
     }
   });
   handle('dismissReview', (id: string, path: string, revision: string, reopen: boolean) =>
-    reviewIndex?.dismiss(id, path, revision, reopen),
+    machineId(id)
+      ? hub.resource(id, 'artifact', { action: 'dismiss', path, reopen, revision })
+      : reviewIndex?.dismiss(id, path, revision, reopen),
   );
-  handle('remainingChoices', async (path: string) => {
+  handle('remainingChoices', async (path: string, threadId?: string) => {
+    if (threadId && machineId(threadId)) {
+      return hub.resource(threadId, 'artifact', { action: 'progress', path });
+    }
     const progress = await artifacts.progress(path);
     reviewIndex?.progress(path, progress);
     return progress;
@@ -554,7 +618,12 @@ function register() {
     });
     return filePaths.length ? image(filePaths[0]) : null;
   });
-  handle('info', () => ({ artifacts: output, home: runner ? '/home/node' : home, visualizations }));
+  handle('info', () => ({
+    artifacts: output,
+    home: runner ? '/home/node' : home,
+    hostname: hostname().replace(/\.local$/, ''),
+    visualizations,
+  }));
   handle('notes', handleNotes);
   handle('open', open);
   handle('openFolder', (path: string) => openFile(path, true));
@@ -704,6 +773,7 @@ if (!background && !app.requestSingleInstanceLock()) {
   }
   app.on('window-all-closed', () => app.quit());
   app.on('will-quit', () => {
+    hub.close();
     reviewIndex?.close();
     companion.close();
     services.close();

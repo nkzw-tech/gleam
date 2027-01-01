@@ -7,6 +7,7 @@ import { StopIcon } from '@phosphor-icons/react/Stop';
 import { XIcon } from '@phosphor-icons/react/X';
 import { Markdown } from '@pierre/words/react';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { machineId } from '../agent/machines.ts';
 import { capabilitiesFor } from '../agent/protocol.ts';
 import { visibleQueue } from '../agent/workspace.ts';
 import type { Feedback } from '../electron/bridge.ts';
@@ -14,9 +15,11 @@ import { captureDraft, showCapture } from '../notes/capture.ts';
 import { prepareGlide } from '../notes/glide.ts';
 import { flushNotes } from '../notes/state.ts';
 import { ProblemDetails } from './Activity.tsx';
+import { feedbackKey } from './artifacts.ts';
+import { owningMachine, unavailable } from './destinations.ts';
 import { useFolderCompletion } from './FolderCompletion.tsx';
 import { useMentions } from './Mentions.tsx';
-import { chatSelection, providerFor } from './models.ts';
+import { chatSelection } from './models.ts';
 import { ThreadModel } from './Preferences.tsx';
 import { handleQuoteKey, PromptEditor } from './PromptEditor.tsx';
 import type { Reference, References } from './references.ts';
@@ -46,7 +49,7 @@ import {
 import { transition } from './transition.ts';
 import { Icon } from './UI.tsx';
 import { useImage } from './useImage.ts';
-import { usePromptDraft } from './usePromptDraft.ts';
+import { promptText, usePromptDraft } from './usePromptDraft.ts';
 import './queue.css';
 // Replies and notes are picked in place. The Markdown editor stays the only text field.
 const referenceSource = new TypeaheadDataSource<Reference>(null, 0);
@@ -55,6 +58,7 @@ type PausedDraft = {
   references?: References;
   text: string;
 };
+const noFolders = async () => [];
 function Attachment({ label, path, remove }: { label: string; path: string; remove: () => void }) {
   const [src, fail] = useImage({ cwd: '', path, thumbnail: true });
   return (
@@ -84,10 +88,14 @@ export function Composer({
   imageExpanded: boolean;
   select: (id: string, origin: Chat) => void;
 }) {
-  const { models, offline: disconnected, preferences: p } = useWorkspace();
+  const data = useWorkspace();
+  const { machines, preferences: p } = data;
   const { active, id, pending, queue, references, review } = chat;
   const { steer } = capabilitiesFor(id);
-  const offline = disconnected[providerFor(id)];
+  const machine = owningMachine(machines, id);
+  const models = machine?.models ?? data.models;
+  const offline = unavailable(data, id);
+  const remote = !!machineId(id);
   function setReferences(next?: References) {
     updateThread(id, { references: next?.length ? next : undefined });
   }
@@ -139,7 +147,7 @@ export function Composer({
     },
     [promptFocus],
   );
-  const folders = useFolderCompletion(ref);
+  const folders = useFolderCompletion(ref, remote ? noFolders : undefined);
   const mentions = useMentions(chat, draft, folders.host, ref);
   function readPrompt() {
     if (!review && isUnread(chat)) {
@@ -196,7 +204,7 @@ export function Composer({
       if (unchanged && prompt.isConnected) {
         prepareGlide(prompt, note, p.capturePlacement);
       }
-      showCapture(note);
+      showCapture(id, note);
       if (unchanged) {
         if (ref.current) {
           restore();
@@ -216,15 +224,11 @@ export function Composer({
       return;
     }
     const selected = mentions.current();
-    // Markdown encodes the editor's trailing space after an inline atom.
-    const prompt = selected.some((m) => draft.endsWith(m.label + '&#x20;'))
-      ? draft.slice(0, -6)
-      : draft;
     const text = offer
       ? offer.count
         ? 'Apply my mockup choices and address my comments.'
         : 'Address my mockup comments.'
-      : prompt.trim();
+      : promptText(draft).trim();
     if (!text) {
       return;
     }
@@ -262,7 +266,7 @@ export function Composer({
             savePromptDraft(next, '');
           }
           if (feedback) {
-            save('feedback:' + feedback.path, feedback.version);
+            save(feedbackKey(id, feedback.path), feedback.version);
             clear();
           }
           updateThread(next, { references: undefined });
@@ -302,7 +306,7 @@ export function Composer({
         return;
       }
       if (feedback) {
-        save('feedback:' + feedback.path, feedback.version);
+        save(feedbackKey(id, feedback.path), feedback.version);
         clear();
       }
     } finally {
@@ -340,6 +344,7 @@ export function Composer({
                   chat.insight?.error && chat.insight.problem ? chat.insight.problem : undefined
                 }
                 text={chat.sendError}
+                threadId={id}
               />
               {chat.insight?.problem === 'busy' && !draft && !pending && !active && (
                 <Button
@@ -433,6 +438,28 @@ export function Composer({
               )}
           </div>
         </>
+      )}
+      {machine && offline && (
+        <div className="sendIssue">
+          <div className="row">
+            <span>
+              {machine.name} is {machine.paused ? 'paused' : 'offline'}. Your draft stays here.
+            </span>
+            {!machine.paused && (
+              <Button
+                action={async () => {
+                  try {
+                    await window.gleam.machines({ id: machine.id, type: 'wake' });
+                  } catch (error) {
+                    reportError(error);
+                  }
+                }}
+              >
+                Reconnect
+              </Button>
+            )}
+          </div>
+        </div>
       )}
       <div
         className="compose"
@@ -541,6 +568,27 @@ export function Composer({
               }
               if (mentions.handleKey(e) || folders.handle(e)) {
                 return;
+              }
+              if (
+                e.key === 'ArrowUp' &&
+                !draft &&
+                !references?.length &&
+                !chat.attaching &&
+                !e.repeat &&
+                !e.nativeEvent.isComposing &&
+                !e.metaKey &&
+                !e.ctrlKey &&
+                !e.altKey &&
+                !e.shiftKey &&
+                !(e.target as Element).hasAttribute('aria-activedescendant')
+              ) {
+                const latest = queuedMessages.findLast((message) => message.editable !== false);
+                if (latest) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  attempt(changeQueued(latest, 'edit'));
+                  return;
+                }
               }
               if (
                 e.key === 'Enter' &&

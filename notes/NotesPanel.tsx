@@ -17,11 +17,14 @@ import { FilesIcon } from '@phosphor-icons/react/Files';
 import { FolderOpenIcon } from '@phosphor-icons/react/FolderOpen';
 import { NotePencilIcon } from '@phosphor-icons/react/NotePencil';
 import { TextTIcon } from '@phosphor-icons/react/TextT';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useMemo, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { machineId } from '../agent/machines.ts';
+import { fileTarget, remotePath, remoteResource } from '../src/localLinks.ts';
 import { ResizableSidebar } from '../src/ResizableSidebar.tsx';
 import { onCapture } from './capture.ts';
 import { discardDraft, getDraft, readNotes, registerSave, saveDraft, saveNotes } from './state.ts';
 import type { NoteAttachment, NoteDocument } from './types.ts';
+import { WorkspacePicker, type PickerRequest } from './WorkspacePicker.tsx';
 import './notes.css';
 
 type Editor = PersistentMarkdownEditorHandle<NoteDocument>;
@@ -45,6 +48,28 @@ export function NotesPanel(props: Props) {
 }
 
 function ThreadNotes({ onAttach, onClose, showExtensions, threadId }: Props) {
+  const remote = !!machineId(threadId);
+  const [picker, showPicker] = useState<PickerRequest>();
+  function select(method: 'pick' | 'create', content?: string) {
+    if (!remote) {
+      return method === 'pick'
+        ? window.gleam.notes('pick')
+        : window.gleam.notes('create', { content: content ?? '' });
+    }
+    // An Apollo action awaits the result. Show the picker outside that transition.
+    return new Promise<string | null>((resolve) =>
+      queueMicrotask(() =>
+        showPicker({
+          content,
+          done: (path) => {
+            showPicker(undefined);
+            resolve(path);
+          },
+          method,
+        }),
+      ),
+    );
+  }
   const [state, setState] = useState(() => readNotes(threadId));
   const { active, pinned, source } = state;
   const { pinnedCount, tabs } = groupFileTabs(state.tabs, pinned);
@@ -80,7 +105,7 @@ function ThreadNotes({ onAttach, onClose, showExtensions, threadId }: Props) {
   }
   async function pick(method: 'pick' | 'create') {
     try {
-      const chosen = await window.gleam.notes(method);
+      const chosen = await select(method);
       const paths = typeof chosen === 'string' ? [chosen] : chosen;
       if (paths?.length) {
         fail('');
@@ -144,7 +169,9 @@ function ThreadNotes({ onAttach, onClose, showExtensions, threadId }: Props) {
         [
           { icon: <FolderOpenIcon />, label: 'Open file…', value: 'pick' },
           { icon: <NotePencilIcon />, label: 'New note…', value: 'create' },
-          { label: 'Open in default editor', separatorBefore: true, value: 'open' },
+          ...(remote
+            ? []
+            : [{ label: 'Open in default editor', separatorBefore: true, value: 'open' } as const]),
         ] as const
       }
       label="Notes"
@@ -171,6 +198,7 @@ function ThreadNotes({ onAttach, onClose, showExtensions, threadId }: Props) {
         />
       </header>
       <EditorFeedback>
+        {picker && <WorkspacePicker request={picker} threadId={threadId} />}
         {failure && (
           <EditorNotice onDismiss={() => fail('')} title="Notes">
             {failure}
@@ -178,6 +206,7 @@ function ThreadNotes({ onAttach, onClose, showExtensions, threadId }: Props) {
         )}
         {active ? (
           <Note
+            copyNote={async (content) => !!(await select('create', content))}
             editor={editor}
             files={files}
             id={active}
@@ -186,6 +215,7 @@ function ThreadNotes({ onAttach, onClose, showExtensions, threadId }: Props) {
             onError={fail}
             onMode={() => update({ source: !source })}
             source={source}
+            threadId={threadId}
           />
         ) : (
           <div className="emptyNotes">
@@ -203,6 +233,7 @@ function ThreadNotes({ onAttach, onClose, showExtensions, threadId }: Props) {
 }
 
 function Note({
+  copyNote,
   editor,
   files,
   id,
@@ -210,7 +241,9 @@ function Note({
   onError,
   onMode,
   source,
+  threadId,
 }: {
+  copyNote: (content: string) => Promise<boolean>;
   editor: React.RefObject<Editor | null>;
   files: React.ReactNode;
   id: string;
@@ -218,9 +251,21 @@ function Note({
   onError: (text: string) => void;
   onMode: () => void;
   source: boolean;
+  threadId: string;
 }) {
+  const workspace = machineId(threadId) ?? '';
+  const storage = useMemo<MarkdownPersistenceAdapter<NoteDocument>>(
+    () =>
+      workspace
+        ? {
+            save: ({ content, document: { id, version } }) =>
+              window.gleam.workspaceNote(threadId, { action: 'save', content, id, version }),
+          }
+        : adapter,
+    [workspace, threadId],
+  );
   const [initial, loaded] = useState<NoteDocument | null>(null);
-  const [draft, offer] = useState(() => getDraft(id));
+  const [draft, offer] = useState(() => getDraft(id, workspace));
   const [selection, select] = useState('');
   const [error, failed] = useState('');
   const [retry, refresh] = useState(0);
@@ -236,10 +281,12 @@ function Note({
       const previous = version.current;
       reading = true;
       try {
-        const next = await window.gleam.notes('read', {
-          id,
-          version: previous,
-        });
+        const next = workspace
+          ? await window.gleam.workspaceNote(threadId, { action: 'read', id, version: previous })
+          : await window.gleam.notes('read', {
+              id,
+              version: previous,
+            });
         if (!alive || previous !== version.current) {
           return;
         }
@@ -251,9 +298,9 @@ function Note({
           editor.current.applyExternalChange(next);
         } else {
           version.current = next.version;
-          const recovery = getDraft(id);
+          const recovery = getDraft(id, workspace);
           if (recovery && matchesStorage(recovery.content, next.content)) {
-            discardDraft(id);
+            discardDraft(id, workspace);
             offer(null);
           }
           loaded(next);
@@ -286,8 +333,8 @@ function Note({
         void editor.current?.flush({ ensureNewline: true });
       }
     }
-    const unsubscribe = onCapture((next) => {
-      if (next.id === id && editor.current) {
+    const unsubscribe = onCapture((next, owner) => {
+      if (workspace === owner && next.id === id && editor.current) {
         editor.current.applyExternalChange(next);
       }
     });
@@ -306,7 +353,7 @@ function Note({
       document.removeEventListener('selectionchange', selectionChange);
       document.removeEventListener('keydown', save);
     };
-  }, [id, editor, retry, source]);
+  }, [id, editor, retry, source, workspace, threadId]);
   const modeLabel = source ? 'Document' : 'Markdown source';
   return (
     <>
@@ -325,7 +372,7 @@ function Note({
               <>
                 <Button
                   onClick={() => {
-                    discardDraft(id);
+                    discardDraft(id, workspace);
                     offer(null);
                   }}
                   variant="quiet"
@@ -335,10 +382,10 @@ function Note({
                 <Button
                   action={async () => {
                     try {
-                      if (!(await window.gleam.notes('create', { content: draft.content }))) {
+                      if (!(await copyNote(draft.content))) {
                         return;
                       }
-                      discardDraft(id);
+                      discardDraft(id, workspace);
                       offer(null);
                     } catch (error_) {
                       onError(message(error_));
@@ -366,19 +413,19 @@ function Note({
         )}
         {initial && (
           <PersistentMarkdownEditor
-            adapter={adapter}
+            adapter={storage}
             document={initial}
             mode={source ? 'Markdown' : 'Document'}
             onDocumentChange={(next) => {
               version.current = next.version;
-              const recovery = getDraft(id);
+              const recovery = getDraft(id, workspace);
               if (recovery && matchesStorage(recovery.content, next.content)) {
-                discardDraft(id);
+                discardDraft(id, workspace);
               }
             }}
             onLocalChange={(content) => {
               try {
-                saveDraft({ content, id, version: version.current });
+                saveDraft({ content, id, version: version.current }, workspace);
               } catch {
                 onError('Could not store a recovery copy.');
               }
@@ -391,7 +438,7 @@ function Note({
                 !editor.current.hasUnsavedChanges()
               ) {
                 // Includes explicitly accepting the disk version in the conflict dialog.
-                discardDraft(id);
+                discardDraft(id, workspace);
               }
             }}
             readOnly={!!draft}
@@ -405,6 +452,11 @@ function Note({
                 const target = href.startsWith('file:')
                   ? href
                   : decodeURIComponent(href.split('#')[0]);
+                if (workspace && remoteResource(href)) {
+                  const path = fileTarget(href);
+                  await navigator.clipboard.writeText(path ? remotePath(path, directory) : href);
+                  return null;
+                }
                 if (target) {
                   await window.gleam.open(target, directory);
                 }
@@ -415,7 +467,7 @@ function Note({
               return null;
             }}
             saveCopy={async (content) => {
-              if (!(await window.gleam.notes('create', { content }))) {
+              if (!(await copyNote(content))) {
                 throw new Error('Copy canceled.');
               }
             }}
@@ -435,7 +487,7 @@ function Note({
           title={modeLabel}
           variant="quiet"
         />
-        <NotePath id={id} onError={onError} />
+        <NotePath id={id} onError={onError} remote={!!workspace} />
         <Button
           disabled={!initial}
           icon={<AtIcon />}
@@ -455,7 +507,15 @@ function Note({
   );
 }
 
-function NotePath({ id, onError }: { id: string; onError: (text: string) => void }) {
+function NotePath({
+  id,
+  onError,
+  remote,
+}: {
+  id: string;
+  onError: (text: string) => void;
+  remote: boolean;
+}) {
   const [copied, mark] = useState(false);
   useEffect(() => {
     if (!copied) {
@@ -487,16 +547,21 @@ function NotePath({ id, onError }: { id: string; onError: (text: string) => void
       }}
     >
       <button
-        aria-label={'Open ' + folder}
+        aria-label={(remote ? 'Copy ' : 'Open ') + folder}
         className="noteFolder"
         onClick={async () => {
           try {
-            await window.gleam.notes('folder', { id });
+            if (remote) {
+              await navigator.clipboard.writeText(folder);
+              mark(true);
+            } else {
+              await window.gleam.notes('folder', { id });
+            }
           } catch (error) {
             onError(message(error));
           }
         }}
-        title={'Open ' + folder}
+        title={(remote ? 'Copy ' : 'Open ') + folder}
         type="button"
       >
         {pieces.at(-2) || '/'}

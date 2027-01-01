@@ -3,7 +3,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import { pipeline } from 'node:stream/promises';
 import { URL } from 'node:url';
-import { proxyChat } from './chat-channel.mjs';
+import { relayOnline, proxyChat } from './chat-channel.mjs';
 import { phone } from './phone.mjs';
 import { Registry, RequestError, maxRequestBytes, imageType, privateHeaders } from './registry.mjs';
 
@@ -127,6 +127,13 @@ export function createGleamServer({
         throw new RequestError('Unauthorized.', 401);
       }
       const scoped = db.forDevice(device);
+      const online =
+        req.url === '/v1/threads' &&
+        req.method === 'GET' &&
+        req.headers['x-gleam-context-version'] === '1' &&
+        chat === proxyChat
+          ? await relayOnline(scoped.agent)
+          : undefined;
       return await phone(
         scoped,
         req,
@@ -145,7 +152,15 @@ export function createGleamServer({
               : undefined,
           json: () => json(req),
           proxy: (item, path) => proxy(item, path, res, upstreamPort),
-          send: (status, body, type) => send(res, status, body, type),
+          send: (status, body, type) =>
+            send(
+              res,
+              status,
+              online === undefined || typeof body !== 'object'
+                ? body
+                : { ...body, relayOnline: online },
+              type,
+            ),
           async stream(sealed) {
             res.writeHead(200, { ...privateHeaders, 'content-type': 'application/x-ndjson' });
             const last = await chat(sealed, scoped.agent, (frame) => {

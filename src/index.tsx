@@ -1,13 +1,18 @@
 import { Button, Dialog, DropdownMenu, Holo, TextShimmer } from '@nkzw/design';
 import { FolderPlusIcon } from '@phosphor-icons/react/FolderPlus';
 import { XIcon } from '@phosphor-icons/react/X';
+import './machines.css';
 import { useState, useEffect, useEffectEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import { FateClient } from 'react-fate';
+import { initialIcon, machineId } from '../agent/machines.ts';
 import { flushNotes } from '../notes/state.ts';
 import { Conversation } from './Chat.tsx';
+import { ChatPicker } from './ChatPicker.tsx';
+import { DestinationMenu } from './DestinationMenu.tsx';
+import { targets, unavailable } from './destinations.ts';
 import { shareProjects } from './mobileProjects.ts';
-import { isClaude, newChatChoices, providerFor } from './models.ts';
+import { isClaude, newChatChoices } from './models.ts';
 import { Preferences } from './Preferences.tsx';
 import { adjacentChat } from './projects.ts';
 import { projectsLayout } from './ResizableSidebar.tsx';
@@ -15,6 +20,7 @@ import { shortcutFor } from './shortcuts.ts';
 import { Sidebar, Mark, ProjectDialog, blank, type Navigation } from './Sidebar.tsx';
 import {
   chooseAgents,
+  settings,
   client,
   useWindow,
   useDirectory,
@@ -49,8 +55,16 @@ const bridge = window.gleam;
 const visible = (t: Chat) => !!t && !projectFor(t)?.removed;
 function App() {
   const { change, state } = useWindow();
-  const { agents, error, loading, models, offline, preferences: p, projects } = useWorkspace();
+  const data = useWorkspace();
+  const { agents, error, loading, machines, models, preferences: p, projects } = data;
+  const [accounts, setAccounts] = useState(false);
   const threads = useDirectory();
+  const { hostname } = data;
+  useEffect(() => {
+    if (machines?.length && hostname && !p.localMachine) {
+      settings({ localMachine: { icon: initialIcon(hostname), name: hostname } });
+    }
+  }, [hostname, machines?.length, p.localMachine]);
   useEffect(() => {
     bridge.reviewAccents(p.tint, p.tintEnd);
   }, [p.tint, p.tintEnd]);
@@ -62,6 +76,8 @@ function App() {
   const [width, setWidth] = useState(innerWidth);
   const [agentMenu, setAgentMenu] = useState<{ anchor: DOMRect; project: Project }>();
   const choices = newChatChoices(models, p);
+  const [picker, setPicker] = useState(false);
+  const [recent, setRecent] = useState<Array<string>>([]);
   const [drawer, show] = useState(false);
   const [edit, setEdit] = useState<Parameters<Navigation['edit']>[0]>();
   const [dialog, setDialog] = useState<{ action: 'move' | 'delete'; chat: Chat }>();
@@ -74,6 +90,7 @@ function App() {
   const requested = threads[state.active] ?? threads[stored('active', '')];
   const active = visible(requested) ? requested : Object.values(threads).find(visible);
   const id = active?.id;
+  const activeOffline = id && unavailable(data, id);
   const { reserve, small } = projectsLayout(width, !!active?.notes);
   const sidebar = small ? drawer : state.side;
   useEffect(() => {
@@ -93,14 +110,14 @@ function App() {
     };
   }, []);
   useEffect(() => {
-    if (!id || offline[providerFor(id)]) {
+    if (!id || activeOffline) {
       return;
     }
     if (id !== state.active) {
       change({ active: id });
     }
     attempt(load(id));
-  }, [id, offline, state.active, change]);
+  }, [id, activeOffline, state.active, change]);
   async function navigate(
     threadId: string,
     origin?: Chat,
@@ -111,6 +128,9 @@ function App() {
       return;
     }
     const go = () => {
+      if (id && threadId !== id) {
+        setRecent((previous) => [id, ...previous.filter((item) => item !== id).slice(0, 49)]);
+      }
       const entry =
         jump && threads[threadId]?.mockups?.find((m) => jump === true || m.path === jump);
       if (message) {
@@ -136,14 +156,14 @@ function App() {
     if (id === threadId) {
       go();
     } else {
-      if (!offline[providerFor(threadId)]) {
+      if (!unavailable(data, threadId)) {
         attempt(load(threadId));
       }
       transition(go, 'thread');
     }
   }
   function newChat(project?: Project, origin?: Chat, lastTurnId?: string, model?: string) {
-    if (needsAgent) {
+    if (needsAgent && !machineId(project?.id) && !machineId(origin?.id)) {
       show(false);
       return;
     }
@@ -183,6 +203,17 @@ function App() {
     }
   }
   function startChat(project?: Project, anchor?: DOMRect, forceChoice = false) {
+    if (project && machines?.length && project.folders.length) {
+      const rows = targets(data, project).flatMap((g) => g.rows);
+      const preferred = rows.find((row) => row.id === p.machineDefaults?.[project.id]);
+      const row = preferred ?? (rows.length === 1 ? rows[0] : undefined);
+      if (!forceChoice && row && !row.disabled) {
+        newChat(row.project, undefined, undefined, row.model);
+        return;
+      }
+      setAgentMenu({ anchor: anchor ?? new DOMRect(innerWidth / 2, innerHeight / 2), project });
+      return;
+    }
     if (project?.folders.length && choices && (forceChoice || !p.newChatAgent)) {
       setAgentMenu({ anchor: anchor ?? new DOMRect(innerWidth / 2, innerHeight / 2), project });
     } else {
@@ -272,9 +303,9 @@ function App() {
         change({ settings: true });
         break;
       case 'search':
-        change({ side: true });
-        if (small) {
-          show(true);
+        if (!sidebar) {
+          setPicker(true);
+          break;
         }
         requestAnimationFrame(() =>
           document.querySelector<HTMLInputElement>('.threadSearch input')?.focus(),
@@ -296,27 +327,49 @@ function App() {
       data-nkzw-accent={p.tint}
       data-platform={bridge.platform}
     >
-      <i aria-hidden className="chromeEnd" data-nkzw-accent={p.tintEnd} />
-      {agentMenu && choices && (
-        <DropdownMenu
-          anchor={agentMenu.anchor}
-          label={'New chat in ' + agentMenu.project.name}
-          onClose={() => setAgentMenu(undefined)}
-        >
-          {choices.map(({ value }) => (
-            <DropdownMenu.Item
-              key={value}
-              onClick={() => {
-                setAgentMenu(undefined);
-                nav.newChat(agentMenu.project, value);
-              }}
-            >
-              {isClaude(value) ? 'New Claude chat' : 'New Codex chat'}
-            </DropdownMenu.Item>
-          ))}
-        </DropdownMenu>
+      {picker && (
+        <ChatPicker active={id} close={() => setPicker(false)} nav={nav} recent={recent} />
       )}
-      {sidebar && <Sidebar active={id ?? ''} nav={nav} reserve={reserve} />}
+      <i aria-hidden className="chromeEnd" data-nkzw-accent={p.tintEnd} />
+      {agentMenu &&
+        (machines?.length ? (
+          <DestinationMenu
+            {...agentMenu}
+            close={() => setAgentMenu(undefined)}
+            start={nav.newChat}
+          />
+        ) : (
+          choices && (
+            <DropdownMenu
+              anchor={agentMenu.anchor}
+              label={'New chat in ' + agentMenu.project.name}
+              onClose={() => setAgentMenu(undefined)}
+            >
+              {choices.map(({ value }) => (
+                <DropdownMenu.Item
+                  key={value}
+                  onClick={() => {
+                    setAgentMenu(undefined);
+                    nav.newChat(agentMenu.project, value);
+                  }}
+                >
+                  {isClaude(value) ? 'New Claude chat' : 'New Codex chat'}
+                </DropdownMenu.Item>
+              ))}
+            </DropdownMenu>
+          )
+        ))}
+      {sidebar && (
+        <Sidebar
+          accounts={() => {
+            setAccounts(true);
+            change({ settings: true });
+          }}
+          active={id ?? ''}
+          nav={nav}
+          reserve={reserve}
+        />
+      )}
       {small && drawer && (
         <button
           aria-label="Dismiss projects"
@@ -382,7 +435,15 @@ function App() {
           )}
         </div>
       )}
-      {state.settings && <Preferences close={() => change({ settings: false })} />}
+      {state.settings && (
+        <Preferences
+          accounts={accounts}
+          close={() => {
+            setAccounts(false);
+            change({ settings: false });
+          }}
+        />
+      )}
       {edit && <ProjectDialog close={() => setEdit(undefined)} created={nav.newChat} edit={edit} />}
       {dialog?.action === 'move' && (
         <Dialog
@@ -396,7 +457,9 @@ function App() {
           title="Move to project"
         >
           {available
-            .filter((p) => p !== projectFor(dialog.chat))
+            .filter(
+              (p) => p !== projectFor(dialog.chat) && machineId(p.id) === machineId(dialog.chat.id),
+            )
             .map((p) => (
               <Button
                 action={async () => {

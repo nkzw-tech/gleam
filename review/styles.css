@@ -248,3 +248,47 @@
   max-width: 100%;
   margin: 8px 0;
 }
+
+.remotePatch {
+  background: var(--nkzw-hover);
+  border-radius: var(--nkzw-radius);
+  font: 12px/1.65 var(--nkzw-mono);
+  margin: 4px 8px 8px;
+  max-width: 100%;
+  overflow: hidden;
+  padding-block: 4px;
+  text-align: left;
+}
+.remotePatch > span {
+  display: grid;
+  grid-template-columns: 5ch 3ch minmax(0, 1fr);
+  white-space: pre;
+  padding-inline-end: 8px;
+}
+.remotePatch > span > span {
+  color: var(--nkzw-muted);
+  text-align: right;
+  user-select: none;
+}
+.remotePatch > span > span + span {
+  color: var(--mark, inherit);
+  text-align: center;
+}
+.remotePatch [data-sign='+'] {
+  --mark: var(--nkzw-success);
+  background: color-mix(in srgb, var(--mark) 12%, transparent);
+}
+.remotePatch [data-sign='-'] {
+  --mark: var(--nkzw-danger);
+  background: color-mix(in srgb, var(--mark) 10%, transparent);
+}
+.remotePatch code {
+  font: inherit;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.remotePatch code span {
+  color: light-dark(var(--hls-light, currentColor), var(--hls-dark, currentColor));
+  font-style: var(--hls-light-font-style, inherit);
+  font-weight: var(--hls-light-font-weight, inherit);
+}

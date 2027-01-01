@@ -6,7 +6,7 @@ export GLEAM_SERVICE="${GLEAM_SERVICE:-$PWD/../mobile}"
 node --input-type=module <<'JS'
 import assert from "node:assert/strict";
 import {execFile} from "node:child_process";
-import {randomUUID} from "node:crypto";
+import {createHash, randomUUID} from "node:crypto";
 import {mkdir, mkdtemp, readFile, rm, writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
@@ -26,6 +26,8 @@ const thread=randomUUID();
 const branch=randomUUID();
 let branchTitle;
 const session=new ChatSession(Buffer.alloc(32,7),async()=>({}));
+const second = new ChatSession(Buffer.alloc(32,9), async()=>({}));
+second.prompts = new PromptDrafts(join(root, 'mini.sqlite'));
 session.prompts=new PromptDrafts(join(root,'prompts.sqlite'));
 const send = delta => session.receive({
   method: 'item/agentMessage/delta',
@@ -119,7 +121,8 @@ const ready = Promise.withResolvers();
 let listeners = 0;
 const server = createGleamServer({
   db, token,
-  async chat(sealed, _agent, emit) {
+  async chat(sealed, agent, emit) {
+    if (agent === 'mini') return second.handle(sealed, rpc);
     if (emit) {
       if (++listeners === 2) {
         send(' 白馬');
@@ -168,6 +171,23 @@ try {
     }), Buffer.alloc(32, 7)));
     return result;
   };
+  if (local) {
+    const device = createHash('sha256').update('g1_' + '5'.repeat(64)).digest('hex');
+    const mini = db.addAgent('mini', 'alex', 'studio');
+    mini.pairing('register', { id: device, mode: 'control' });
+    const alternate = {...directory, workspaceName: "Office", workspaceIcon: "tower", workspaceID: randomUUID(), threads: [{id: thread, title: 'On mini', project: '', updated: 1}]};
+    mini.directory(JSON.stringify({ [device]: sealDirectory(alternate, Buffer.alloc(32, 9)) }));
+    // A sleeping relay still has a valid encrypted directory on the host.
+    const forDevice = db.forDevice.bind(db);
+    let reads = 0;
+    db.forDevice = id => {
+      if (id !== device) return forDevice(id);
+      const view = forDevice(id);
+      const read = view.directory.bind(view);
+      view.directory = (...args) => ({ ...read(...args), relayOnline: ++reads !== 2 });
+      return view;
+    };
+  }
   const executable = join(root, "store");
   await run("swiftc", [
     "-swift-version", "5", "Gleam/Store/SQLite.swift", "Gleam/Store/ChatCache.swift", "Gleam/Store/GleamDatabase.swift",
@@ -226,6 +246,7 @@ try {
 } finally {
   server.close();
   session.prompts.close();
+  second.prompts.close();
   db.close();
   await rm(root, {recursive:true,force:true});
 }

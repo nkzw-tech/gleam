@@ -37,6 +37,12 @@ try {
   await page.locator('.nkzw-settings nav').getByText('Skill picker').click();
   const toggle = page.getByRole('switch', { name: 'Show $pets in the picker' });
   await page.getByRole('searchbox', { name: 'Search skills' }).fill('pets');
+  const skill = page.locator('.skillLine').filter({ has: toggle });
+  for (const colorScheme of ['light', 'dark']) {
+    await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' });
+    await skill.getByText('$pets', { exact: true }).waitFor();
+    assert(await skill.locator('strong').evaluate((el) => el.clientWidth >= el.scrollWidth));
+  }
   assert.equal(await toggle.isChecked(), false);
   await toggle.click();
   await toggle.and(page.getByRole('switch', { checked: true })).waitFor();

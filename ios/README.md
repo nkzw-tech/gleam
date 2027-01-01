@@ -111,6 +111,12 @@ For a custom web sheet, call `await window.gleam.sheet({ title: 'Forecast', rout
 
 Open **Settings → Connections** on the Mac. Scan the QR code with Camera or paste the invitation into **Connect a Mac** on the device. Compare the codes and confirm access on the Mac. See [pairing and revocation](../mobile/README.md#pair-another-device).
 
+Repeat pairing for each Mac that should work independently. Chats shows all paired workspaces together. Use the filter in the search field to focus on one. Each session uses its own bearer token, message key and database, including when the same host serves multiple agents. Only the destination relay and its host need to be reachable for a direct chat.
+
+Adding a pairing keeps the current app library. Choose **Settings → Connected Mac → Use apps from** to switch the library and widgets. When you add a preview to a different library, tap **Use apps from** to switch to it. Forwarded previews install in the forwarding Mac’s library. **Chat with app** uses the original remote thread.
+
+If you paired a Mac directly and also forwarded it, updated relays identify it as one workspace. New navigation prefers the direct route and can use the forwarded route if the direct relay is unavailable. Existing chats, drafts and messages in flight keep their original connection. Older relays without a workspace identity stay separate until updated.
+
 ## Original development team
 
 Set up the host first. Use Xcode with an iPhone in Developer Mode, an Apple development team and a matching provisioning profile. From this directory run the following with your signing team and device identifier.
@@ -135,7 +141,7 @@ xcrun devicectl device install app --device "$device" \
   "$build/Build/Products/Release-iphoneos/Gleam.app"
 ```
 
-This skips pairing and leaves the app closed. If wireless installation fails, unlock the phone, check `xcrun devicectl list devices` and retry just the install command. If the catalog loads but chats stall, check the Mac relay and its connection to Codex. Use `gleam relay status` for a CLI-managed relay. Run only one relay per host.
+This skips pairing and leaves the app closed. If wireless installation fails, unlock the phone, check `xcrun devicectl list devices` and retry just the install command. If the catalog loads but chats stall, check the Mac relay and its connection to Codex. Use `gleam relay status` for a CLI-managed relay. Run only one relay per host and agent ID.
 
 ## Navigation
 

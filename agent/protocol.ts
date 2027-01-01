@@ -197,6 +197,7 @@ export type Skill = {
   plugin?: string;
   source: 'gleam' | 'user' | 'repo' | 'system' | 'admin' | 'plugin';
 };
+export type Upload = { id: string; name: string; size: number };
 export type Send = ID &
   Folders & {
     app?: { id: string; revision?: string };
@@ -212,6 +213,7 @@ export type Send = ID &
     skills?: Array<{ name: string; path: string }>;
     text: string;
     turnId?: string;
+    uploads?: Array<Upload>;
   };
 export type QueuedMessage = {
   clientId: string;

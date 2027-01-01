@@ -84,7 +84,12 @@ export class AppServer {
     clearTimeout(request.timer);
     this.pending.delete(message.id);
     if (message.error) {
-      request.reject(new Error(message.error.message ?? 'Codex request failed'));
+      request.reject(
+        Object.assign(
+          new Error(message.error.message ?? 'Codex request failed', { cause: 'rpc-rejected' }),
+          { code: message.error.code },
+        ),
+      );
     } else {
       request.resolve(message.result);
     }

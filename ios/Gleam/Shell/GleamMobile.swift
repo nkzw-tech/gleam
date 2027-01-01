@@ -10,8 +10,9 @@ struct GleamMobile: App {
 
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("gleam.bottomAccent") private var accent = GleamAccent.purple
-    @State private var store = GleamStore()
+    @State private var store = Pairing.makeStore()
 
+    @State private var pairingRevision = 0
     private struct Invitation: Identifiable { let id: URL }
     @State private var invitation: Invitation?
     @ViewBuilder var root: some View {
@@ -29,7 +30,7 @@ struct GleamMobile: App {
                 root
                 #endif
             }
-                .id(ObjectIdentifier(store))
+                .id(pairingRevision)
                 .task(id: index) {
                     do { try await WidgetPublisher.shared.sync(index) }
                     catch { print("Widget sync failed", error) }
@@ -57,19 +58,22 @@ struct GleamMobile: App {
                 .sheet(item: $invitation) { ConnectMac(link: $0.id) }
                 .onReceive(NotificationCenter.default.publisher(for:Pairing.changed)) { _ in
                     invitation = nil
-                    store=GleamStore()
+                    store = Pairing.makeStore(reusing: store)
+                    pairingRevision += 1
                 }
                 .modifier(AccessModifier(store:store))
                 .environment(store)
                 .tint(accent.color)
-                .task {
+                .task(id: pairingRevision) {
                     // Cache the picker before going offline, independently of the catalog.
-                    if Pairing.messagingKey != nil { await store.loadThreads() }
+                    await store.forEachSession { session in
+                        if session.api.messagingKey != nil { await session.loadThreads() }
+                    }
                 }
-                .task(id: scenePhase) {
+                .task(id: scenePhase == .active ? pairingRevision : nil) {
                     guard scenePhase == .active else { return }
                     while !Task.isCancelled {
-                        await store.refresh()
+                        await store.forEachSession { await $0.refresh() }
                         await store.refreshWidgets()
                         do { try await Task.sleep(for: .seconds(45)) } catch { return }
                     }
@@ -78,22 +82,22 @@ struct GleamMobile: App {
                     if phase == .background { InboxAlerts.schedule() }
                 }
                 .alert("Couldn’t update Gleam", isPresented: Binding(
-                    get: { store.operationError != nil },
-                    set: { if !$0 { store.operationError = nil } }
+                    get: { store.sessions.contains { $0.operationError != nil } },
+                    set: { if !$0 { store.sessions.forEach { $0.operationError = nil } } }
                 )) { Button("OK", role: .cancel) {} } message: {
-                    Text(store.operationError ?? "")
+                    Text(store.sessions.compactMap(\.operationError).first ?? "")
                 }
                 .alert("Couldn’t save changes", isPresented: Binding(
-                    get: { store.storageError != nil },
-                    set: { if !$0 { store.storageError = nil } }
+                    get: { store.sessions.contains { $0.storageError != nil } },
+                    set: { if !$0 { store.sessions.forEach { $0.storageError = nil } } }
                 )) {
                     Button("OK", role: .cancel) {}
                 } message: {
-                    Text(store.storageError ?? "")
+                    Text(store.sessions.compactMap(\.storageError).first ?? "")
                 }
         }
         .backgroundTask(.appRefresh(InboxAlerts.identifier)) {
-            if await InboxAlerts.enabled { await store.refresh(background: true) }
+            if await InboxAlerts.enabled { await store.forEachSession { await $0.refresh(background: true) } }
             else if UserDefaults.standard.bool(forKey: "gleam.activityPlaced") { await store.loadThreads() }
             await store.refreshWidgets()
             // A background launch may have no active window to publish the new index.

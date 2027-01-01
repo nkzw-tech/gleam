@@ -1,3 +1,4 @@
+import { machineId } from '../agent/machines.ts';
 import type { NoteAttachment } from '../notes/types.ts';
 import { reviewTitle } from './artifacts.ts';
 
@@ -7,6 +8,7 @@ export type Reference = {
   label: string;
   note?: NoteAttachment;
   text?: string;
+  upload?: import('../agent/protocol.ts').Upload;
 };
 export type References = ReadonlyArray<Reference>;
 
@@ -32,8 +34,38 @@ export function fileReference(path: string): Reference {
     : { id, label, text: 'Local file: ' + JSON.stringify(path) };
 }
 
+export async function stageFiles(
+  thread: string,
+  files: Array<File>,
+  bridge: Pick<
+    import('../electron/bridge.ts').Gleam,
+    'workspaceUpload' | 'attachmentPath'
+  > = window.gleam,
+) {
+  if (!machineId(thread)) {
+    return Promise.allSettled(
+      files.map(async (file) => fileReference(await bridge.attachmentPath(file))),
+    );
+  }
+  // Each file already sends several chunks in parallel. Staging files
+  // in order bounds SSH pressure and avoids racing identical manifests.
+  const results: Array<PromiseSettledResult<Reference>> = [];
+  for (const file of files) {
+    try {
+      const { path, upload } = await bridge.workspaceUpload(thread, file);
+      results.push({
+        status: 'fulfilled',
+        value: { ...fileReference(path), text: undefined, upload },
+      });
+    } catch (error) {
+      results.push({ reason: error, status: 'rejected' });
+    }
+  }
+  return results;
+}
+
 export function imagePaths(references?: References) {
-  return references?.flatMap((r) => (r.image ? [r.image] : []));
+  return references?.flatMap((r) => (r.image && !r.upload ? [r.image] : []));
 }
 
 export function noteReference(note: NoteAttachment): Reference {

@@ -47,7 +47,7 @@ Use the same host and Mac relay for all your iPhones and iPads. Run `gleam insta
 
 Pair only your own devices. Even a read-only pairing can see your private conversations. Separate family accounts and invitations are still in development.
 
-During installation, Xcode provisions the app directly. Choose **Read only** or **Use my Codex settings** on the Mac. A noninteractive first install defaults to read only. Pass `--mode control` to grant control explicitly. Subsequent installs reuse the same pairing for the same device and bundle.
+During installation, Xcode provisions the app directly. Choose **Read only** or **Allow control** on the Mac. A noninteractive first install defaults to read only. Pass `--mode control` to grant control explicitly. Subsequent installs reuse the same pairing for the same device and bundle.
 
 If Gleam is already installed, open **Settings → Connections → Pair device** on the Mac or run `gleam pair` in a terminal.
 
@@ -68,7 +68,28 @@ gleam unpair <id>
 
 Disconnecting blocks new commands locally. If the catalog is offline, retry the disconnect when it reconnects to invalidate its token. Disconnecting cannot recall an action already handed to Codex or erase downloaded data on the phone.
 
-To switch between Macs, pair each with a distinct HTTPS origin and select it in the phone’s settings. Each host has its own catalog, drafts and relay. Only one is active on the phone at a time.
+### Connect another Mac directly
+
+Each Mac can run a relay and pair directly with your phone. The selected Mac and its host need to be online. Your first Mac can sleep. Each machine uses its own Codex and Claude accounts, files, drafts and device permissions.
+
+For independent private gateways, pair each Mac at its own HTTPS origin. For one shared Void host, update the CLI on both Macs and redeploy the host from the original Mac with `gleam setup --host`. If the project uses Cloudflare Access, run `gleam login --origin https://your-host.example` on the new Mac first.
+
+On the original Mac, replace `studio` with a unique machine name and the SSH alias with your trusted destination. The pipe carries a private relay credential. Keep it out of logs and messages.
+
+```sh
+gleam relay register studio | ssh studio gleam relay join
+```
+
+On the new Mac, run these commands from the account that owns the checkouts. Use `gleam relay` in the foreground instead of `gleam relay install` if you prefer.
+
+```sh
+gleam relay install
+gleam pair
+```
+
+Compare the codes and approve on the new Mac. Gleam recognizes the same machine across direct and forwarded connections. It prefers the direct relay and can use an available forwarded connection when the direct relay goes offline. Existing drafts and pending sends stay on their original connection. Update both relays and the phone so they can identify matching workspaces.
+
+**Add to Apps** saves the displayed HTML revision in the active connection’s private library. A directly paired Mac can publish chat previews to its own library even while the original Mac sleeps. Forwarded previews go into the forwarding Mac’s library. **Chat with app** routes follow-ups to the source thread. Keep managing the host and publishing general app bundles from the original Mac.
 
 ## Signing and updates
 

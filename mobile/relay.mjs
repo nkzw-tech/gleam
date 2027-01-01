@@ -2,13 +2,15 @@
 import { execFile, spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, hostname } from 'node:os';
 import { basename, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import WebSocket from 'ws';
+import { MachineHub, workspaceIdentity } from '../agent/machineHub.ts';
+import { initialIcon, machineId } from '../agent/machines.ts';
 import { RepositoryTracker } from '../agent/repositories.ts';
-import { dynamicTools, toolGuide } from '../agent/tools.ts';
+import { dynamicTools, titleGuide, toolGuide } from '../agent/tools.ts';
 import { createDirectory } from '../agent/workspace.ts';
 import { Blockers } from '../codex/blockers.ts';
 import { observeDelivery, transitionDelivery } from '../codex/delivery.ts';
@@ -18,7 +20,7 @@ import { compatibility } from '../codex/reliability.ts';
 import { readReviewPage, ReviewIndex } from '../codex/reviewIndex.ts';
 import { exchange } from './app-data.mjs';
 import { ChatSession, desktop, listedClaude } from './chat.mjs';
-import { claudeSocket, connectClaude } from './claude-channel.mjs';
+import { claudeSocket, connectClaude, startMachineClaude } from './claude-channel.mjs';
 import { active } from './devices.mjs';
 import {
   conversationDirectory,
@@ -28,9 +30,10 @@ import {
   readCommand,
   sealDirectory,
 } from './messages.mjs';
-import { currentAgent } from './registry.mjs';
+import { currentAgent, personalRelay } from './registry.mjs';
 import { Routes } from './routes.mjs';
 import { receiveUpload, resolveUploads } from './uploads.mjs';
+import { deliverRemote, phoneMachines } from './workspacePhone.mjs';
 
 // Queued phone messages may reach Codex without a desktop skill list or a
 // global skill install. Reference the guide shipped with this relay.
@@ -191,8 +194,8 @@ function claudeModels(call) {
   });
 }
 
-/** @param {import('./routes.mjs').Routes} routes @param {import("./contracts.ts").Delivery} event @param {import('./contracts.ts').RPC} rpc @param {Buffer|null|undefined} key @param {ChatSession['claude']} [claude] @param {ReviewIndex} [reviews] @param {RepositoryTracker} [tracker] */
-export async function deliver(routes, event, rpc, key, claude, reviews, tracker) {
+/** @param {import('./routes.mjs').Routes} routes @param {import("./contracts.ts").Delivery} event @param {import('./contracts.ts').RPC} rpc @param {Buffer|null|undefined} key @param {ChatSession['claude']} [claude] @param {ReviewIndex} [reviews] @param {RepositoryTracker} [tracker] @param {import('./workspacePhone.mjs').Hub} [hub] @param {ChatSession['titles']} [titles] */
+export async function deliver(routes, event, rpc, key, claude, reviews, tracker, hub, titles) {
   if (!event.sealed || !key) {
     return;
   }
@@ -208,6 +211,9 @@ export async function deliver(routes, event, rpc, key, claude, reviews, tracker)
   }
   const state =
     event.state === 'queued' ? transitionDelivery(previousState, 'queued') : previousState;
+  if (machineId(threadId.replace(/^new:/, ''))) {
+    return deliverRemote(hub, routes, receipt, command, state, { home: routes.home, key });
+  }
   // Only an explicit refusal permits a retry. A timeout or disconnect
   // leaves a claimed receipt in flight until Codex echoes its client ID.
   let claimed = false;
@@ -320,7 +326,7 @@ export async function deliver(routes, event, rpc, key, claude, reviews, tracker)
       runner || creatingApp
         ? [root]
         : unassigned
-          ? [currentAgent() === 'primary' ? homedir() : root]
+          ? [personalRelay() ? homedir() : root]
           : (project?.roots.map((r) => r.path) ?? []);
     if (useClaude && claude) {
       const chat = await claude('create', {
@@ -345,7 +351,8 @@ export async function deliver(routes, event, rpc, key, claude, reviews, tracker)
       tracker?.bind(thread.id, roots);
       await tracker?.track(thread.id, 'begin');
       claim(thread.id);
-      await rpc('turn/start', {
+      const suggest = titles && !thread.name && !creatingApp && command.text?.trim();
+      const started = await rpc('turn/start', {
         ...choice,
         ...tier,
         additionalContext: {
@@ -355,6 +362,7 @@ export async function deliver(routes, event, rpc, key, claude, reviews, tracker)
               'Sent from Gleam on iPhone. Use the Gleam skill for Home Screen widgets and mini apps.',
               visualGuide && 'For small charts and interactive examples use ' + visualGuide,
               toolGuide,
+              suggest && titleGuide,
             ]
               .filter(Boolean)
               .join(' '),
@@ -371,7 +379,15 @@ export async function deliver(routes, event, rpc, key, claude, reviews, tracker)
         routes.speed(thread.id, choice.model, fast);
       }
       routes.record(receipt, 'started');
-      if (!thread.name) {
+      if (suggest && titles && started?.turn?.id) {
+        titles.start(
+          thread.id,
+          started.turn.id,
+          async () =>
+            !!(await rpc('thread/read', { includeTurns: false, threadId: thread.id })).thread.name,
+          (name) => rpc('thread/name/set', { name, threadId: thread.id }),
+        );
+      } else if (!thread.name) {
         const title =
           creatingApp?.replace(/^./, (/** @type {string} */ c) => c.toUpperCase()) ||
           command.text?.trim().split('\n')[0] ||
@@ -525,7 +541,7 @@ export async function deliver(routes, event, rpc, key, claude, reviews, tracker)
 /** @param {ChatSession|null} session */
 async function daemon(session) {
   if (
-    currentAgent() !== 'primary' &&
+    !personalRelay() &&
     (!process.env.CODEX_HOME ||
       process.env.CODEX_HOME === join(homedir(), '.codex') ||
       !process.env.GLEAM_APPS_HOME)
@@ -549,18 +565,33 @@ export function watch(channel, routes, open = daemon, key, localHost = false) {
   if (!primary) {
     key = randomBytes(32);
   }
+  const workspaceID =
+    personalRelay() &&
+    open === daemon &&
+    !process.env.GLEAM_RUNNER_ROOT &&
+    !process.env.GLEAM_TEST &&
+    (!process.env.CODEX_HOME || process.env.CODEX_HOME === join(homedir(), '.codex')) &&
+    (!process.env.GLEAM_RELAY_HOME || localHost)
+      ? workspaceIdentity()
+      : workspaceIdentity(routes.home);
+  // The gateway hostname may belong to a different computer. Keep the
+  // workspace label inside the encrypted directory, separate from routing.
+  const device = primary ? hostname().replace(/\.local$/i, '') : currentAgent();
+  let workspace = routes.workspaceLabel(workspaceID) ?? { icon: initialIcon(device), name: device };
   const phones = () => active(routes.home);
   const session = key
-    ? new ChatSession(key, primary && open === daemon ? undefined : async () => ({}))
+    ? new ChatSession(key, personalRelay() && open === daemon ? undefined : async () => ({}))
     : null;
   let claudeProfile = '';
+  /** @type {MachineHub|undefined} */
+  let hub;
   /** @type {ReturnType<typeof connectClaude> | undefined} */
   let host;
   if (session) {
     // A paired Mac shares its local cache with Electron. Isolate other agents
     // and test fixtures in their own profiles.
     const desktopProfile =
-      primary &&
+      personalRelay() &&
       open === daemon &&
       process.platform === 'darwin' &&
       !process.env.GLEAM_RUNNER_ROOT &&
@@ -577,6 +608,16 @@ export function watch(channel, routes, open = daemon, key, localHost = false) {
       process.env.GLEAM_RUNNER_CLAUDE === routes.home
     ) {
       claudeProfile = routes.home;
+    }
+    if (primary && desktopProfile && claudeProfile) {
+      hub = new MachineHub(
+        claudeProfile,
+        (event) => session.workspaceEvent(event),
+        () => session.changed?.(),
+        true,
+      );
+      session.hub = hub;
+      hub.start();
     }
     session.toolScope = (thread, clientId) => {
       return {
@@ -625,7 +666,7 @@ export function watch(channel, routes, open = daemon, key, localHost = false) {
   const offline = {
     close() {},
     get closed() {
-      return !session?.claude || Date.now() >= retryAt;
+      return (!session?.claude && !hub?.views().length) || Date.now() >= retryAt;
     },
     /** @param {string} method */
     async rpc(method) {
@@ -644,7 +685,7 @@ export function watch(channel, routes, open = daemon, key, localHost = false) {
       return clientForRelay();
     }
     connection = open(session).catch((error) => {
-      if (session?.claude) {
+      if (session?.claude || hub?.views().length) {
         retryAt = Date.now() + 12_000;
         return offline;
       }
@@ -709,14 +750,28 @@ export function watch(channel, routes, open = daemon, key, localHost = false) {
       setTimeout(directory, 100);
     }
   }
-  // Only attach to an already-running desktop host, on the paired primary Mac.
-  // Never launch a provider or enumerate a local profile on the phone's behalf.
+  // Preserve desktop-only attachment on the original Mac. An explicitly
+  // joined machine may have no desktop process to start its local host.
+  let nextLaunch = 0;
+  let staleSocket = false;
   /** @returns {Promise<import('../agent/protocol.ts').Thread[]>} */
-  async function claudeThreads() {
+  async function claudeThreads(enabled = true) {
     if (!session || !claudeProfile || lifetime.signal.aborted) {
       return [];
     }
-    if (!host && existsSync(claudeSocket(claudeProfile))) {
+    if (
+      !host &&
+      enabled &&
+      !primary &&
+      personalRelay() &&
+      nextLaunch <= Date.now() &&
+      (staleSocket || !existsSync(claudeSocket(claudeProfile))) &&
+      phones().length
+    ) {
+      nextLaunch = Date.now() + 60_000;
+      await startMachineClaude(claudeProfile, lifetime.signal);
+    }
+    if (!host && !lifetime.signal.aborted && existsSync(claudeSocket(claudeProfile))) {
       host = connectClaude(
         claudeProfile,
         (event) => session.receiveClaude(event),
@@ -735,8 +790,14 @@ export function watch(channel, routes, open = daemon, key, localHost = false) {
           session.updates.signal();
         },
       );
-      await host.ready;
-      session.claude = host?.call;
+      try {
+        await host.ready;
+        staleSocket = false;
+        session.claude = host?.call;
+      } catch (error) {
+        staleSocket = true;
+        throw error;
+      }
     }
     return session.claude ? (await session.claude('list', {})).threads : [];
   }
@@ -751,9 +812,11 @@ export function watch(channel, routes, open = daemon, key, localHost = false) {
     updating = true;
     let client;
     try {
-      const claude = await claudeThreads().catch(() => []);
+      hub?.reload();
+      const companion =
+        personalRelay() && open === daemon ? await desktop({ directory: true }) : {};
+      const claude = await claudeThreads(companion.enabled?.claude).catch(() => []);
       client = await clientForRelay();
-      const companion = primary && open === daemon ? await desktop({ directory: true }) : {};
       if (companion.revision != null) {
         void watchDesktop(companion.revision);
       }
@@ -761,7 +824,7 @@ export function watch(channel, routes, open = daemon, key, localHost = false) {
         client.rpc,
         routes,
         companion.projects,
-        companion.threads,
+        companion.threads?.filter((t) => !machineId(t.id)),
         claude,
         session?.repositories,
       );
@@ -844,8 +907,29 @@ export function watch(channel, routes, open = daemon, key, localHost = false) {
         session?.updates.signal(id);
       }
       previousWaiting = waiting;
-      projection.replace(listed.projects, listed.threads, requests);
-      const threads = { ...listed, ...projection.read() };
+      const remote = phoneMachines(hub?.views() ?? []);
+      session?.shareReviews(remote.threads, companion.threads);
+      if (remote.machines.length) {
+        Object.assign(listed, { machines: remote.machines });
+      }
+      projection.replace(
+        [...listed.projects, ...remote.projects],
+        [...listed.threads, ...remote.threads],
+        [...requests, ...remote.requests],
+      );
+      if (
+        companion.workspace?.name &&
+        (companion.workspace.name !== workspace.name || companion.workspace.icon !== workspace.icon)
+      ) {
+        workspace = routes.workspaceLabel(workspaceID, companion.workspace) ?? workspace;
+      }
+      const threads = {
+        ...listed,
+        ...projection.read(),
+        workspaceIcon: workspace.icon,
+        workspaceID,
+        workspaceName: workspace.name,
+      };
       const paired = phones();
       const signature = JSON.stringify([threads, paired.map((d) => d.id)]);
       if (signature !== previous) {
@@ -929,7 +1013,13 @@ export function watch(channel, routes, open = daemon, key, localHost = false) {
             session?.claude,
             session?.reviews,
             session?.repositories,
+            hub,
+            session?.titles,
           );
+          if (!state && destination && machineId(String(destination).replace(/^new:/, ''))) {
+            // Never let another prompt overtake a pending send on the same workspace thread.
+            blocked.add(destination);
+          }
           if (state && event.sealed && session?.prompts) {
             const command = readCommand(event, sender, routes.agent);
             if (command.draftTokens) {
@@ -1022,6 +1112,7 @@ export function watch(channel, routes, open = daemon, key, localHost = false) {
   });
   lines.on('close', () => {
     lifetime.abort();
+    hub?.close();
     session?.reviews?.close();
     reviewReader?.close();
     session?.prompts?.close();

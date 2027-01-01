@@ -16,6 +16,18 @@ struct GleamServer: Sendable {
     }()
     let origin: URL?
     let token: String
+    let messagingKey: Data?
+    let agent: String
+
+    init(origin: URL?, token: String, messagingKey: Data? = nil, agent: String = "primary") {
+        self.origin = origin
+        self.token = token
+        self.messagingKey = messagingKey
+        self.agent = agent
+    }
+
+    var namespace: String { GleamContext.namespace(origin, agent: agent) }
+    var name: String { agent == "primary" ? origin?.host ?? "Mac" : agent }
 
     func request(
         _ item: GleamApp?, _ leaf: String, method: String = "GET",
@@ -42,7 +54,7 @@ struct GleamServer: Sendable {
         request.setValue("1", forHTTPHeaderField: "X-Gleam-Context-Version")
         request.httpMethod = method
         #if os(iOS)
-        request.setValue(accessToken ?? Access.token(for:url),forHTTPHeaderField:"CF-Access-Token")
+        request.setValue(accessToken ?? (Access.matches(url, origin) ? Access.saved(origin) : nil),forHTTPHeaderField:"CF-Access-Token")
         #endif
         if let body {
             request.httpBody = body

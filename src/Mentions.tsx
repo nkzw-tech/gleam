@@ -17,6 +17,7 @@ import {
   type KeyboardEvent,
   type RefObject,
 } from 'react';
+import { machineId } from '../agent/machines.ts';
 import type { Mention, Skill } from '../agent/protocol.ts';
 import { readNotes } from '../notes/state.ts';
 import { isClaude } from './models.ts';
@@ -234,7 +235,7 @@ export function useMentions(
         );
       };
       if (prefix[0] === '$') {
-        if (isClaude(t.id)) {
+        if (machineId(t.id) || isClaude(t.id)) {
           publish([]);
           return;
         }
@@ -263,6 +264,7 @@ export function useMentions(
       for (const thread of Object.values(list)) {
         if (
           thread.id !== t.id &&
+          machineId(thread.id) === machineId(t.id) &&
           matches(thread.title) &&
           (project ? projectFor(thread)?.id === project : thread.cwd === t.cwd) &&
           readChat(thread.id)?.items.some((i) => i.type === 'assistant' && i.phase !== 'commentary')
@@ -288,7 +290,7 @@ export function useMentions(
         }
       }
       publish(rows);
-      if (q || !rows.length) {
+      if (!machineId(t.id) && (q || !rows.length)) {
         timer = setTimeout(() => {
           if (request !== generation.current) {
             return;

@@ -9,6 +9,7 @@ export type ToolScope = {
   references?: Array<string>;
   reviews?: Send['reviews'];
   root?: string;
+  setTitle?: (title: string) => boolean | Promise<boolean>;
 };
 const string = { type: 'string' };
 function tool(
@@ -23,7 +24,58 @@ function tool(
     name,
   };
 }
+export const titleGuide =
+  'On this first turn, call the Gleam set_title tool once alongside your first actions. Give the chat a concise 2–5 word sentence-case title describing the user’s intent. Omit secrets and personal details. Do not mention the title in your reply.';
+
+// Only the owner of a new Codex turn can issue a title grant. The tool
+// accepts no target, and the grant expires on rename, completion or disconnect.
+export class FirstTitles {
+  private pending = new Map<
+    string,
+    { named: () => Promise<boolean>; turn: string; write: (title: string) => Promise<void> }
+  >();
+  start(
+    thread: string,
+    turn: string,
+    named: () => Promise<boolean>,
+    write: (title: string) => Promise<void>,
+  ) {
+    this.pending.set(thread, { named, turn, write });
+  }
+  cancel(thread: string, turn?: string) {
+    if (!turn || this.pending.get(thread)?.turn === turn) {
+      this.pending.delete(thread);
+    }
+  }
+  clear() {
+    this.pending.clear();
+  }
+  forTurn(thread: string, turn: string): ToolScope['setTitle'] {
+    const entry = this.pending.get(thread);
+    if (!entry || entry.turn !== turn) {
+      return;
+    }
+    return async (title) => {
+      if (
+        this.pending.get(thread) !== entry ||
+        (await entry.named()) ||
+        this.pending.get(thread) !== entry
+      ) {
+        return false;
+      }
+      this.pending.delete(thread);
+      await entry.write(title);
+      return true;
+    };
+  }
+}
+
 export const tools = [
+  tool(
+    'set_title',
+    'Suggest a short plain-text chat title only when explicitly instructed on the first turn.',
+    { title: string },
+  ),
   tool(
     'environment',
     'Get the current Gleam device, local review directory and presentation constraints.',
@@ -139,6 +191,18 @@ export async function runTool(scope: ToolScope, name: string, input: unknown) {
   >;
   const { reviews = [], root } = scope;
   switch (name) {
+    case 'set_title': {
+      if (!validTitle(title) || title.length > 72 || /[<>*`\p{Cc}]/u.test(title)) {
+        return failure('Use a short plain-text title.');
+      }
+      try {
+        return result({
+          updated: (await scope.setTitle?.(title.trim().replaceAll(/\s+/g, ' '))) ?? false,
+        });
+      } catch {
+        return result({ updated: false });
+      }
+    }
     case 'environment':
       return result({
         delivery: root

@@ -3,12 +3,27 @@ import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { localId, machineId, machineIcons } from '../agent/machines.ts';
 import { transitionDelivery } from '../codex/delivery.ts';
 import { validID, agentHome, currentAgent } from './registry.mjs';
 
 /** @typedef {import('../codex/delivery.ts').DeliveryState} DeliveryState */
 
 const threadId = /^(?:claude:)?[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
+// A forwarded app keeps the full route. Never resolve its source against the gateway.
+/** @param {string} thread */
+export function validAppThread(thread) {
+  const owner = machineId(thread);
+  if (!owner) {
+    return threadId.test(thread);
+  }
+  const local = localId(owner, thread);
+  return (
+    threadId.test(owner) &&
+    threadId.test(local) &&
+    thread.startsWith('claude:') === local.startsWith('claude:')
+  );
+}
 const hash = /^[0-9a-f]{64}$/;
 export class Routes {
   constructor(dir = process.env.GLEAM_RELAY_HOME || join(homedir(), '.gleam-mobile')) {
@@ -30,6 +45,9 @@ export class Routes {
       CREATE TABLE IF NOT EXISTS app_inputs (
         client_id TEXT PRIMARY KEY, thread TEXT NOT NULL, id TEXT NOT NULL, revision TEXT NOT NULL
       ) STRICT;
+      CREATE TABLE IF NOT EXISTS workspace_labels (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, icon TEXT NOT NULL
+      ) STRICT;
       CREATE TABLE IF NOT EXISTS fast_models (
         thread TEXT PRIMARY KEY, model TEXT NOT NULL
       ) STRICT;
@@ -43,12 +61,25 @@ export class Routes {
       !['web', 'native'].includes(kind) ||
       !validID.test(id) ||
       !hash.test(revision) ||
-      !threadId.test(thread)
+      !validAppThread(thread)
     ) {
       return false;
     }
     this.db.prepare('INSERT OR IGNORE INTO routes VALUES(?,?,?)').run(id, revision, thread);
     return true;
+  }
+  // The paired phone can reconnect before Electron starts.
+  /** @param {string} id @param {import('./chat.mjs').Companion['workspace']} [label] */
+  workspaceLabel(id, label) {
+    if (label?.name && machineIcons.includes(label.icon)) {
+      this.db
+        .prepare('INSERT OR REPLACE INTO workspace_labels VALUES(?,?,?)')
+        .run(id, label.name, label.icon);
+      return label;
+    }
+    const row = this.db.prepare('SELECT name,icon FROM workspace_labels WHERE id=?').get(id);
+    const icon = machineIcons.find((value) => value === row?.icon);
+    return row && icon ? { icon, name: String(row.name) } : undefined;
   }
   // thread/list omits service tier. Keep the last confirmed priority model.
   fastModels() {
@@ -125,7 +156,10 @@ export class Routes {
   }
   /** @param {string} receipt @param {string} thread @param {string} [app] */
   bind(receipt, thread, app) {
-    if (!hash.test(receipt) || !threadId.test(thread)) {
+    if (
+      !hash.test(receipt) ||
+      (!threadId.test(thread) && !(app === undefined && machineId(thread)))
+    ) {
       throw Error('Invalid conversation.');
     }
     if (app !== undefined && !validID.test(app)) {

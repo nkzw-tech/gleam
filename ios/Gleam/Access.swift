@@ -50,40 +50,47 @@ enum Access {
 
     static func challenged(_ response: HTTPURLResponse) -> Bool {
         guard response.value(forHTTPHeaderField:"X-Gleam-App-Response") == nil,
-              let url = response.url, let origin = Pairing.server, matches(url, origin) else {return false}
+              let url = response.url else {return false}
         let location = response.value(forHTTPHeaderField:"Location").flatMap { URL(string:$0,relativeTo:url) }
         let redirect = (300..<400).contains(response.statusCode) &&
             location?.path.hasPrefix("/cdn-cgi/access/login/") == true
-        guard redirect || response.statusCode == 403 else { return false }
-        NotificationCenter.default.post(name:required,object:nil)
+        guard redirect || response.statusCode == 403,
+              let origin = Pairing.matchedOrigin(for: url) else { return false }
+        NotificationCenter.default.post(name: required, object: origin)
         return true
     }
 }
 
 struct AccessModifier: ViewModifier {
     let store: GleamStore
-    @State private var required = false
+    @State private var required: URL?
     @State private var show = false
 
     func body(content: Content) -> some View {
         content.safeAreaInset(edge:.top,spacing:0) {
-            if required {
+            if required != nil {
                 Button("Sign in to Cloudflare Access", systemImage:"lock") { show = true }
                     .buttonStyle(.glass).padding(.vertical,8)
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for:Access.required).receive(on:RunLoop.main)) { _ in required = true }
+        .onReceive(NotificationCenter.default.publisher(for:Access.required).receive(on:RunLoop.main)) { note in
+            if required == nil { required = note.object as? URL }
+        }
         .sheet(isPresented:$show) {
             NavigationStack {
-                AccessBrowser(api:store.api) {
-                    required = false
+                let session = store.sessions.first { $0.api.origin == required } ?? store
+                AccessBrowser(api: session.api) {
+                    required = nil
                     show = false
                     Task {
-                        await store.refresh()
-                        if Pairing.messagingKey != nil { await store.loadThreads() }
+                        await store.forEachSession { target in
+                            guard target.api.origin == session.api.origin else { return }
+                            await target.refresh()
+                            if target.api.messagingKey != nil { await target.loadThreads() }
+                        }
                     }
                 }
-                .navigationTitle(Pairing.server?.host ?? "Cloudflare Access")
+                .navigationTitle(session.api.origin?.host ?? "Cloudflare Access")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement:.cancellationAction) { Button("Cancel") { show = false } } }
             }

@@ -251,7 +251,7 @@ void test('personal libraries, deliveries and shared installs enforce membership
   assert.throws(() => db.acknowledge(two.receipt, 'started'));
   other.directory(JSON.stringify({ [device]: 'second' }));
   db.directory(JSON.stringify({ [device]: 'first' }));
-  assert.deepEqual(await (await read('threads')).json(), { sealed: 'second' });
+  assert.deepEqual(await (await read('threads')).json(), { relayOnline: false, sealed: 'second' });
   other.archive(second.id, second.revision, true);
   assert.equal(db.catalog().items.length, 1);
   assert.equal((await (await read('catalog')).json()).items.length, 0);

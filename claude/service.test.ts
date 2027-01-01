@@ -175,3 +175,35 @@ test('A phone retry cannot start a second turn, even after losing the host', asy
     await rm(root, { force: true, recursive: true });
   }
 });
+
+test('Claude offers a title on first send and preserves a manual rename', async () => {
+  const events: Array<AgentEvent> = [];
+  const service = new ClaudeService(new DatabaseSync(':memory:'), {
+    ...options,
+    emit: (e) => events.push(e),
+  });
+  const send = vi
+    .spyOn(ClaudeWorker.prototype, 'send')
+    .mockImplementation(async (_, id) => ({ turnId: id! }));
+  try {
+    vi.spyOn(ClaudeWorker.prototype, 'status').mockReturnValue({ active: true, turnId: 'first' });
+    for (const manual of [false, true]) {
+      const { id: threadId } = await service.call('create', create);
+      await service.call('send', { text: 'Can you improve workspace filtering?', threadId });
+      const suggest = send.mock.calls.at(-1)?.[2];
+      assert(suggest);
+      if (manual) {
+        await service.call('rename', { threadId, title: 'My title' });
+      }
+      assert.equal(await suggest('Workspace filters'), !manual);
+      assert.equal(await suggest('Duplicate'), false);
+      assert.equal(
+        events.filter((e) => e.type === 'title').at(-1)?.title,
+        manual ? 'My title' : 'Workspace filters',
+      );
+    }
+  } finally {
+    service.close();
+    vi.restoreAllMocks();
+  }
+});

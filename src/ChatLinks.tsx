@@ -9,7 +9,7 @@ import type { ReviewTarget } from '../review/types.ts';
 import { openArtifact } from './artifacts.ts';
 import { ChatImages, galleryFor, type Gallery } from './ChatImages.tsx';
 import { useFilePreview } from './FilePreview.tsx';
-import { fileTarget, imagePath, videoPath } from './localLinks.ts';
+import { fileTarget, imagePath, videoPath, remotePath, remoteResource } from './localLinks.ts';
 import { attempt } from './state.ts';
 import { transition } from './transition.ts';
 
@@ -44,11 +44,13 @@ export function useChatLinks(
   cwd: string,
   roots: Array<string>,
   review: (target: ReviewTarget) => void,
+  remote?: (path: string) => ReviewTarget | undefined,
+  threadId?: string,
 ) {
   const preview = useFilePreview(cwd);
   function inspect(target: EventTarget, keyboard: boolean) {
     const anchor = (target as Element).closest<HTMLAnchorElement>('a[href]');
-    if (anchor && !menu) {
+    if (!remote && anchor && !menu) {
       const path = fileTarget(anchor.getAttribute('href')!);
       if (path) {
         preview.show(anchor, path, keyboard);
@@ -65,7 +67,27 @@ export function useChatLinks(
     }
   }, [feedback]);
 
-  function open({ element, href, path }: Link, external = false) {
+  function open(link: Link, external = false) {
+    const { element, href, path } = link;
+    if (
+      path &&
+      /\.html?$/i.test(path) &&
+      roots.some((root) => root && path.startsWith(root + '/'))
+    ) {
+      setMenu(undefined);
+      attempt(openArtifact(path, threadId));
+      return;
+    }
+    if (remote && remoteResource(href)) {
+      const target = path && remote(remotePath(path, cwd));
+      if (target) {
+        setMenu(undefined);
+        review(target);
+      } else {
+        setMenu(link);
+      }
+      return;
+    }
     setMenu(undefined);
     if (path && (imagePath(href) || videoPath(href)) && !external) {
       const preview = galleryFor(element);
@@ -74,16 +96,10 @@ export function useChatLinks(
         return;
       }
     }
-    if (pullRequest(href)) {
+    if (!remote && pullRequest(href)) {
       review({ scope: 'pull-request', url: href });
     } else if (href.startsWith('#')) {
       document.getElementById(href.slice(1))?.scrollIntoView();
-    } else if (
-      path &&
-      /\.html?$/i.test(path) &&
-      roots.some((root) => root && path.startsWith(root + '/'))
-    ) {
-      attempt(openArtifact(path));
     } else {
       attempt(window.gleam.open(path ?? href, cwd));
     }
@@ -91,7 +107,11 @@ export function useChatLinks(
   async function copy(link: Link) {
     setMenu(undefined);
     try {
-      const value = link.path ? await window.gleam.resolvePath(link.path, cwd) : link.href;
+      const value = link.path
+        ? remote
+          ? remotePath(link.path, cwd)
+          : await window.gleam.resolvePath(link.path, cwd)
+        : link.href;
       await navigator.clipboard.writeText(value);
       setFeedback({ link, message: 'Copied' });
     } catch {
@@ -109,6 +129,11 @@ export function useChatLinks(
   return {
     collapseImage: () => setGallery((g) => g && { ...g, expanded: false }),
     handlers: {
+      onAuxClick(event: MouseEvent) {
+        if (remote && (event.target as Element).closest('a[href]')) {
+          event.preventDefault();
+        }
+      },
       onBlur(event: React.FocusEvent) {
         if (event.target.matches('a[href]')) {
           preview.leave();
@@ -170,26 +195,36 @@ export function useChatLinks(
       ),
     overlay: menu ? (
       <DropdownMenu anchor={menu.anchor} label="Link actions" onClose={() => setMenu(undefined)}>
-        <DropdownMenu.Item onClick={() => open(menu)}>
-          {pullRequest(menu.href) ? (
-            <>
-              <GitPullRequestIcon />
-              Open in Codiff
-            </>
-          ) : (
-            <>
-              <ArrowSquareOutIcon />
-              Open
-            </>
-          )}
-        </DropdownMenu.Item>
-        {(imagePath(menu.href) || videoPath(menu.href)) && (
+        {(!remote ||
+          !remoteResource(menu.href) ||
+          (menu.path && remote(remotePath(menu.path, cwd)))) && (
+          <DropdownMenu.Item onClick={() => open(menu)}>
+            {remote ? (
+              menu.path ? (
+                'Review changes'
+              ) : (
+                'Open in browser'
+              )
+            ) : pullRequest(menu.href) ? (
+              <>
+                <GitPullRequestIcon />
+                Open in Codiff
+              </>
+            ) : (
+              <>
+                <ArrowSquareOutIcon />
+                Open
+              </>
+            )}
+          </DropdownMenu.Item>
+        )}
+        {!remote && (imagePath(menu.href) || videoPath(menu.href)) && (
           <DropdownMenu.Item onClick={() => open(menu, true)}>
             <ArrowSquareOutIcon />
             Open in default app
           </DropdownMenu.Item>
         )}
-        {pullRequest(menu.href) && (
+        {!remote && pullRequest(menu.href) && (
           <DropdownMenu.Item
             onClick={() => {
               setMenu(undefined);

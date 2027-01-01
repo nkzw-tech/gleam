@@ -285,11 +285,11 @@ private struct ConnectedMac: View {
     var body: some View {
         List {
             Section {
-                if let server = Pairing.server { Label(server.host ?? "Mac", systemImage: "desktopcomputer") }
+                Label(store.workspaceName, systemImage: "desktopcomputer")
                 if store.readOnly { Text("Read only").foregroundStyle(.secondary) }
-                ForEach(Pairing.others, id: \.self) { url in
-                    Button("Switch to " + (url.host ?? "Mac")) {
-                        do { try Pairing.select(url) }
+                ForEach(store.peers, id: \.api.namespace) { peer in
+                    Button("Use apps from " + peer.workspaceName) {
+                        do { try Pairing.select(peer.api.namespace) }
                         catch { store.operationError = error.localizedDescription }
                     }
                 }

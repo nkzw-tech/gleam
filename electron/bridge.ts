@@ -16,6 +16,7 @@ export type Feedback = {
 export type MobileDrop =
   | { before?: string; id: string; type: 'project' }
   | { id: string; project: string; type: 'thread' };
+export type MobileWorkspace = { icon: import('../agent/machines.ts').MachineIcon; name: string };
 export type MobileThread = {
   agents?: Array<string>;
   id: string;
@@ -44,7 +45,7 @@ export type ReviewThread = {
 export type Gleam = {
   addApp: (url: string, thread: string) => Promise<void>;
   agents: (mode: AgentMode) => Promise<AgentConfig>;
-  artifact: (path: string, mounted?: boolean) => Promise<Artifact>;
+  artifact: (path: string, mounted?: boolean, threadId?: string) => Promise<Artifact>;
   attachmentPath: (file: File) => Promise<string>;
   cloudAgents: (action: CloudAction) => Promise<{ current?: string; hosts: Array<string> }>;
   codex: CallAgent;
@@ -58,9 +59,13 @@ export type Gleam = {
   info: () => Promise<{
     artifacts: string;
     home: string;
+    hostname?: string;
     visualizations: string;
   }>;
   listen: (handle: (event: AgentEvent) => void) => () => void;
+  machines: (
+    action: import('../agent/machines.ts').MachineAction,
+  ) => Promise<Array<import('../agent/machines.ts').MachineView>>;
   mobileDevices: (
     action: string,
     value?: string,
@@ -74,18 +79,25 @@ export type Gleam = {
   }>;
   mobileProjects: (projects?: Array<MobileProject>) => Promise<boolean>;
   mobileRelay: (enabled?: boolean) => Promise<{ enabled: boolean; installed: boolean }>;
-  mobileThreads: (threads: Array<MobileThread>) => Promise<void>;
+  mobileThreads: (threads: Array<MobileThread>, workspace?: MobileWorkspace) => Promise<void>;
   notes: <M extends keyof NoteMethods>(
     method: M,
     ...args: NoteMethods[M][0]
   ) => Promise<NoteMethods[M][1]>;
   onClose: (handle: () => Promise<boolean>) => () => void;
+  onMachines: (
+    handle: (views: Array<import('../agent/machines.ts').MachineView>) => void,
+  ) => () => void;
   onMobileDrop: (handle: (drop: MobileDrop) => Promise<boolean>) => () => void;
   open: (target: string, cwd?: string) => Promise<void>;
   openFolder: (path: string) => Promise<void>;
   platform: NodeJS.Platform;
   previewImage: (target: string, cwd: string, thumbnail?: boolean) => Promise<string>;
   previewVideo: (target: string, cwd: string) => Promise<string>;
+  projectMatches: (
+    id: string,
+    projects: Array<import('../agent/projectOrigins.ts').Checkout>,
+  ) => Promise<ReturnType<typeof import('../agent/projectOrigins.ts').compareOrigins>>;
   promptDraft: (
     thread: string,
     change?: import('../codex/drafts.ts').DraftChange,
@@ -94,6 +106,7 @@ export type Gleam = {
   releaseVideo: (url: string) => Promise<void>;
   remainingChoices: (
     path: string,
+    threadId?: string,
   ) => Promise<{ feedback: Feedback | null; remaining: number | null; revision: string }>;
   resolvePath: (target: string, cwd?: string) => Promise<string>;
   review: <M extends keyof ReviewMethods>(
@@ -108,4 +121,12 @@ export type Gleam = {
     request: import('./services.ts').ServiceRequest,
   ) => Promise<import('./services.ts').ServiceInfo>;
   syncReviews: (threads: Array<ReviewThread>) => Promise<void>;
+  workspaceNote: <T extends import('../notes/types.ts').WorkspaceNote>(
+    threadId: string,
+    request: T,
+  ) => Promise<import('../notes/types.ts').WorkspaceNoteResult[T['action']]>;
+  workspaceUpload: (
+    threadId: string,
+    file: File,
+  ) => Promise<{ path: string; upload: import('../agent/protocol.ts').Upload }>;
 };

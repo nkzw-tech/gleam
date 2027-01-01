@@ -87,3 +87,43 @@ export function comparisonPaths(images: Map<string, string>) {
     return [b, a];
   }
 }
+
+// Never pass a remote file or loopback URL to the desktop shell. This also
+// catches protocol-relative links and paths that an editor would expand.
+export function remoteResource(href: string) {
+  if (href.startsWith('#')) {
+    return false;
+  }
+  if (!/^https?:\/\//i.test(href)) {
+    return true;
+  }
+  try {
+    const host = new URL(href).hostname.replace(/\.$/, '');
+    return (
+      host === 'localhost' ||
+      host.endsWith('.localhost') ||
+      host === '[::1]' ||
+      host === '[::]' ||
+      host === '0.0.0.0' ||
+      host.startsWith('127.')
+    );
+  } catch {
+    return true;
+  }
+}
+
+export function remotePath(path: string, cwd: string) {
+  const value = path.replace(/(:\d+){1,2}$|#L\d+.*$/, '');
+  if (!cwd.startsWith('/') || value.startsWith('~/') || value.startsWith('//')) {
+    return value;
+  }
+  const parts: Array<string> = [];
+  for (const part of (value.startsWith('/') ? value : cwd + '/' + value).split('/')) {
+    if (part === '..') {
+      parts.pop();
+    } else if (part && part !== '.') {
+      parts.push(part);
+    }
+  }
+  return '/' + parts.join('/');
+}

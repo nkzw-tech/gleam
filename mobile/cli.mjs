@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import { basename, extname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { machineId } from '../agent/machines.ts';
 import {
   agentHome,
   hostAction,
@@ -14,18 +15,21 @@ import {
   maxBundleBytes,
   maxRequestBytes,
 } from './registry.mjs';
+import { validAppThread } from './routes.mjs';
 
 const help = `gleam setup [--mac] [--ios] [--host] [--skills]
+gleam workspace pair|add
 gleam install mac
 gleam doctor
 gleam install ios [--mode read|control] [--device <id>] [--team <id>] [--bundle <id>]
 gleam update [--device <id>]
 gleam skills
+gleam relay register <machine> | ssh <machine> gleam relay join
 gleam relay [install|status|remove] [--remote <ssh-host>]
 gleam setup --local --origin <private HTTPS gateway>
 gleam data <app> [--version <current> < change.json]
 gleam setup [--platform <url> --origin <url> --project <slug> --yes] [--app <alias=slug>]
-gleam login
+gleam login [--origin <url>]
 gleam pair [device] [--access]
 gleam devices [<id> --mode read|control]
 gleam unpair <id>
@@ -76,26 +80,60 @@ async function screenshot(path) {
   }
 }
 
-/** @param {string} target @param {import('./contracts.ts').Options} values */
-export async function pack(target, values) {
+// The authenticated workspace worker already opened and verified the preview.
+// No remote path is ever passed to local file or screenshot APIs.
+/** @param {string} version */
+async function readSnapshot(version) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of process.stdin) {
+    size += chunk.length;
+    if (size > maxBundleBytes * 3) {
+      throw Error('Snapshot too large.');
+    }
+    chunks.push(chunk);
+  }
+  const data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  if (
+    !data ||
+    typeof data.name !== 'string' ||
+    data.name.includes('\0') ||
+    !/^([^/\\]{1,255})\.html?$/i.test(data.name) ||
+    typeof data.sourceID !== 'string' ||
+    !/^[a-f0-9]{64}$/.test(data.sourceID) ||
+    !version ||
+    !/^[a-f0-9]{64}$/.test(version) ||
+    data.version !== version ||
+    typeof data.html !== 'string' ||
+    !data.html ||
+    Buffer.byteLength(data.html) > maxBundleBytes
+  ) {
+    throw Error('Reopen the latest preview before adding it to Apps.');
+  }
+  return {
+    bytes: Buffer.from(data.html),
+    name: String(data.name),
+    source: { id: String(data.sourceID), version },
+  };
+}
+/** @param {string} target @param {import('./contracts.ts').Options} values @param {Awaited<ReturnType<typeof readSnapshot>>} [remote] */
+export async function pack(target, values, remote) {
   const agentThread = process.env.GLEAM_CLAUDE_THREAD_ID || process.env.CODEX_THREAD_ID;
   const thread = values.thread || agentThread;
-  const path = resolve(target);
+  const path = remote ? remote.name : resolve(target);
   const preview =
     values['from-chat'] || (thread && /\.html?$/i.test(path))
       ? await import('./phone-links.mjs')
       : null;
   const fromChat = values['from-chat'] || preview?.previewRoot(path);
-  if (
-    fromChat &&
-    !/^(?:claude:)?[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(thread ?? '')
-  ) {
+  if (fromChat && (!validAppThread(thread ?? '') || !!machineId(thread) !== !!remote)) {
     throw Error('Choose a conversation before adding an app.');
   }
   const snapshot =
-    fromChat && thread && preview
+    remote ??
+    (fromChat && thread && preview
       ? await preview.appSnapshot(values['from-chat'] ? target : path, thread, values.version)
-      : null;
+      : null);
   const isDir = !snapshot && lstatSync(path).isDirectory();
   const single = snapshot?.bytes ?? (isDir ? Buffer.alloc(0) : file(path));
   const html = !!snapshot || (!isDir && /^\.html?$/i.test(extname(path)));
@@ -261,6 +299,13 @@ function remote(host, job) {
 
 async function main() {
   process.umask(0o077);
+  if (process.argv[2] === 'workspace') {
+    const entry = existsSync(join(import.meta.dirname, 'workspaceHost.mjs'))
+      ? './workspaceHost.mjs'
+      : '../dist/workspaceHost.mjs';
+    await import(entry);
+    return;
+  }
   if (process.argv[2] === '--stdio') {
     const chunks = [];
     for await (const chunk of process.stdin) {
@@ -308,6 +353,7 @@ async function main() {
       remote: string,
       screenshot: boolean,
       skills: boolean,
+      snapshot: boolean,
       subtitle: string,
       team: string,
       thread: string,
@@ -438,6 +484,7 @@ async function main() {
     if (
       config &&
       !config.local &&
+      !config.machine &&
       !v.yes &&
       (await installer.ask(
         'Refresh Gleam secrets and redeploy ' + config.project + ' at ' + config.origin + '?',
@@ -466,6 +513,35 @@ async function main() {
   if (selected?.local) {
     process.env.GLEAM_HOME = selected.directory;
     process.env.GLEAM_RELAY_HOME = selected.directory;
+  }
+  if (action === 'relay' && target === 'register') {
+    if (
+      !cloud ||
+      !extra[0] ||
+      extra.length !== 1 ||
+      process.stdout.isTTY ||
+      currentAgent() !== 'primary'
+    ) {
+      throw Error('Pipe gleam relay register <machine> to gleam relay join on the other Mac.');
+    }
+    const packet = await platform.registerMachine(cloud, extra[0]);
+    process.stdout.write(JSON.stringify(packet) + '\n');
+    return;
+  }
+  if (action === 'relay' && target === 'join') {
+    if (selected || host || v.local || extra.length || process.stdin.isTTY) {
+      throw Error('Pipe a machine registration to an unconfigured relay.');
+    }
+    let packet = '';
+    for await (const chunk of process.stdin) {
+      packet += chunk;
+      if (packet.length > 4096) {
+        throw Error('Invalid machine registration.');
+      }
+    }
+    await platform.joinMachine(packet);
+    console.log('Run gleam relay install and gleam pair on this Mac.');
+    return;
   }
   if (action === 'devices' || action === 'unpair' || (action === 'pair' && !target)) {
     const { interactive, pairing } = await import('./devices.mjs');
@@ -520,7 +596,7 @@ async function main() {
     return;
   }
   if (['login', 'relay', 'pair', 'install'].includes(action)) {
-    if (action === 'relay' && target && currentAgent() !== 'primary') {
+    if (action === 'relay' && target && currentAgent() !== 'primary' && !selected?.machine) {
       throw Error('Run secondary agents in the foreground.');
     }
     if (action === 'relay' && target && target !== 'install') {
@@ -534,6 +610,9 @@ async function main() {
         return installer.service(target, host);
       }
       return (await import('./relay.mjs')).sshRelay(host);
+    }
+    if (action === 'login' && !selected && v.origin) {
+      return (await import('./access.mjs')).login(platform.origin(v.origin));
     }
     if (!selected) {
       throw Error('Run gleam setup first and unset GLEAM_REMOTE.');
@@ -567,12 +646,26 @@ async function main() {
   if (
     extra.length ||
     !['publish', 'list'].includes(action) ||
-    !!target !== (action === 'publish')
+    (v.snapshot
+      ? !!target ||
+        action !== 'publish' ||
+        !v['from-chat'] ||
+        !v.thread ||
+        !v.version ||
+        v.screenshot ||
+        v.cover ||
+        v.artwork ||
+        v.upstream ||
+        v.id ||
+        process.stdin.isTTY
+      : !!target !== (action === 'publish'))
   ) {
     throw Error(help);
   }
   const { args, sourceThread } =
-    action === 'publish' ? await pack(target, v) : { args: {}, sourceThread: undefined };
+    action === 'publish'
+      ? await pack(target ?? '', v, v.snapshot ? await readSnapshot(v.version ?? '') : undefined)
+      : { args: {}, sourceThread: undefined };
   if (v.artwork) {
     if (!cloud || !('kind' in args) || !['web', 'native'].includes(args.kind)) {
       throw Error('Choose a Void-hosted app for --artwork.');
@@ -590,7 +683,10 @@ async function main() {
   }
   Object.assign(args, { agent: currentAgent() });
   const result = cloud
-    ? await platform.job(cloud, { action, args })
+    ? await platform.job(cloud, {
+        action: cloud.machine && action === 'publish' && sourceThread ? 'snapshot' : action,
+        args,
+      })
     : host
       ? await remote(host, { action, args })
       : run({ action, args });

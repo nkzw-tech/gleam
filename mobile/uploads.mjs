@@ -116,7 +116,8 @@ export function parseUploads(value) {
 
 /** @param {string} home @param {Buffer} key @param {Upload[]} files */
 export async function resolveUploads(home, key, files) {
-  const images = [],
+  const paths = [],
+    images = [],
     links = [];
   for (const file of files) {
     const { path } = location(home, key, file);
@@ -130,6 +131,7 @@ export async function resolveUploads(home, key, files) {
     if (hash.digest('hex') !== file.id) {
       throw Error('Attachment changed.');
     }
+    paths.push(path);
     if (
       /\.(?:png|jpe?g|webp|gif)$/i.test(file.name) &&
       file.size <= 5 * 1024 * 1024 &&
@@ -140,5 +142,5 @@ export async function resolveUploads(home, key, files) {
       links.push('[' + file.name + '](<' + path + '>)');
     }
   }
-  return { images, links };
+  return { images, links, paths };
 }

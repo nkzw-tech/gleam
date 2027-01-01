@@ -56,9 +56,9 @@ const chunkSize = 1_500_000;
 export const previewID = (thread, raw) => hash(thread + String.raw`\n` + raw);
 
 /** Read the authorized file once. Never turn a URL or an image into an installed web app.
- * @param {string} raw @param {string} thread @param {string} [version] */
-export async function appSnapshot(raw, thread, version) {
-  const { file, picture, stat, video } = await openLocal(raw);
+ * @param {string} raw @param {string} thread @param {string} [version] @param {string[]} [roots] */
+export async function appSnapshot(raw, thread, version, roots) {
+  const { file, picture, stat, video } = await openLocal(raw, roots);
   try {
     const stamp = previewVersion(stat);
     if (picture || video || stat.size > maxBundleBytes || (version && version !== stamp)) {
@@ -84,15 +84,19 @@ export function previewRoot(path) {
   ].find((base) => path.startsWith(base + sep));
 }
 
-/** @param {string} raw */
-async function openLocal(raw) {
-  const target = raw.split(/[?#]/, 1)[0];
-  const decoded = target.startsWith('file:') ? fileURLToPath(target) : decodeURIComponent(target);
+/** @param {string} raw @param {string[]} [roots] */
+async function openLocal(raw, roots) {
+  const target = roots ? raw : raw.split(/[?#]/, 1)[0];
+  const decoded = roots
+    ? target
+    : target.startsWith('file:')
+      ? fileURLToPath(target)
+      : decodeURIComponent(target);
   const path = decoded.startsWith('~/') ? join(homedir(), decoded.slice(2)) : decoded;
   const video = /\.(mp4|mov|m4v)$/i.exec(path)?.[1]?.toLowerCase();
   const picture = /\.(?:png|jpe?g|webp)$/i.test(path);
-  const root = previewRoot(path);
-  const reviews = reviewDirectory();
+  const root = roots ? roots.find((base) => path.startsWith(base + sep)) : previewRoot(path);
+  const reviews = roots?.[0] ?? reviewDirectory();
   if (
     !root ||
     resolve(path) !== path ||
@@ -149,8 +153,8 @@ export async function previewMetadata(raw, headerOnly = false) {
   }
 }
 
-/** @param {string} raw @param {number} [offset] @param {string} [version] @param {boolean} [largeHTML] @param {{base?:string,body?:string}} [sync] */
-export async function phoneLink(raw, offset, version, largeHTML = false, sync) {
+/** @param {string} raw @param {number} [offset] @param {string} [version] @param {boolean} [largeHTML] @param {{base?:string,body?:string}} [sync] @param {string[]} [roots] */
+export async function phoneLink(raw, offset, version, largeHTML = false, sync, roots) {
   if (/^https?:\/\//.test(raw)) {
     const { stdout } = await promisify(execFile)('tailscale', ['serve', 'status', '--json'], {
       timeout: 3000,
@@ -161,7 +165,7 @@ export async function phoneLink(raw, offset, version, largeHTML = false, sync) {
     }
     return { link };
   }
-  const { canonical, file, picture, stat, video } = await openLocal(raw);
+  const { canonical, file, picture, stat, video } = await openLocal(raw, roots);
   try {
     const limit = video ? 250 : !picture && largeHTML ? 80 : 8;
     if (stat.size > limit * 1024 * 1024) {

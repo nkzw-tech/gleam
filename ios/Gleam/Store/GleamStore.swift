@@ -5,11 +5,54 @@ import CryptoKit
 
 @MainActor @Observable
 final class GleamStore {
-    static var server: URL? { Pairing.server }
-    static var token: String { Pairing.token }
+    // Keep one live writer per database when switching the Apps library.
+    // In-flight sends and editor checkpoints must survive the switch.
+    static func sessions(primary: GleamServer, others: [GleamServer], reusing old: GleamStore? = nil,
+                         storage: URL = .applicationSupportDirectory, observeNetwork: Bool = true) -> GleamStore {
+        let sessions = old?.sessions ?? []
+        old?.peers = []
+        func acquire(_ api: GleamServer, ownsLibrary: Bool) -> GleamStore {
+            let previous = sessions.first { $0.api.namespace == api.namespace }
+            let store: GleamStore
+            if let previous, previous.api.token == api.token, previous.api.messagingKey == api.messagingKey {
+                store = previous
+            } else {
+                previous?.retire()
+                store = GleamStore(storage: storage, observeNetwork: observeNetwork, api: api)
+            }
+            store.ownsLibrary = ownsLibrary
+            return store
+        }
+        let root = acquire(primary, ownsLibrary: true)
+        var seen = Set([primary.namespace])
+        root.peers = others.filter { seen.insert($0.namespace).inserted }.map { acquire($0, ownsLibrary: false) }
+        for session in sessions where !seen.contains(session.api.namespace) { session.retire() }
+        return root
+    }
 
-    private let agent = Pairing.agent
+    private func retire() {
+        for checkpoint in Array(checkpoints.values) { flushPrompt(checkpoint.item) }
+        retired = true
+        network.cancel()
+        for task in draftTasks.values { task.cancel() }
+    }
+
+    @ObservationIgnored private var retired = false
+    @ObservationIgnored var peers: [GleamStore] = []
+    @ObservationIgnored var ownsLibrary = true
+    var hasMultipleSessions: Bool { !ownsLibrary || !peers.isEmpty }
+    var sessions: [GleamStore] { [self] + peers }
+
+    func forEachSession(_ work: @escaping @MainActor @Sendable (GleamStore) async -> Void) async {
+        await withTaskGroup(of: Void.self) { group in
+            for session in sessions {
+                group.addTask { await work(session) }
+            }
+        }
+    }
+
     let api: GleamServer
+    var workspaceName: String { library.workspaceName ?? api.name }
     let disk: GleamDownloads
     let chatCache: ChatCache
     private let database: Result<GleamDatabase, Error>
@@ -18,6 +61,7 @@ final class GleamStore {
     #endif
     private(set) var uploading = [String: Double]()
     private(set) var usage: ChatUsage?
+    private(set) var machineUsage: [String: ChatUsage] = [:]
     private(set) var library: GleamLibrary {
         didSet { cachedHomeIndex = nil }
     }
@@ -42,10 +86,12 @@ final class GleamStore {
         return index
     }
 
-    private(set) var readOnly = false
+    var readOnly: Bool { library.readOnly == true }
     private(set) var refreshing = false
     private(set) var updatingArchive = Set<String>()
     private(set) var threadError: String?
+    private(set) var relayOnline: Bool?
+    var routeAvailable: Bool { threadError == nil && relayOnline != false }
     private(set) var loadingThreads = false
     var operationError: String?
     private(set) var connectionError: String?
@@ -58,7 +104,7 @@ final class GleamStore {
     var storageError: String?
 
     private var typing = [String: String]()
-    @ObservationIgnored private var checkpoints = [String: (deadline: ContinuousClock.Instant, task: Task<Void, Never>)]()
+    @ObservationIgnored private var checkpoints = [String: (item: PromptTarget, deadline: ContinuousClock.Instant, task: Task<Void, Never>)]()
     @ObservationIgnored private var draftTasks = [String: Task<Void, Never>]()
     @ObservationIgnored private var transfers = [String: Task<Bool, Never>]()
     @ObservationIgnored private let network = NWPathMonitor()
@@ -66,10 +112,12 @@ final class GleamStore {
     private var offline = false
     private var canPrefetch = false
 
-    init(storage: URL = .applicationSupportDirectory, observeNetwork: Bool = true) {
-        let origin = Self.server
-        api = GleamServer(origin: origin, token: Self.token)
-        let name = SHA256.hash(data: Data(GleamContext.namespace(origin, agent: agent).utf8))
+    // Freeze both credentials and the storage namespace for the lifetime of this session.
+    init(storage: URL = .applicationSupportDirectory, observeNetwork: Bool = true,
+         api: GleamServer = GleamServer(origin: Pairing.server, token: Pairing.token,
+                                       messagingKey: Pairing.messagingKey, agent: Pairing.agent)) {
+        self.api = api
+        let name = SHA256.hash(data: Data(api.namespace.utf8))
             .prefix(16).map { String(format: "%02x", $0) }.joined()
         let root = storage.appending(path: "Gleam/\(name)")
         let disk = GleamDownloads(root: root)
@@ -222,7 +270,7 @@ final class GleamStore {
         } catch { operationError = message(error) }
     }
 
-    private struct Envelope: Codable { let sealed: Data? }
+    private struct Envelope: Codable { let sealed: Data?; var relayOnline: Bool? }
 
     @ObservationIgnored private var suggestions = [String: String]()
 
@@ -261,8 +309,13 @@ final class GleamStore {
     }
 
     func appChat(_ item: GleamApp) -> Conversation {
-        if let id = library.origins?[item.key] ?? library.appChats?[item.id],
-           let chat = library.conversations?.first(where: { $0.id == id }) { return chat }
+        if let id = library.origins?[item.key] ?? library.appChats?[item.id] {
+            if let chat = library.conversations?.first(where: { $0.id == id }) { return chat }
+            // An offline relay or a paged directory must not redirect a linked app to a new local thread.
+            if ChatMachine.owner(id) != nil {
+                return Conversation(id: id, title: item.title, project: "Gleam", updated: item.updatedAt)
+            }
+        }
         return Conversation(id: "new:app:" + item.id, title: item.title, project: "Gleam", updated: item.updatedAt)
     }
 
@@ -341,17 +394,18 @@ final class GleamStore {
     }
 
     private enum ThreadSnapshot {
-        case directory(ChatDirectory)
+        case directory(ChatDirectory, Bool?)
         case legacy([Conversation])
     }
 
     // Live directory updates also arrive during scroll deceleration.
     @concurrent private static func decodeThreads(_ data: Data, key: Data) async throws -> ThreadSnapshot {
         let decoder = JSONDecoder()
-        guard let sealed = try decoder.decode(Envelope.self, from: data).sealed else { throw GleamError.invalid }
+        let envelope = try decoder.decode(Envelope.self, from: data)
+        guard let sealed = envelope.sealed else { throw GleamError.invalid }
         let bytes = try AES.GCM.open(AES.GCM.SealedBox(combined: sealed),
                                      using: SymmetricKey(data: key), authenticating: Data("gleam-threads-v1".utf8))
-        if let directory = try? decoder.decode(ChatDirectory.self, from: bytes) { return .directory(directory) }
+        if let directory = try? decoder.decode(ChatDirectory.self, from: bytes) { return .directory(directory, envelope.relayOnline) }
         return .legacy(try decoder.decode([Conversation].self, from: bytes))
     }
 
@@ -363,8 +417,9 @@ final class GleamStore {
 
     func loadThreads() async {
         guard !loadingThreads else { return }
-        guard let key = Pairing.messagingKey else {
+        guard let key = api.messagingKey else {
             usage = nil
+            machineUsage = [:]
             threadError = "Pair this iPhone with your Mac to send messages."
             return
         }
@@ -375,13 +430,36 @@ final class GleamStore {
             let snapshot = try await Self.decodeThreads(data, key: key)
             try Task.checkCancellation()
             switch snapshot {
-            case .directory(let directory):
+            case .directory(let directory, let online):
+                relayOnline = online
+                library.workspaceID = directory.workspaceID ?? library.workspaceID
+                library.workspaceName = directory.workspaceName ?? library.workspaceName
+                library.workspaceIcon = directory.workspaceIcon ?? library.workspaceIcon
                 library.capabilities = directory.protocolVersion == ChatCapabilities.version ? directory.capabilities : nil
                 library.models = directory.models
+                // Store workspace metadata with the directory, never persist limits.
+                library.machines = directory.machines?.map { machine in
+                    var entry = machine
+                    entry.usage = nil
+                    return entry
+                }
                 library.newChatAgent = directory.newChatAgent
                 library.createdChats = directory.created
                 library.appChats = directory.apps
                 let previousThreads = library.conversations
+                // An offline workspace may have no snapshot immediately after a
+                // relay restart. Preserve only still-authorized machines.
+                let sleeping = Set((directory.machines ?? []).filter { !$0.online }.map(\.id))
+                let missing = sleeping.subtracting(directory.projects.compactMap { ChatMachine.owner($0.id) })
+                let offlineChats: [Conversation] = missing.isEmpty ? [] : (previousThreads ?? []).filter {
+                    missing.contains(ChatMachine.owner($0.id) ?? "")
+                }.map { value in
+                    var chat = value
+                    chat.active = false
+                    chat.waiting = false
+                    chat.waitingFor = nil
+                    return chat
+                }
                 if library.localRead == nil { library.localRead = [:] }
                 for chat in directory.threads where chat.unread == nil && library.localRead?[chat.id] == nil {
                     library.localRead?[chat.id] = previousThreads == nil ? chat.updated : -1
@@ -389,7 +467,7 @@ final class GleamStore {
                 // The list can still be the one we read before a branch, move or rename.
                 // Keep the acknowledged local change until the relay publishes a new snapshot.
                 if directory.revision == nil || directory.revision != directoryRevision {
-                    library.conversations = directory.threads
+                    library.conversations = directory.threads + offlineChats
                 }
                 let previous = library.projects ?? []
                 library.projects = directory.projects.map { project in
@@ -399,6 +477,11 @@ final class GleamStore {
                     merged.tint = cached.tint
                     merged.template = cached.template
                     return merged
+                }
+                if !missing.isEmpty {
+                    library.projects?.append(contentsOf: previous.filter {
+                        missing.contains(ChatMachine.owner($0.id) ?? "")
+                    })
                 }
                 // The encrypted directory can predate an acknowledged installation.
                 var origins = directory.origins
@@ -411,12 +494,18 @@ final class GleamStore {
                 #endif
                 guard reconcileDelivery(directory, includeDirectory: true) else { return }
                 directoryRevision = directory.revision
+                var limits = [String: ChatUsage]()
+                for machine in directory.machines ?? [] { limits[machine.id] = machine.usage }
+                if machineUsage != limits { machineUsage = limits }
                 if usage != directory.usage { usage = directory.usage }
                 #if os(iOS)
                 for chat in completed { InboxAlerts.finished(chat) }
                 #endif
             case .legacy(let conversations):
+                relayOnline = nil
                 usage = nil
+                machineUsage = [:]
+                library.machines = nil
                 library.capabilities = nil
                 library.models = nil
                 library.newChatAgent = nil
@@ -438,6 +527,7 @@ final class GleamStore {
     }
 
     func setRead(_ chat: Conversation, unread: Bool, revision: String? = nil) async throws {
+        guard library.canControl(chat.id) else { return }
         if let version = revision ?? chat.readRevision {
             let page = try await api.chat(ChatQuery(thread: chat.id, action: "mark", revision: version, unread: unread))
             guard page.accepted == true else { throw GleamError.invalid }
@@ -453,6 +543,7 @@ final class GleamStore {
     }
 
     func updateChat(_ chat: Conversation, action: String, title: String?, turnID: String? = nil) async throws -> Conversation? {
+        guard library.canControl(chat.id) else { throw GleamError.invalid }
         let reply = try await api.chat(ChatQuery(thread: chat.id, action: action, title: title, turnId: turnID))
         guard reply.accepted == true else { throw GleamError.invalid }
         if let id = reply.branchID {
@@ -479,7 +570,7 @@ final class GleamStore {
     }
 
     func dismissBlocker(_ chat: Conversation) async throws {
-        guard let turn = chat.blockerID else { throw GleamError.invalid }
+        guard library.canControl(chat.id), let turn = chat.blockerID else { throw GleamError.invalid }
         let page = try await api.chat(ChatQuery(thread: chat.id, action: "dismissBlocker", turnId: turn))
         guard page.accepted == true else { throw GleamError.invalid }
         if let index = library.conversations?.firstIndex(where: { $0.id == chat.id && $0.blockerID == turn }) {
@@ -528,6 +619,7 @@ final class GleamStore {
     @discardableResult private func commit(_ drafts: [ChatDraft], deleting id: String? = nil,
                                            libraryChanged: Bool = false) -> Bool {
         do {
+            guard !retired else { return false }
             try database.get().commit(library: libraryChanged ? library : nil, drafts: drafts, deleting: id)
             for draft in drafts { chatDrafts[draft.id] = draft }
             if let id { chatDrafts[id] = nil }
@@ -586,7 +678,7 @@ final class GleamStore {
     }
 
     func refresh(background: Bool = false) async {
-        guard !refreshing else { return }
+        guard !retired, !refreshing else { return }
         refreshing = true
         defer { refreshing = false }
         retryFeedback()
@@ -599,8 +691,19 @@ final class GleamStore {
             let epoch = catalogEpoch
             let catalog = try await api.catalogWithAccess()
             guard (catalog.context?.version ?? 1) == 1,
-                  (catalog.context?.agent ?? "primary") == agent else { throw GleamError.pairing }
-            readOnly=catalog.readOnly == true
+                  (catalog.context?.agent ?? "primary") == api.agent else { throw GleamError.pairing }
+            guard !retired else { return }
+            if library.readOnly != catalog.readOnly {
+                library.readOnly = catalog.readOnly
+                persist()
+                if !readOnly { retryFeedback() }
+            }
+            // Companion sessions sync chat and outbox state only. Apps, widgets
+            // and their notification identifiers belong to the selected library.
+            if !ownsLibrary {
+                connectionError = nil
+                return
+            }
             let list=catalog.items
             guard epoch == catalogEpoch else { return }
             connectionError = nil
@@ -759,8 +862,9 @@ final class GleamStore {
     @discardableResult func syncPrompt(_ item: PromptTarget) async -> Bool {
         guard flushPrompt(item) else { return false }
         let thread = item.threadID
+        guard ChatMachine.owner(thread) == nil else { return true }
         guard !thread.hasPrefix("new:"),
-              !readOnly, !offline, Pairing.messagingKey != nil,
+              !readOnly, !offline, api.messagingKey != nil,
               syncingPrompts.insert(thread).inserted else { return false }
         defer { syncingPrompts.remove(thread) }
         var row = chatDrafts[item.key]
@@ -854,7 +958,7 @@ final class GleamStore {
         let deadline = checkpoints[key]?.deadline ?? .now + .seconds(1)
         checkpoints[key]?.task.cancel()
         let next = min(deadline, .now + .milliseconds(220))
-        checkpoints[key] = (deadline, Task {
+        checkpoints[key] = (item, deadline, Task {
             do { try await Task.sleep(until: next, clock: .continuous) } catch { return }
             guard !Task.isCancelled else { return }
             flushPrompt(item)
@@ -954,7 +1058,21 @@ final class GleamStore {
         guard var draft = chatDrafts[item.key], draft.canSend else { return false }
         let submission = UUID()
         let thread = draft.recipient?.id ?? item.threadID
-        guard let key = Pairing.messagingKey else {
+        if ChatMachine.owner(thread) != nil {
+            guard library.canControl(thread) else {
+                operationError = "Allow control for this workspace on your Mac."
+                return false
+            }
+            if let app, appChat(app).id != thread {
+                operationError = "Reopen the app to check its original chat."
+                return false
+            }
+            guard library.machine(for: thread)?.online == true else {
+                operationError = "This workspace is offline. Your draft is saved."
+                return false
+            }
+        }
+        guard let key = api.messagingKey else {
             operationError = "Pair this iPhone with your Mac to send messages."
             return false
         }
@@ -1104,8 +1222,8 @@ final class GleamStore {
     // Preserve the exact submission even when later edits arrive offline. A later draft must
     // never ride along on an earlier Send, and a lost response must retry the original POST.
     func flush(_ key: String) {
-        guard !offline, !sending.contains(key),
-              chatDrafts[key]?.queued != nil else { return }
+        guard !retired, !offline, !sending.contains(key), let draft = chatDrafts[key], draft.queued != nil,
+              library.canControl(draft.queuedRecipient?.id ?? draft.recipient?.id ?? draft.item.threadID) else { return }
         sending.insert(key)
         Task {
             defer { sending.remove(key) }

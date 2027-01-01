@@ -11,10 +11,13 @@ import {
   useSearch,
 } from '@nkzw/design';
 import { ArrowCounterClockwiseIcon } from '@phosphor-icons/react/ArrowCounterClockwise';
+import { ArrowLeftIcon } from '@phosphor-icons/react/ArrowLeft';
 import { ChatsIcon } from '@phosphor-icons/react/Chats';
 import { CommandIcon } from '@phosphor-icons/react/Command';
 import { CpuIcon } from '@phosphor-icons/react/Cpu';
+import { DesktopIcon } from '@phosphor-icons/react/Desktop';
 import { FolderIcon } from '@phosphor-icons/react/Folder';
+import { GaugeIcon } from '@phosphor-icons/react/Gauge';
 import { GitDiffIcon } from '@phosphor-icons/react/GitDiff';
 import { LightningIcon } from '@phosphor-icons/react/Lightning';
 import { PlugsConnectedIcon } from '@phosphor-icons/react/PlugsConnected';
@@ -25,6 +28,8 @@ import { useEffect, useRef, useState } from 'react';
 import type { Thread } from '../agent/protocol.ts';
 import { Wordmark } from './Brand.tsx';
 import { CloudflareSetup, Connections } from './Connections.tsx';
+import { owningMachine } from './destinations.ts';
+import { MachineSettings, UsageLimits } from './MachineSettings.tsx';
 import { chatSelection, isClaude, newChatChoices, selection, showModelPicker } from './models.ts';
 import { Shortcuts } from './ShortcutsPanel.tsx';
 import { SkillsPanel } from './SkillsPanel.tsx';
@@ -105,18 +110,20 @@ function EffortSlider({
 }
 
 function ModelControls({
+  catalog,
   claude,
   inline = false,
   update,
   value,
 }: {
+  catalog?: Array<import('../agent/protocol.ts').Model>;
   claude: boolean;
   inline?: boolean;
   update: (value: Selection) => void;
   value?: Selection;
 }) {
   const { models: all } = useWorkspace();
-  const models = all.filter((m) => isClaude(m.id) === claude);
+  const models = (catalog ?? all).filter((m) => isClaude(m.id) === claude);
   const chosen = selection(models, value);
   if (!chosen) {
     return <p>No models available.</p>;
@@ -191,7 +198,8 @@ function ModelControls({
   );
 }
 export function ThreadModel({ chat }: { chat: Chat }) {
-  const { models, preferences } = useWorkspace();
+  const { machines, models: localModels, preferences } = useWorkspace();
+  const models = owningMachine(machines, chat.id)?.models ?? localModels;
   const [open, toggle] = useState(false);
   const value = chatSelection(models, chat, preferences);
   if (!value || !showModelPicker(models, preferences)) {
@@ -242,6 +250,7 @@ export function ThreadModel({ chat }: { chat: Chat }) {
         <Icon icon={<XIcon />} label="Close picker" onClick={() => toggle(false)} />
       </div>
       <ModelControls
+        catalog={models}
         claude={claude}
         inline
         update={(override) => updateThread(chat.id, { override })}
@@ -258,6 +267,7 @@ const options = [
   { icon: <LightningIcon />, label: 'Skill picker', value: 'skills' },
   { icon: <GitDiffIcon />, label: 'Reviews', value: 'review' },
   { icon: <FolderIcon />, label: 'Projects', value: 'projects' },
+  { icon: <GaugeIcon />, label: 'Usage limits', value: 'accounts' },
   { icon: <PlugsConnectedIcon />, label: 'Connections', value: 'connections' },
 ];
 function ArchivedChat({
@@ -426,7 +436,7 @@ function Archive() {
   );
 }
 type PairState = Awaited<ReturnType<typeof window.gleam.mobileDevices>>;
-function Devices() {
+function Devices({ children }: { children: React.ReactNode }) {
   const [state, set] = useState<PairState>({});
   const [pending, busy] = useState(false);
   const [error, fail] = useState('');
@@ -479,9 +489,18 @@ function Devices() {
     }
   }
   return (
-    <div className="deviceSetup">
+    <>
+      <div className="deviceHeading">
+        <h3>Your devices</h3>
+        {!state.check && !state.qr && (
+          <Button disabled={pending} onClick={() => run('start')}>
+            Pair device
+          </Button>
+        )}
+      </div>
+      {children}
       {state.check ? (
-        <>
+        <div className="deviceSetup">
           <strong>Does this match your device?</strong>
           <code>{state.check}</code>
           <SegmentedControl
@@ -489,21 +508,26 @@ function Devices() {
             onChange={choose}
             options={[
               { label: 'Read only', value: 'read' },
-              { label: 'Use Codex settings', value: 'control' },
+              { label: 'Allow control', value: 'control' },
             ]}
             value={mode}
           />
           <p>
             {mode === 'control'
-              ? 'This device can run Codex with your Mac’s permissions and approve requests.'
+              ? 'This device can send messages, run agents with your Mac’s permissions and approve requests.'
               : 'This device can read your chats and apps.'}
           </p>
-          <Button disabled={pending} onClick={() => run('approve', state.check)}>
-            Pair device
-          </Button>
-        </>
+          <div className="pairActions">
+            <Button disabled={pending} onClick={() => run('cancel')}>
+              Cancel
+            </Button>
+            <Button disabled={pending} onClick={() => run('approve', state.check)}>
+              Pair device
+            </Button>
+          </div>
+        </div>
       ) : state.qr ? (
-        <>
+        <div className="deviceSetup">
           <strong>Scan with the device camera</strong>
           <svg
             aria-label="Gleam pairing invitation"
@@ -536,55 +560,45 @@ function Devices() {
               Cancel
             </Button>
           </div>
-        </>
+        </div>
       ) : (
-        <>
-          {state.devices?.map((d) => (
-            <div className="deviceLine" key={d.id}>
-              <div>
-                {d.name}
-                <p>
-                  {d.mode === 'revoked'
-                    ? 'Disconnect pending'
-                    : d.mode === 'read'
-                      ? 'Read only'
-                      : 'Codex settings'}
-                </p>
-              </div>
-              {remove === d.id ? (
-                <>
-                  <Button disabled={pending} onClick={() => run('remove', d.id)}>
-                    Confirm removal
-                  </Button>
-                  <Button onClick={() => confirm('')}>Cancel</Button>
-                </>
-              ) : (
-                <>
-                  <Button
-                    disabled={pending || d.mode === 'revoked'}
-                    onClick={() => run('permissions', d.id, d.mode === 'read' ? 'control' : 'read')}
-                  >
-                    {d.mode === 'read' ? 'Allow control' : 'Make read only'}
-                  </Button>
-                  <Button disabled={pending} onClick={() => confirm(d.id)}>
-                    Disconnect
-                  </Button>
-                </>
-              )}
+        state.devices?.map((d) => (
+          <div className="deviceLine" key={d.id}>
+            <div>
+              {d.name}
+              <p>
+                {d.mode === 'revoked'
+                  ? 'Disconnect pending'
+                  : d.mode === 'read'
+                    ? 'Read only'
+                    : 'Control'}
+              </p>
             </div>
-          ))}
-          <Button disabled={pending} onClick={() => run('start')}>
-            Pair device
-          </Button>
-        </>
-      )}
-      {state.check && (
-        <Button disabled={pending} onClick={() => run('cancel')}>
-          Cancel
-        </Button>
+            {remove === d.id ? (
+              <>
+                <Button disabled={pending} onClick={() => run('remove', d.id)}>
+                  Confirm removal
+                </Button>
+                <Button onClick={() => confirm('')}>Cancel</Button>
+              </>
+            ) : (
+              <>
+                <Button
+                  disabled={pending || d.mode === 'revoked'}
+                  onClick={() => run('permissions', d.id, d.mode === 'read' ? 'control' : 'read')}
+                >
+                  {d.mode === 'read' ? 'Allow control' : 'Make read only'}
+                </Button>
+                <Button disabled={pending} onClick={() => confirm(d.id)}>
+                  Disconnect
+                </Button>
+              </>
+            )}
+          </div>
+        ))
       )}
       {error && <p role="alert">{error}</p>}
-    </div>
+    </>
   );
 }
 function MobileSettings() {
@@ -593,18 +607,27 @@ function MobileSettings() {
   useEffect(() => {
     void window.gleam.mobileRelay().then(setRelay, reportError);
   }, []);
+  const heading = <h3>Your devices</h3>;
   if (!relay) {
-    return <p>Checking the relay…</p>;
+    return (
+      <>
+        {heading}
+        <p>Checking the relay…</p>
+      </>
+    );
   }
   if (!relay.installed) {
     return (
-      <p>
-        Run <code>gleam setup --host</code> on this Mac to connect an iPhone or iPad.
-      </p>
+      <>
+        {heading}
+        <p>
+          Run <code>gleam setup --host</code> on this Mac to connect an iPhone or iPad.
+        </p>
+      </>
     );
   }
-  return (
-    <>
+  const controls = (
+    <div className="relaySettings">
       <Switch
         checked={relay.enabled}
         disabled={pending}
@@ -620,20 +643,67 @@ function MobileSettings() {
           }
         }}
       />
-      {relay.enabled && <Devices />}
       <p>
         The relay runs even when Gleam is closed. Messages wait on the server while the relay is
         off.
       </p>
+    </div>
+  );
+  return relay.enabled ? (
+    <Devices>{controls}</Devices>
+  ) : (
+    <>
+      {heading}
+      {controls}
     </>
   );
 }
 
-export function Preferences({ close }: { close: () => void }) {
-  const { agents, claudeHistory, configuration, loading, models, preferences: p } = useWorkspace();
+export function Preferences({
+  accounts = false,
+  close,
+}: {
+  accounts?: boolean;
+  close: () => void;
+}) {
+  const {
+    agents,
+    claudeHistory,
+    configuration,
+    loading,
+    machines,
+    models,
+    preferences: p,
+  } = useWorkspace();
   const choices = newChatChoices(models, p);
   const onlyClaude = models.length > 0 && models.every((m) => isClaude(m.id));
-  const [section, show] = useState('appearance');
+  const [section, show] = useState(accounts ? 'accounts' : 'appearance');
+  const sections = onlyClaude
+    ? options.filter((option) => option.value !== 'skills')
+    : [...options];
+  if (!agents?.remote) {
+    sections.push({
+      icon: <DesktopIcon />,
+      label: machines?.length ? 'Workspaces' : 'Add workspace',
+      value: 'machines',
+    });
+  }
+  const [workspacePage, setWorkspacePage] = useState('');
+  const workspaceHeading =
+    section === 'machines' && !!machines?.length && workspacePage ? (
+      <span className="workspaceHeading">
+        <Icon
+          icon={<ArrowLeftIcon />}
+          label="Back to workspaces"
+          onClick={() => setWorkspacePage('')}
+        />
+        {workspacePage === 'add'
+          ? 'Add workspace'
+          : workspacePage === 'defaults'
+            ? 'New chat defaults'
+            : 'Workspace'}
+      </span>
+    ) : undefined;
   const setup = section === 'cloudflare';
   const actions = <Icon icon={<XIcon />} label="Close settings" onClick={close} />;
   return (
@@ -650,9 +720,12 @@ export function Preferences({ close }: { close: () => void }) {
     >
       <Settings
         actions={actions}
-        heading={setup ? null : undefined}
-        onChange={show}
-        sections={onlyClaude ? options.filter((option) => option.value !== 'skills') : options}
+        heading={setup ? null : workspaceHeading}
+        onChange={(value) => {
+          setWorkspacePage('');
+          show(value);
+        }}
+        sections={sections}
         value={setup ? 'connections' : section}
       >
         {setup ? (
@@ -670,7 +743,11 @@ export function Preferences({ close }: { close: () => void }) {
           </>
         ) : (
           <div className="settingsScroll">
-            {section === 'shortcuts' ? (
+            {section === 'accounts' ? (
+              <UsageLimits />
+            ) : section === 'machines' ? (
+              <MachineSettings key={workspacePage} page={workspacePage} show={setWorkspacePage} />
+            ) : section === 'shortcuts' ? (
               <Shortcuts map={p.shortcuts} />
             ) : section === 'connections' ? (
               <Connections onSetup={() => show('cloudflare')}>

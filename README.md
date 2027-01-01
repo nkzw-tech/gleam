@@ -47,6 +47,22 @@ Only Claude chats started in Gleam appear by default. **Show Claude Code chats s
 
 On a paired iPhone, tap the model in the composer to choose a model and reasoning effort for your next message. New chats offer Codex and Claude Code when both are available. Open Gleam on your Mac first so the relay can connect to Claude Code. Existing chats keep their agent. A cloud runner uses its configured agent for new chats.
 
+## Add another workspace
+
+Gleam runs locally until you add another computer. Each workspace uses its own Codex and Claude Code sign-ins, projects and checkouts. Chats stay with the machine and agent where they started.
+
+1. Use Node.js 26.12 or newer on the other computer. Check that you can reach it from your Mac with noninteractive SSH, for example over your tailnet. Verify its SSH host key before pairing.
+2. On the other computer, run `npx @nkzw/gleam workspace pair`. This saves the worker for future connections without a global install. For guided setup, run `npx @nkzw/gleam workspace add` instead to set a name, a fallback folder and which agents to offer. The code expires after five minutes.
+3. In Gleam on your Mac, open **Settings → Add workspace**. Enter your SSH destination and the code. Pick which agents to use and link checkouts that should appear together in the sidebar.
+
+Use the project’s new chat menu to choose a machine and agent. A project default can skip that choice. The device icon identifies the destination. If the machine goes offline, your draft stays on this device. Pause a workspace to stop connecting without losing its pairing.
+
+Drop files into a remote chat to upload them to that machine. The desktop notes panel edits Markdown in the remote workspace or its `~/Notes` folder. Reports and mockups open inline and save choices on the machine that created them.
+
+To use a second Mac while the first one sleeps, [pair its relay directly with your iPhone](mobile/README.md#connect-another-mac-directly). Only the selected machine and its host need to be reachable.
+
+Alternatively, turn on read-only access or control in desktop workspace settings to forward chats through an existing paired Mac. Forwarding is off by default and requires that Mac’s relay and SSH connection to stay online. Control lets paired devices with write access run commands on the remote machine. If you also pair that machine directly, Gleam shows it once and prefers the direct connection.
+
 ## Work in a thread
 
 Use ⌘N for a new chat, ⌘P to search, ⌘⌥R to rename and ⌘, for settings. Right-click a project or chat for more actions. Drag a chat to another project to organize it. The thread retains its original checkout. For older conversations without a server project, Gleam reads Codex Desktop’s local sidebar assignments in read-only mode. If Desktop has no assignment, only an exact folder match with one project counts. Explicitly unassigned and ambiguous conversations stay in Chats. Gleam reads existing Codex projects and keeps custom groups, icons and default folders in the local profile.
@@ -95,3 +111,5 @@ Run `vp install --frozen-lockfile` once at the repository root. The desktop clie
 Run `vp run verify:mobile` for the Void build, local integration tests and Swift persistence tests. Run `vp run verify` to include the desktop build, unit tests and Electron tests. See [Release checks](RELEASING.md) to check the standalone npm archive and compile the iPhone app. The UI tests use temporary profiles and repositories. The Codex integration test uses the installed CLI with an isolated home and a local streaming provider. It sends no paid model requests.
 
 With Claude Code installed, run `vp run build` followed by `node scripts/claude-smoke.mjs`. This uses a hidden desktop window, a temporary Claude profile and a local model fixture. It covers a pending question across a relaunch, tool use, a subagent, an inline review and a follow-up after the host exits.
+
+Run `node scripts/workspace-smoke.mjs --claude` to exercise both agent adapters across two isolated workspaces with the installed Claude CLI and a local model fixture. The standard smoke suite uses a local SSH stand-in and the Codex fixture. Neither test connects to paired computers.

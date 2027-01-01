@@ -206,7 +206,7 @@ export async function interactive(home, origin, manage) {
           { label: 'Read only', value: 'read' },
           {
             hint: 'Can start turns and approve requests',
-            label: 'Use my Codex settings',
+            label: 'Allow control',
             value: 'control',
           },
           { label: 'Cancel', value: 'cancel' },
@@ -247,12 +247,12 @@ export async function wired(home, manage, device, requested) {
     requested ??
     (process.stdin.isTTY
       ? await select({
-          message: 'Allow this device to control Codex?',
+          message: 'Allow this device to control agents on this Mac?',
           options: [
             { label: 'Read only', value: 'read' },
             {
               hint: 'Can start turns and approve requests',
-              label: 'Use my Codex settings',
+              label: 'Allow control',
               value: 'control',
             },
           ],

@@ -333,7 +333,7 @@ export class ClaudeEvents {
       }
       const input = record(block.input);
       const status = 'inProgress';
-      if (name === 'AskUserQuestion') {
+      if (name === 'AskUserQuestion' || name === 'mcp__gleam__set_title') {
         continue;
       }
       if (name === 'Agent' || name === 'Task') {

@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'vite-plus/test';
-import { comparisonPaths, imagePath, localLinks } from '../src/localLinks.ts';
+import {
+  comparisonPaths,
+  imagePath,
+  localLinks,
+  remoteResource,
+  remotePath,
+} from '../src/localLinks.ts';
 
 test('preserves Codex file links and only transforms local Markdown destinations', () => {
   assert.equal(
@@ -47,4 +53,24 @@ test('screenshot comparisons follow labels or filenames, never arbitrary gallery
   );
   reversed.set('c.png', 'More');
   assert.equal(comparisonPaths(reversed), undefined);
+});
+
+test('remote links never resolve file paths and loopback addresses on this machine', () => {
+  for (const path of [
+    '../file',
+    '/dir/a.mp4',
+    'file:///dir/a.md',
+    '//localhost:9000',
+    'http://localhost:8080',
+    'http://127.1',
+    'http://[::1]',
+    'http://app.localhost:80',
+    'gleam://app/link',
+  ]) {
+    assert.equal(remoteResource(path), true, path);
+  }
+  assert.equal(remoteResource('https://example.com'), false);
+  assert.equal(remoteResource('#section'), false);
+  assert.equal(remotePath('./src/index.ts:30', '/remote/app'), '/remote/app/src/index.ts');
+  assert.equal(remotePath('../index.ts', '/remote/app'), '/remote/index.ts');
 });

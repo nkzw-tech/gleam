@@ -1,3 +1,4 @@
+import { machineId } from '../agent/machines.ts';
 import { type Project, ungrouped } from './projects.ts';
 
 const cache = new Map<string, Promise<{ artwork: string; template: boolean } | undefined>>();
@@ -53,7 +54,7 @@ export async function shareProjects(
     if (signal.aborted) {
       return;
     }
-    if (project.id === ungrouped) {
+    if (machineId(project.id) || project.id === ungrouped) {
       continue;
     }
     if (project.removed) {
