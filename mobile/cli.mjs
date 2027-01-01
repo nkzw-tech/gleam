@@ -78,7 +78,8 @@ async function screenshot(path) {
 
 /** @param {string} target @param {import('./contracts.ts').Options} values */
 export async function pack(target, values) {
-  const thread = values.thread || process.env.GLEAM_CLAUDE_THREAD_ID || process.env.CODEX_THREAD_ID;
+  const agentThread = process.env.GLEAM_CLAUDE_THREAD_ID || process.env.CODEX_THREAD_ID;
+  const thread = values.thread || agentThread;
   const path = resolve(target);
   const preview =
     values['from-chat'] || (thread && /\.html?$/i.test(path))
@@ -188,7 +189,12 @@ export async function pack(target, values) {
       title,
       upstream: values.upstream,
     },
-    sourceThread: snapshot ? thread : undefined,
+    // Hosted agents publish standalone HTML directly from their container.
+    sourceThread: snapshot
+      ? thread
+      : html && process.env.GLEAM_RUNNER_ROOT
+        ? agentThread
+        : undefined,
   };
 }
 

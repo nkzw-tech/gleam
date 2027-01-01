@@ -112,12 +112,32 @@ function publish(id, thread) {
     {
       cwd: import.meta.dirname,
       env: {
+        GLEAM_RUNNER_ROOT: home + '/project',
         HOME: home,
         PATH: process.env.PATH,
-        ...(thread && { GLEAM_CLAUDE_THREAD_ID: thread, GLEAM_RUNNER_ROOT: home + '/project' }),
+        ...(thread?.startsWith('claude:')
+          ? { GLEAM_CLAUDE_THREAD_ID: thread }
+          : { CODEX_THREAD_ID: thread }),
       },
     },
   );
+}
+/** @param {string} id @param {string} thread */
+async function checkOrigin(id, thread) {
+  publish(id, thread);
+  /** @type {typeof import('../routes.mjs')} */
+  const { Routes } = await import('./' + runtime + '/mobile/routes.mjs');
+  const routes = new Routes(home + '/.gleam-mobile');
+  try {
+    assert.ok(
+      Object.entries(routes.origins()).some(
+        ([key, value]) => key.startsWith(id + ':') && value === thread,
+      ),
+      id + ' review route',
+    );
+  } finally {
+    routes.close();
+  }
 }
 try {
   await ready();
@@ -181,6 +201,7 @@ try {
     ws.close();
     await once(ws, 'close');
   }
+  await checkOrigin('codex-review', threadId);
   const url = 'http://127.0.0.1:5746/v1/threads';
   assert.equal((await fetch(url)).status, 401);
   for (let i = 0; ; i++) {
@@ -238,15 +259,7 @@ try {
         assert.fail('Missing hosted Claude reply');
       };
       await read(chat.id, 1);
-      publish('cloud-review', chat.id);
-      /** @type {typeof import('../routes.mjs')} */
-      const { Routes } = await import('./' + runtime + '/mobile/routes.mjs');
-      const routes = new Routes(home + '/.gleam-mobile');
-      try {
-        assert.ok(Object.values(routes.origins()).includes(chat.id), 'Claude review route');
-      } finally {
-        routes.close();
-      }
+      await checkOrigin('cloud-review', chat.id);
       /** @param {string} thread */
       const post = async (thread) => {
         const nonce = randomBytes(12);
