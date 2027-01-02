@@ -584,6 +584,10 @@ try {
   await page.keyboard.press('Enter');
   await page.locator('.chatTitle[title="Another direction"]').waitFor();
   await page.locator('.promptText [contenteditable=true]:focus').waitFor();
+  // Hold automatic reconnect while exercising the manual controls.
+  const now = Date.now();
+  await page.clock.install({ time: now });
+  await page.clock.pauseAt(now + 60_000);
   const showError = () =>
     app.evaluate(({ BrowserWindow }) => {
       BrowserWindow.getAllWindows()[0].webContents.send('codex-event', {
@@ -604,6 +608,11 @@ try {
   await alert.waitFor({ state: 'detached' });
   await showError();
   await alert.getByRole('button', { name: 'Reconnect' }).click();
+  await alert.waitFor({ state: 'detached' });
+  await row.waitFor();
+  await showError();
+  await alert.waitFor();
+  await page.clock.fastForward(1000);
   await alert.waitFor({ state: 'detached' });
   assert.deepEqual(errors, []);
   console.log(
