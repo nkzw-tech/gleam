@@ -508,7 +508,7 @@ enum GleamError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .access: "Sign in to Cloudflare Access."
-        case .pairing: "Pair this iPhone with your server to continue."
+        case .pairing: "Pair this device with your server to continue."
         case .disconnected: "Check your connection to Gleam and try again."
         case .invalid: "This download is incomplete or unsupported."
         case .http(let status): "The server returned an error (\(status))."

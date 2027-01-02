@@ -71,7 +71,11 @@ test('streams, prevents implicit steering, associates explicit steering and stop
   const { client, events, next } = fixture(t);
   const { id } = await client.call('create', { cwd: process.cwd() });
   const started = next('started');
-  const { turnId } = await client.call('send', { context: 'context', text: 'slow', threadId: id });
+  const { turnId } = await client.call('send', {
+    context: 'context',
+    text: 'Wait for steer: first',
+    threadId: id,
+  });
   assert.equal((await started).turnId, turnId);
   await assert.rejects(client.call('send', { text: 'second', threadId: id }), /busy/);
   await assert.rejects(
@@ -89,7 +93,7 @@ test('streams, prevents implicit steering, associates explicit steering and stop
     'Received: redirect',
   );
   const stop = next('completed');
-  const second = await client.call('send', { text: 'slow again', threadId: id });
+  const second = await client.call('send', { text: 'Wait for steer: interrupt', threadId: id });
   await client.call('interrupt', { threadId: id, ...second });
   assert.equal((await stop).status, 'interrupted');
 });
@@ -419,7 +423,7 @@ test('another client cannot answer the same side question from a stale card or h
   assert.equal(desktop.events.filter((event) => event.type === 'request').length, 1);
 });
 
-test('a title tool replaces the preview only on the first turn', async (t) => {
+test('a title tool batched with turn/start replaces the preview only on the first turn', async (t) => {
   const { client, events, next } = fixture(t);
   const { id } = await client.call('create', { cwd: process.cwd() });
   for (const expected of ['requested', 'not requested']) {

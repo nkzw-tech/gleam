@@ -6,6 +6,15 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { buildArgs } from '../install.mjs';
 
+// Keep separate CLI processes to test persistence. Reuse only compiled code inside each fixture.
+function testCLI(env) {
+  return (...args) =>
+    execFileSync(process.execPath, [join(import.meta.dirname, '../cli.mjs'), ...args], {
+      env: { ...env, NODE_COMPILE_CACHE: join(env.HOME, 'compile-cache') },
+      stdio: 'pipe',
+    });
+}
+
 void test('the iPhone build uses a distinct team, device and bundle', () => {
   const device = '00000000-0000000000000000';
   const team = 'A123456789';
@@ -72,11 +81,7 @@ void test(
       PATH: home + ':/usr/bin:/bin',
     };
     mkdirSync(env.GLEAM_CLI_HOME);
-    const cli = (...args) =>
-      execFileSync(process.execPath, [join(import.meta.dirname, '../cli.mjs'), ...args], {
-        env,
-        stdio: 'pipe',
-      });
+    const cli = testCLI(env);
     cli('setup', '--local', '--origin', 'https://phone.example.com', '--yes');
     cli('install', 'ios', '--device', '00000000-0000000000000000', '--team', 'A123456789');
     const [phone] = JSON.parse(cli('devices')).devices;
@@ -129,9 +134,9 @@ void test(
       bundle,
       bundle,
     ]);
-    assert.throws(() => cli('update', '--device', '00000000-0000000000000003'));
+    assert.throws(() => cli('update', '--device', '00000000-0000000000000003'), /Add this device/);
     assert.match(readFileSync(join(home, 'service'), 'utf8'), /bootstrap/);
-    assert.throws(() => cli('update', '--team', 'OTHER12345'));
+    assert.throws(() => cli('update', '--team', 'OTHER12345'), /Changing signing teams/);
   },
 );
 
@@ -142,11 +147,7 @@ void test(
     const home = mkdtempSync(join(tmpdir(), 'gleam-brew-'));
     t.after(() => rmSync(home, { force: true, recursive: true }));
     const env = { GLEAM_CLI_HOME: home, HOME: home, PATH: home };
-    const cli = (...args) =>
-      execFileSync(process.execPath, [join(import.meta.dirname, '../cli.mjs'), ...args], {
-        env,
-        stdio: 'pipe',
-      });
+    const cli = testCLI(env);
     assert.throws(
       () => cli('setup', '--mac'),
       /Homebrew is required.*github\.com\/nkzw-tech\/gleam\/releases/,
@@ -183,11 +184,7 @@ void test(
     writeFileSync(join(home, 'launchctl'), '#!/bin/sh\necho "$1" >> "$HOME/service"\n', {
       mode: 0o700,
     });
-    const cli = (...args) =>
-      execFileSync(process.execPath, [join(import.meta.dirname, '../cli.mjs'), ...args], {
-        env,
-        stdio: 'pipe',
-      });
+    const cli = testCLI(env);
     cli('setup', '--host', '--local', '--origin', 'https://gleam.example.org', '--yes');
     cli('update');
     assert.equal(readFileSync(join(home, 'service'), 'utf8').match(/bootstrap/g)?.length, 2);

@@ -10,7 +10,11 @@ Publish every npm version with the `latest` dist-tag, including prereleases. The
 
 **Make `nkzw-tech/gleam` public before pushing the first release tag.** Verify that `gh repo view nkzw-tech/gleam --json visibility --jq .visibility` returns `PUBLIC` before publishing.
 
-Run the Release workflow with publishing disabled first. It produces an npm archive and a local Mac build. Publishing defaults to the CLI alone. Choose `cli` for npm, `desktop` for a signed and notarized GitHub release plus Homebrew, or `both` to sign first and publish both. You can run `desktop` on the same tag after an npm release without republishing the CLI.
+Wait for all jobs on the main push to pass. CI tests the packaged CLI and iPhone app alongside the desktop, hosted runner and shared checks. The main push also creates the release candidates. Rerun failed jobs individually.
+
+Run Release with publishing disabled on that commit to check the candidate archives. Release only accepts a successful main push in this repository with the same commit SHA. It reuses those immutable artifact IDs for signing, publishing and GitHub downloads. If the archives have expired after seven days, rerun the full main push workflow for that commit. Never move a published tag.
+
+Publishing defaults to the CLI alone. Choose `cli` for npm, `desktop` for a signed and notarized GitHub release plus Homebrew, or `both` to sign first and publish both. You can run `desktop` on the same tag after an npm release without republishing the CLI.
 
 Set up protected GitHub environments for release tags. The CLI only needs `npm-release`.
 

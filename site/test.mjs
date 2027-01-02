@@ -2,21 +2,23 @@ import assert from 'node:assert/strict';
 import { chromium, webkit } from 'playwright';
 const engine = process.argv[2] === 'webkit' ? webkit : chromium;
 const origin = process.env.SITE_URL || 'http://127.0.0.1:4617';
-for (const path of ['/', '/setup', '/guide']) {
-  const response = await fetch(origin + path);
-  assert(response.ok);
-  const html = await response.text();
-  assert.match(html, /<h1[ >]/);
-  assert.match(html, /gleam.nakazawa.tech\/og.png/);
-}
+await Promise.all(
+  ['/', '/setup', '/guide'].map(async (path) => {
+    const response = await fetch(origin + path);
+    assert(response.ok, path + ' returned ' + response.status);
+    const html = await response.text();
+    assert.match(html, /<h1[ >]/, path);
+    assert.match(html, /gleam.nakazawa.tech\/og.png/);
+  }),
+);
 const browser = await engine.launch();
-try {
-  for (const width of [390, 1280]) {
-    const page = await browser.newPage({
-      colorScheme: width === 390 ? 'dark' : 'light',
-      reducedMotion: 'reduce',
-      viewport: { height: 870, width },
-    });
+async function checkTour(width) {
+  const page = await browser.newPage({
+    colorScheme: width === 390 ? 'dark' : 'light',
+    reducedMotion: 'reduce',
+    viewport: { height: 870, width },
+  });
+  try {
     page.setDefaultTimeout(5000);
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
@@ -279,8 +281,14 @@ try {
     await prompt.press('Enter');
     await page.getByRole('heading', { name: 'Work with Codex or Claude Code' }).waitFor();
     assert.deepEqual(errors, []);
+  } catch (error) {
+    throw new Error(`Tour failed at ${width}px on ${page.url()}`, { cause: error });
+  } finally {
     await page.close();
   }
+}
+try {
+  await Promise.all([390, 1280].map(checkTour));
 } finally {
   await browser.close();
 }

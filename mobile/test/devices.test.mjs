@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { Entry } from '@napi-rs/keyring';
 import { ChatSession } from '../chat.mjs';
-import { active, devices, pairing } from '../devices.mjs';
+import { active, devices, pairing, wired } from '../devices.mjs';
 import { Registry } from '../registry.mjs';
 import { createGleamServer } from '../server.mjs';
 
@@ -18,7 +18,7 @@ function seal(key, domain, input) {
   box.setAAD(Buffer.from(domain));
   return Buffer.concat([iv, box.update(input), box.final(), box.getAuthTag()]).toString('base64');
 }
-void test('pair a phone once, enforce Mac permissions, then reject its token after disconnection', async (t) => {
+void test('each device needs its own invitation and keeps independent access after another disconnects', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'gleam-pair-'));
   const db = new Registry(dir);
   const host = 'https://example.org';
@@ -99,8 +99,41 @@ void test('pair a phone once, enforce Mac permissions, then reject its token aft
     true,
   );
   assert.equal(called, false);
+  // The first key is now in the relay cache. Pair another device while the
+  // first is still active and verify both clients against the same server.
+  const tablet = randomBytes(64);
+  const tabletToken = 'g1_' + tablet.subarray(32).toString('hex');
+  const invitation = new URL((await run('start')).link);
+  assert.equal(invitation.searchParams.get('family'), '1');
+  const tabletCode = invitation.hash.slice(1);
+  const payload = Buffer.concat([tablet, Buffer.from('iPad')]);
+  const tabletClaim = seal(
+    Buffer.from(hash('gleam-invite-v1:' + tabletCode), 'hex'),
+    'gleam-pair-v1:' + host,
+    payload,
+  );
+  db.claim(hash(tabletCode), tabletClaim);
+  const approved = await run('approve', hash(payload).slice(0, 8), 'control');
+  assert.equal(approved.devices.length, 2);
+  const tabletId = hash(tabletToken);
+  assert.equal(approved.devices.find((item) => item.id === tabletId).name, 'iPad');
+  await run('rename', tabletId, undefined, ' Travel iPad ');
+  for (const name of ['  ', 'x'.repeat(81), 'Bad\nName']) {
+    await assert.rejects(run('rename', tabletId, undefined, name));
+  }
+  const paired = () => new Map(active(dir).map((item) => [item.id, item]));
+  assert.equal(paired().get(device.id).readOnly, true);
+  assert.deepEqual(paired().get(tabletId).key, tablet.subarray(0, 32));
+  assert.equal(paired().get(tabletId).readOnly, false);
   await run('permissions', device.id, 'control');
-  assert.equal(active(dir)[0].readOnly, false);
+  await run('permissions', tabletId, 'read');
+  assert.equal(paired().get(device.id).readOnly, false);
+  assert.equal(paired().get(tabletId).readOnly, true);
+  assert.equal(devices(dir).find((d) => d.id === tabletId).name, 'Travel iPad');
+  const tabletCatalog = () =>
+    fetch(url + 'catalog', { headers: { authorization: 'Bearer ' + tabletToken } });
+  assert.equal((await tabletCatalog()).status, 200);
+  assert.equal((await catalog()).status, 200);
   await assert.rejects(
     pairing(
       dir,
@@ -112,8 +145,13 @@ void test('pair a phone once, enforce Mac permissions, then reject its token aft
       device.id,
     ),
   );
-  assert.deepEqual(active(dir), []);
+  assert.deepEqual([...paired().keys()], [tabletId]);
   await run('remove', device.id);
+  assert.equal((await catalog()).status, 401);
+  assert.equal((await tabletCatalog()).status, 200);
+  assert.deepEqual([...paired().keys()], [tabletId]);
+  await run('remove', tabletId);
+  assert.equal((await tabletCatalog()).status, 401);
   assert.equal(saved, undefined);
   assert.equal(active(dir).length, 0);
   assert.equal((await catalog()).status, 401);
@@ -121,4 +159,22 @@ void test('pair a phone once, enforce Mac permissions, then reject its token aft
   const expired = hash(new URL(second.link).hash.slice(1));
   db.db.prepare('UPDATE invitations SET expires=0 WHERE id=?').run(expired);
   assert.throws(() => db.claim(expired, claim), /expired/);
+});
+
+void test('wired installs disambiguate default names and keep custom names on reinstall', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'gleam-wired-'));
+  t.after(() => rmSync(dir, { force: true, recursive: true }));
+  let saved;
+  t.mock.method(Entry.prototype, 'setPassword', (key) => (saved = key));
+  t.mock.method(Entry.prototype, 'getPassword', () => saved);
+  const manage = t.mock.fn();
+  await wired(dir, manage, 'a:bundle', 'read', 'iPhone');
+  const credentials = await wired(dir, manage, 'b:bundle', 'control', 'iPhone');
+  const id = hash(credentials.token);
+  assert.equal(devices(dir).find((d) => d.id === id).name, 'iPhone 2');
+  await pairing(dir, '', manage, 'rename', id, undefined, 'Work');
+  assert.deepEqual(await wired(dir, manage, 'b:bundle', 'read', 'iPhone'), credentials);
+  assert.equal(devices(dir).length, 2);
+  assert.equal(devices(dir).find((d) => d.id === id).name, 'Work');
+  assert.equal(manage.mock.callCount(), 2);
 });

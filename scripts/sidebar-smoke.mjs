@@ -121,7 +121,10 @@ try {
   await other.locator('.projectName small').waitFor();
   assert.equal(await mobileDrop({ id: 'welcome', project: 'example', type: 'thread' }), true);
   await example.locator('.projectName small').waitFor();
-  await row.locator('.markBox').dragTo(other, { targetPosition: { x: 40, y: 28 } });
+  await page.locator('.projectBlock:first-child[data-project-id="example"]').waitFor();
+  const bottom = await other.evaluate((block) => block.clientHeight - 4);
+  await row.locator('.markBox').dragTo(other, { targetPosition: { x: 40, y: bottom } });
+  await page.locator('.projectBlock:first-child[data-project-id="other"]').waitFor();
   assert.deepEqual(await order(), ['other', 'example']);
   await page.reload();
   await other.waitFor();
@@ -276,7 +279,7 @@ try {
   await page.locator('.promptText [contenteditable=true]:focus').waitFor();
   await row.click();
   await page.locator('.promptText [contenteditable=true]:focus').waitFor();
-  await page.keyboard.insertText('slow response');
+  await page.keyboard.insertText('Wait for steer: background work');
   await page.keyboard.press('Enter');
   const spinner = entry.locator('.threadSpinner');
   await spinner.waitFor();
@@ -316,7 +319,7 @@ try {
   const group = page.locator('.groupEntry .navButton');
   await group.click();
   await group.locator('.threadSpinner').waitFor();
-  // Finish the background turn explicitly instead of waiting for the slow fixture.
+  // Finish only once we’ve observed the collapsed group spinner.
   await page.evaluate(() => window.gleam.codex('steer', { text: 'Finish', threadId: 'welcome' }));
   const hiddenDot = page.locator('.projectDot');
   await hiddenDot.hover();

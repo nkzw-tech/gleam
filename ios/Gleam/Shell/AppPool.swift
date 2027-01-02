@@ -447,8 +447,9 @@ struct AppFailure: View {
                 if !sent {
                     let draft = store.appChat(item).draft
                     // Send only a fixed diagnosis and the revision, never raw error text or app data.
-                    store.editMessage(draft, text: "I couldn’t open this app on my iPhone. " + reason.rawValue +
-                        " Please investigate this revision, fix the issue and verify the app opens on iPhone.")
+                    let device = UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
+                    store.editMessage(draft, text: "I couldn’t open this app on my \(device). " + reason.rawValue +
+                        " Please investigate this revision, fix the issue and verify the app opens on \(device).")
                     guard store.send(draft, from: item) else { return }
                     sent = true
                 }

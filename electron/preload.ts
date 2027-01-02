@@ -37,7 +37,8 @@ if (process.isMainFrame) {
       };
     },
     machines: (action) => ipc.invoke('machines', action),
-    mobileDevices: (action, value, mode) => ipc.invoke('mobileDevices', action, value, mode),
+    mobileDevices: (action, value, mode, name) =>
+      ipc.invoke('mobileDevices', action, value, mode, name),
     mobileProjects: (projects) => ipc.invoke('mobileProjects', projects),
     mobileRelay: (enabled) => ipc.invoke('mobileRelay', enabled),
     mobileThreads: (threads, workspace) => ipc.invoke('mobileThreads', threads, workspace),

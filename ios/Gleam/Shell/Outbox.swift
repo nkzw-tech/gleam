@@ -18,7 +18,7 @@ struct DeliveryLabel: View {
     var body: some View {
         Group {
             if draft.queued != nil {
-                Label(draft.draft ? "Earlier message queued" : "Queued on iPhone", systemImage: "clock")
+                Label(draft.draft ? "Earlier message queued" : "Queued on this device", systemImage: "clock")
             } else if draft.sent {
                 switch draft.delivery {
                 case .started:

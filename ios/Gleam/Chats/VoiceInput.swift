@@ -42,7 +42,7 @@ struct VoiceSettings: View {
                     if models.installed { Text("Parakeet Redux").tag(true) }
                 }.pickerStyle(.inline).labelsHidden()
             } footer: {
-                Text("Apple transcribes as you speak. Parakeet Redux transcribes when you stop. Both keep audio on your iPhone.")
+                Text("Apple transcribes as you speak. Parakeet Redux transcribes when you stop. Both keep audio on this device.")
             }
             Section {
                 if models.installed {

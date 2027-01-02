@@ -15,15 +15,16 @@ struct ConnectMac: View {
     @State private var pending = false
     @State private var login = false
 
-    private var invite: (URL,String)? {
+    private var invite: (URL,String,Bool)? {
         guard let url = link ?? URL(string:text.trimmingCharacters(in:.whitespacesAndNewlines)),
               url.scheme=="gleam",url.host=="pair",
               let code=url.fragment,code.range(of:"^[a-f0-9]{32}$",options:.regularExpression) != nil,
-              let host=URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems?.first(where:{$0.name=="host"})?.value,
+              let items=URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems,
+              let host=items.first(where:{$0.name=="host"})?.value,
               let origin=URL(string:host), origin.scheme=="https",origin.host != nil,
               origin.path.isEmpty,origin.user==nil,origin.password==nil,origin.query==nil,origin.fragment==nil
         else {return nil}
-        return (origin,code)
+        return (origin,code,items.contains { $0.name == "family" && $0.value == "1" })
     }
 
     var body: some View {
@@ -31,7 +32,7 @@ struct ConnectMac: View {
             Image(systemName:check.isEmpty ? "qrcode.viewfinder":"iphone.and.arrow.forward.inward")
                 .font(.system(size:52)).foregroundStyle(.tint).accessibilityHidden(true)
             Text(check.isEmpty ? "Connect a Mac":"Check your Mac").font(.title.bold())
-            if let (host,_) = invite {
+            if let (host,_,_) = invite {
                 Text(host.absoluteString).foregroundStyle(.secondary)
                 if !check.isEmpty {
                     Text(check).font(.title.monospaced()).tracking(3)
@@ -49,19 +50,23 @@ struct ConnectMac: View {
         }
         .multilineTextAlignment(.center).padding(28)
         .sheet(isPresented:$login) {
-            if let (origin,_) = invite {
+            if let (origin,_,_) = invite {
                 AccessBrowser(api:GleamServer(origin:origin,token:"")) {login=false;pending=true}
             }
         }
         .task(id:pending) {
-            guard pending, let (origin,code)=invite else {return}
+            guard pending, let (origin,code,includeFamily)=invite else {return}
             defer {pending=false}
             error=""
             do {
                 let secret=SymmetricKey(size:.bits256).withUnsafeBytes {Data($0)}
                 let bearer=SymmetricKey(size:.bits256).withUnsafeBytes {Data($0)}
                 let token="g1_"+bearer.hex
-                let payload=secret+bearer
+                var payload=secret+bearer
+                if includeFamily {
+                    let family = UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
+                    payload.append(contentsOf: family.utf8)
+                }
                 let key=SymmetricKey(data:SHA256.hash(data:Data(("gleam-invite-v1:"+code).utf8)))
                 let box=try AES.GCM.seal(payload,using:key,authenticating:Data(("gleam-pair-v1:"+origin.absoluteString).utf8))
                 guard let bytes=box.combined else {throw GleamError.invalid}

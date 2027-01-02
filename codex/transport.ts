@@ -74,7 +74,14 @@ export class AppServer {
       return;
     }
     if (typeof message?.method === 'string') {
-      this.options.onMessage(message);
+      // readline and ws can deliver several frames in a single callback. Let
+      // the preceding RPC's await continuation run first so a turn/start
+      // response registers its tool scope before the first item/tool/call.
+      queueMicrotask(() => {
+        if (this.child || this.socket) {
+          this.options.onMessage(message);
+        }
+      });
       return;
     }
     const request = this.pending.get(message?.id);

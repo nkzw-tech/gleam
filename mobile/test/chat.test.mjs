@@ -466,22 +466,31 @@ void test('an encrypted app conversation reads a live response through the CLI',
   routes.bind('b'.repeat(64), thread, app);
   const session = new ChatSession(key, async () => ({}));
   session.exchange = (input) => exchange(routes, input);
-  const cli = promisify(execFile)(process.execPath, ['cli.mjs', 'data', app], {
-    env: { ...process.env, CODEX_THREAD_ID: thread, GLEAM_RELAY_HOME: home, HOME: home },
-    timeout: 5000,
-  });
+  const cli = promisify(execFile)(
+    process.execPath,
+    [join(import.meta.dirname, '../cli.mjs'), 'data', app],
+    {
+      env: { CODEX_THREAD_ID: thread, GLEAM_RELAY_HOME: home, HOME: home },
+      timeout: 5000,
+    },
+  );
   const poll = async (reply) =>
     open(await session.handle(seal({ ...query(), action: 'data', app, reply }), call));
-  let job;
-  for (let i = 0; i < 100 && !job; i++) {
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    job = (await poll()).job;
-  }
-  assert.ok(job);
   const data = { 'items.v1': [{ name: 'Gloves' }] };
   const version = 'c'.repeat(64);
-  await poll({ id: job.id, value: JSON.stringify(data), version });
-  assert.deepEqual(JSON.parse((await cli).stdout), { data, version });
+  const reply = async () => {
+    const id = await t.waitFor(
+      async () => {
+        const { job } = await poll();
+        assert.ok(job?.id, 'Waiting for the CLI data request');
+        return job.id;
+      },
+      { interval: 20, timeout: 2000 },
+    );
+    await poll({ id, value: JSON.stringify(data), version });
+  };
+  const [{ stdout }] = await Promise.all([cli, reply()]);
+  assert.deepEqual(JSON.parse(stdout), { data, version });
 });
 
 void test('chat actions use the Mac workspace and revision, and never start a turn', async () => {

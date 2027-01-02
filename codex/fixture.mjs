@@ -1,8 +1,11 @@
 #!/usr/bin/env node
 import { randomUUID } from 'node:crypto';
-// A deterministic app-server for Electron and IPC tests. No disk or network access.
+import { existsSync, watch } from 'node:fs';
+import { dirname } from 'node:path';
 import { createInterface } from 'node:readline';
 import parity from '../agent/fixtures/status.json' with { type: 'json' };
+
+// Local app-server fixture for Electron and IPC tests.
 const cwd = process.env.GLEAM_TEST_PROJECT ?? process.cwd();
 const rpc = (message) => process.stdout.write(JSON.stringify(message) + '\n');
 const notify = (method, params) => rpc({ method, params });
@@ -99,7 +102,7 @@ function start(thread, turn, params) {
   const item = { ...user(text), clientId: params.clientUserMessageId, content: params.input };
   turn.items.push(item);
   notify('item/completed', { ...p, item });
-  // Keep the turn open until the queue-edit test steers it, even on slow CI.
+  // Hold the turn until the test steers or interrupts it.
   if (text.startsWith('Wait for steer: ')) {
     return;
   }
@@ -249,18 +252,14 @@ function start(thread, turn, params) {
       rpc({ id, method: 'item/tool/call', params: { ...p, arguments: args, callId: id, tool } });
     };
     if (text === 'Improve workspace filters') {
-      setTimeout(
-        () =>
-          call('gleam_set_title', { title: 'Workspace filters' }, () =>
-            complete(
-              thread,
-              turn,
-              params.additionalContext.gleam_title?.value.includes('set_title')
-                ? 'requested'
-                : 'not requested',
-            ),
-          ),
-        0,
+      call('gleam_set_title', { title: 'Workspace filters' }, () =>
+        complete(
+          thread,
+          turn,
+          params.additionalContext.gleam_title?.value.includes('set_title')
+            ? 'requested'
+            : 'not requested',
+        ),
       );
       return;
     }
@@ -315,7 +314,7 @@ function start(thread, turn, params) {
         response +
         '\n\nCompare the captures below.\n\n## Findings\n\n- All tests passed.'
       : response;
-  setTimeout(() => complete(thread, turn, answer), /^slow/i.test(text) ? 5000 : 250);
+  setImmediate(() => complete(thread, turn, answer));
 }
 createInterface({ input: process.stdin }).on('line', (line) => {
   const { id, method, params: p = {}, result } = JSON.parse(line);
@@ -546,7 +545,19 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     }
     case 'turn/start': {
       if (p.input[0].text === 'Reject before acceptance') {
-        setTimeout(() => fail('Submission refused'), 750);
+        const gate = process.env.GLEAM_TEST_REJECTION_GATE;
+        if (!gate) {
+          return fail('Submission refused');
+        }
+        // Let the UI test edit the next draft before rejecting the pending turn.
+        const watcher = watch(dirname(gate), { persistent: false }, release);
+        function release() {
+          if (existsSync(gate)) {
+            watcher.close();
+            fail('Submission refused');
+          }
+        }
+        release();
         return;
       }
       if (t.status.type === 'active') {
@@ -556,9 +567,17 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       t.status = { type: 'active' };
       const turn = { id: randomUUID(), items: [], status: 'inProgress' };
       t.turns.push(turn);
+      // Deliver the acknowledgement and first tool call in one pipe write.
+      const batch = p.input[0].text === 'Improve workspace filters';
+      if (batch) {
+        process.stdout.cork();
+      }
       ok({ turn });
       notify('turn/started', { threadId: t.id, turn });
       start(t, turn, p);
+      if (batch) {
+        process.stdout.uncork();
+      }
       return;
     }
     case 'turn/interrupt':

@@ -52,15 +52,18 @@ During installation, Xcode provisions the app directly. Choose **Read only** or 
 If Gleam is already installed, open **Settings → Connections → Pair device** on the Mac or run `gleam pair` in a terminal.
 
 1. Scan the QR code with Camera and open Gleam. Alternatively, paste the pairing link into **Apps → Settings → Connect a Mac**.
-2. Check the host on the phone and tap **Connect**. Sign in if the host uses Cloudflare Access.
+2. Check the host on the device and tap **Connect**. Sign in if the host uses Cloudflare Access.
 3. Compare the code on both screens. Approve on the Mac only if the codes match. Invitations expire after two minutes and accept one claim.
 
-Read-only devices can read apps and conversations. Control lets the phone start turns and answer approval requests with the permissions of the Codex account on the Mac. Check that account’s sandbox and approval settings before granting control.
+To add another iPhone or iPad, choose **Pair another device** and repeat the steps with a fresh QR code. Each device has its own access level.
 
-Use **Connections** to change access or disconnect a phone. The CLI equivalents are
+Read-only devices can read apps and conversations. Control lets the device start turns and answer approval requests with the permissions of the Codex account on the Mac. Check that account’s sandbox and approval settings before granting control.
+
+Edit the name in **Connections** and press Enter to save it on the Mac. You can also change access or disconnect a device. The CLI equivalents are
 
 ```sh
 gleam devices
+gleam devices <id> --name "Travel iPad"
 gleam devices <id> --mode read
 gleam devices <id> --mode control
 gleam unpair <id>

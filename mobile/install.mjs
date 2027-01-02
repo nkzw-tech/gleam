@@ -87,6 +87,15 @@ function devices() {
     rmSync(dir, { force: true, recursive: true });
   }
 }
+/** @param {string} id */
+function deviceName(id) {
+  try {
+    return devices().find((entry) => entry.value === id)?.label;
+  } catch {
+    // A name lookup should never block pairing by ID.
+    return undefined;
+  }
+}
 function teams() {
   const ids = capture('security', ['find-identity', '-v', '-p', 'codesigning']);
   const pem = capture('security', ['find-certificate', '-a', '-p', '-c', 'Apple Development']);
@@ -184,7 +193,7 @@ export async function install(config, v, update = false) {
     const devices = [...new Set([...prior.devices, device])];
     writeFileSync(path + '.tmp', JSON.stringify({ bundle, devices, team }), { mode: 0o600 });
     renameSync(path + '.tmp', path);
-    await pair(config, device, v.access, bundle, v.mode);
+    await pair(config, device, v.access, bundle, v.mode, deviceName(device));
   }
 }
 /** @param {{label:string,value:string,hint?:string}[]} options @param {string} message @param {string} flag */
@@ -200,7 +209,7 @@ export function pairInstalled(config, target, v) {
   if (!target) {
     throw Error('Specify a device identifier.');
   }
-  return pair(config, target, v.access, prior.bundle || v.bundle, v.mode);
+  return pair(config, target, v.access, prior.bundle || v.bundle, v.mode, deviceName(target));
 }
 /** @param {import('./contracts.ts').Host} config @param {import('./contracts.ts').Options} v */
 export async function updateDevices(config, v) {

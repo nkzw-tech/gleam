@@ -15,7 +15,9 @@ import {
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
+import { Readable } from 'node:stream';
 import { test } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
 import WebSocket from 'ws';
@@ -574,11 +576,14 @@ void test(
     socket.send(JSON.stringify({ chat: ticket.chat, more: true, sealed }));
     const response = await live;
     assert.equal(response.headers.get('content-type'), 'application/x-ndjson');
-    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-    assert.equal((await reader.read()).value, JSON.stringify({ sealed }) + '\n');
+    // HTTP chunks may split a line. Require the first complete update before sending the last.
+    const lines = createInterface({ input: Readable.fromWeb(response.body) })[
+      Symbol.asyncIterator
+    ]();
+    assert.deepEqual(JSON.parse((await lines.next()).value), { sealed });
     socket.send(JSON.stringify({ chat: ticket.chat, sealed: last }));
-    assert.equal((await reader.read()).value, JSON.stringify({ sealed: last }) + '\n');
-    assert.ok((await reader.read()).done);
+    assert.deepEqual(JSON.parse((await lines.next()).value), { sealed: last });
+    assert.ok((await lines.next()).done);
     const pending = receive();
     const sent = await (await request('messages', { sealed: last })).json();
     assert.equal((await pending)[0].receipt, sent.receipt);

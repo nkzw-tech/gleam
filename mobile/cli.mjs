@@ -32,6 +32,7 @@ gleam setup [--platform <url> --origin <url> --project <slug> --yes] [--app <ali
 gleam login [--origin <url>]
 gleam pair [device] [--access]
 gleam devices [<id> --mode read|control]
+gleam devices <id> --name <name>
 gleam unpair <id>
 gleam relay
 gleam publish <file or folder> [--id <slug>] [--title <title>] [--kind web|native]
@@ -345,6 +346,7 @@ async function main() {
       local: boolean,
       mac: boolean,
       mode: string,
+      name: string,
       origin: string,
       pairing: string,
       pinned: boolean,
@@ -584,14 +586,18 @@ async function main() {
         ? 'remove'
         : action === 'devices'
           ? target
-            ? 'permissions'
+            ? v.name !== undefined
+              ? 'rename'
+              : 'permissions'
             : 'list'
           : v.pairing;
     if ((op === 'remove' && !target && !v.id) || (op === 'permissions' && !v.mode)) {
       throw Error('Provide a device ID and the requested permission.');
     }
     console.log(
-      JSON.stringify(await pairing(directory, url, manage, op || 'list', target || v.id, v.mode)),
+      JSON.stringify(
+        await pairing(directory, url, manage, op || 'list', target || v.id, v.mode, v.name),
+      ),
     );
     return;
   }

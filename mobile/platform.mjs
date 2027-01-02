@@ -493,6 +493,7 @@ export async function pair(
   transferAccess = false,
   bundle = 'tech.nakazawa.gleam',
   mode = /** @type {string|undefined} */ (undefined),
+  name = /** @type {string|undefined} */ (undefined),
 ) {
   const userToken = transferAccess ? accessHeaders(config.origin)['cf-access-token'] : undefined;
   if (transferAccess && !userToken) {
@@ -519,6 +520,7 @@ export async function pair(
     },
     device + ':' + bundle,
     mode,
+    name,
   );
   run(
     'xcrun',

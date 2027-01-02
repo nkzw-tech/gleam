@@ -29,6 +29,7 @@ import type { Thread } from '../agent/protocol.ts';
 import { Wordmark } from './Brand.tsx';
 import { CloudflareSetup, Connections } from './Connections.tsx';
 import { owningMachine } from './destinations.ts';
+import { DeviceName } from './DeviceName.tsx';
 import { MachineSettings, UsageLimits } from './MachineSettings.tsx';
 import { chatSelection, isClaude, newChatChoices, selection, showModelPicker } from './models.ts';
 import { Shortcuts } from './ShortcutsPanel.tsx';
@@ -442,6 +443,26 @@ function Devices({ children }: { children: React.ReactNode }) {
   const [error, fail] = useState('');
   const [mode, choose] = useState('read');
   const [remove, confirm] = useState('');
+  const saves = useRef(Promise.resolve());
+  function rename(id: string, name: string, previous: string) {
+    const change = (value: string) =>
+      set((s) => ({
+        ...s,
+        devices: s.devices?.map((d) => (d.id === id ? { ...d, name: value } : d)),
+      }));
+    change(name);
+    fail('');
+    // Clicking a permission button blurs the name first. Finish the local
+    // metadata write before that action reads the same device record.
+    saves.current = saves.current.then(async () => {
+      try {
+        await window.gleam.mobileDevices('rename', id, undefined, name);
+      } catch (error) {
+        change(previous);
+        fail(String(error));
+      }
+    });
+  }
   const waiting = !!state.link && !state.check;
   useEffect(() => {
     let live = true;
@@ -477,6 +498,7 @@ function Devices({ children }: { children: React.ReactNode }) {
     busy(true);
     fail('');
     try {
+      await saves.current;
       const result = await window.gleam.mobileDevices(action, value, access);
       set(result);
       confirm('');
@@ -494,7 +516,7 @@ function Devices({ children }: { children: React.ReactNode }) {
         <h3>Your devices</h3>
         {!state.check && !state.qr && (
           <Button disabled={pending} onClick={() => run('start')}>
-            Pair device
+            {state.devices?.length ? 'Pair another device' : 'Pair device'}
           </Button>
         )}
       </div>
@@ -528,7 +550,7 @@ function Devices({ children }: { children: React.ReactNode }) {
         </div>
       ) : state.qr ? (
         <div className="deviceSetup">
-          <strong>Scan with the device camera</strong>
+          <strong>Scan with your iPhone or iPad</strong>
           <svg
             aria-label="Gleam pairing invitation"
             className="pairQR"
@@ -565,7 +587,11 @@ function Devices({ children }: { children: React.ReactNode }) {
         state.devices?.map((d) => (
           <div className="deviceLine" key={d.id}>
             <div>
-              {d.name}
+              <DeviceName
+                label={'Device name for ' + d.name}
+                name={d.name}
+                onSave={(name) => rename(d.id, name, d.name)}
+              />
               <p>
                 {d.mode === 'revoked'
                   ? 'Disconnect pending'
@@ -621,7 +647,7 @@ function MobileSettings() {
       <>
         {heading}
         <p>
-          Run <code>gleam setup --host</code> on this Mac to connect an iPhone or iPad.
+          Run <code>gleam setup --host</code> on this Mac to connect your devices.
         </p>
       </>
     );
@@ -631,7 +657,7 @@ function MobileSettings() {
       <Switch
         checked={relay.enabled}
         disabled={pending}
-        label="Connect a device"
+        label="Enable the relay"
         onChange={async (enabled) => {
           setPending(true);
           try {

@@ -420,7 +420,7 @@ final class GleamStore {
         guard let key = api.messagingKey else {
             usage = nil
             machineUsage = [:]
-            threadError = "Pair this iPhone with your Mac to send messages."
+            threadError = "Pair this device with your Mac to send messages."
             return
         }
         loadingThreads = true
@@ -1073,7 +1073,7 @@ final class GleamStore {
             }
         }
         guard let key = api.messagingKey else {
-            operationError = "Pair this iPhone with your Mac to send messages."
+            operationError = "Pair this device with your Mac to send messages."
             return false
         }
         do {

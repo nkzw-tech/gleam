@@ -32,6 +32,7 @@ await writeFile(
   join(site, 'server.cjs'),
   `require('node:http').createServer((req,res)=>{if(req.url==='/favicon.ico'){res.writeHead(200,{'content-type':'image/svg+xml'});res.end('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><circle cx="10" cy="10" r="10" fill="blue"/></svg>')}else res.end(String(process.pid))}).listen(+process.env.PORT,'127.0.0.1')`,
 );
+const errors = [];
 let app, page;
 async function launch() {
   app = await launchTestApp({ args: [root], env });
@@ -46,7 +47,7 @@ async function launch() {
   });
   page = await app.firstWindow();
   page.setDefaultTimeout(6500);
-  page.on('pageerror', (err) => console.log(err.message));
+  page.on('pageerror', (err) => errors.push(err.message));
   await page.locator('.promptText [contenteditable=true]').first().click();
   await page.keyboard.insertText('[Preview](' + url + ')');
   await page.keyboard.press('Enter');
@@ -84,7 +85,7 @@ try {
   assert.equal(await app.evaluate(() => globalThis.folder), site);
   await badge().click();
   await click('Restart');
-  await page.waitForFunction(() => !document.querySelector('.serviceButtons button:disabled'));
+  await page.getByRole('button', { disabled: false, exact: true, name: 'Restart' }).waitFor();
   assert.notEqual(await pid(), first);
   // Closing the app must stop the managed process, but keep its launch settings.
   await app.close();
@@ -95,6 +96,7 @@ try {
   await badge().click();
   await click('Stop');
   await badge().getByText('Start').waitFor();
+  assert.deepEqual(errors, []);
   console.log('Local preview passed');
 } finally {
   await app?.close();

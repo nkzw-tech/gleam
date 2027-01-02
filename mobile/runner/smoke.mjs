@@ -98,10 +98,22 @@ function start() {
 }
 let host = start();
 async function ready() {
-  for (let i = 0; !(await fetch('http://127.0.0.1:5751/ready').catch(() => null))?.ok; i++) {
-    assert.ok(i < 300 && host.exitCode === null, 'host startup');
-    await wait(100);
+  const signal = AbortSignal.timeout(30_000);
+  while (!(await fetch('http://127.0.0.1:5751/ready', { signal }).catch(() => null))?.ok) {
+    assert.ok(
+      !signal.aborted && host.exitCode === null && host.signalCode === null,
+      'host startup',
+    );
+    await wait(50);
   }
+}
+async function stop() {
+  if (!host.pid || host.exitCode !== null || host.signalCode !== null) {
+    return;
+  }
+  const closed = once(host, 'close', { signal: AbortSignal.timeout(5000) });
+  process.kill(-host.pid, 'SIGTERM');
+  await closed;
 }
 /** @param {string} id @param {string} [thread] */
 function publish(id, thread) {
@@ -300,11 +312,7 @@ try {
         await wait(100);
       }
       client.close();
-      assert.ok(host.pid);
-      const exited = once(host, 'exit');
-      process.kill(-host.pid, 'SIGTERM');
-      await exited;
-      await wait(250);
+      await stop();
       host = start();
       await ready();
       client = connect();
@@ -324,13 +332,6 @@ try {
   finish.resolve(undefined);
   provider.close();
   provider.closeAllConnections();
-  try {
-    if (host.pid) {
-      process.kill(-host.pid, 'SIGTERM');
-    }
-  } catch {
-    /* Host already exited. */
-  }
-  await wait(200);
+  await stop();
   rmSync(home, { force: true, recursive: true });
 }

@@ -18,44 +18,125 @@ jobs:
     runs-on: xcode-27
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
-    timeout-minutes: 20
-    defaults:
-      run:
-        working-directory: gleam
+    timeout-minutes: 10
     steps:
-      - name: Verify the iOS toolchain
-        working-directory: .
-        run: |
-          xcodebuild -version
-          test "$(xcrun --sdk iphoneos --show-sdk-version)" = 27.3
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          path: gleam
           persist-credentials: false
-
-      - uses: voidzero-dev/setup-vp@3496cbd4e491436c9ab28d631857a07692cf5a74 # v1.23.0
+      - uses: voidzero-dev/setup-vp@3496cbd4e491436c9ab28d631857a07692cf5a74
         with:
-          working-directory: gleam
           node-version: '26'
           cache: true
           run-install: false
-
       - run: vp install --frozen-lockfile
-      - run: vp run verify:mobile
       - run: vp check
       - run: vp test run
-      - run: vp run build
+      - run: vp run verify:mobile
 
-      - name: Install the packed CLI and build its iPhone app
-        run: bash scripts/check-package.sh --ios
-
-      - name: Run hidden desktop and agent loopback tests
+  runner:
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: voidzero-dev/setup-vp@3496cbd4e491436c9ab28d631857a07692cf5a74
+        with:
+          node-version: '26'
+          cache: true
+          run-install: false
+      - run: vp install --frozen-lockfile
+      - name: Install agent CLIs
         run: |
           npm install --prefix "$RUNNER_TEMP/gleam-cli" --no-save --no-audit --no-fund @openai/codex@0.180.0 @anthropic-ai/claude-code@2.1.352
-          export PATH="$RUNNER_TEMP/gleam-cli/node_modules/.bin:$PATH"
-          codex --version
-          vp run smoke
-          cd mobile/runner
+          echo "$RUNNER_TEMP/gleam-cli/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Exercise the isolated hosted runner
+        working-directory: mobile/runner
+        run: |
           GLEAM_TEST_CLAUDE=1 node smoke.mjs
           vp build
           ../node_modules/.bin/tsrs --noEmit
+
+      - run: vp run build
+      - name: Verify agent switching, shared sessions and sidebar
+        run: node scripts/run-smoke.mjs agents
+        env:
+          GLEAM_SMOKE_JOBS: '2'
+
+  desktop:
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: voidzero-dev/setup-vp@3496cbd4e491436c9ab28d631857a07692cf5a74
+        with:
+          node-version: '26'
+          cache: true
+          run-install: false
+      - run: vp install --frozen-lockfile
+      - name: Install agent CLIs
+        run: |
+          npm install --prefix "$RUNNER_TEMP/gleam-cli" --no-save --no-audit --no-fund @openai/codex@0.180.0 @anthropic-ai/claude-code@2.1.352
+          echo "$RUNNER_TEMP/gleam-cli/node_modules/.bin" >> "$GITHUB_PATH"
+      - run: vp run build
+      - run: node scripts/run-smoke.mjs desktop
+        env:
+          GLEAM_SMOKE_JOBS: '2'
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        name: Package the tested Apple silicon app
+        run: |
+          test "$(uname -m)" = arm64
+          node scripts/package.mjs
+          ditto -c -k --keepParent out/Gleam.app out/Gleam.zip
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+          compression-level: 0
+          name: desktop-build
+          path: out/Gleam.zip
+
+  ios:
+    runs-on: xcode-27
+    timeout-minutes: 20
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: voidzero-dev/setup-vp@3496cbd4e491436c9ab28d631857a07692cf5a74
+        with:
+          node-version: '26'
+          cache: true
+          run-install: false
+      - run: vp install --frozen-lockfile
+      - name: Verify the iOS toolchain
+        id: xcode
+        run: |
+          xcodebuild -version
+          test "$(xcrun --sdk iphoneos --show-sdk-version)" = 27.3
+          echo "build=$(xcodebuild -version | awk '/Build version/ {print $3}')" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: ${{ runner.temp }}/gleam-ios
+          key: ios-v1-${{ runner.arch }}-${{ steps.xcode.outputs.build }}-${{ hashFiles('ios/**/Package.resolved', 'ios/Voice/Package.swift') }}-${{ hashFiles('ios/Gleam/**', 'ios/GleamWidgets/**', 'ios/WidgetShared/**', 'ios/Voice/Sources/**', 'ios/Gleam.xcodeproj/**', 'ios/*.plist', 'ios/*.entitlements') }}
+          restore-keys: |
+            ios-v1-${{ runner.arch }}-${{ steps.xcode.outputs.build }}-${{ hashFiles('ios/**/Package.resolved', 'ios/Voice/Package.swift') }}-
+      - name: Install the packed CLI and build its iPhone app
+        env:
+          GLEAM_IOS_CACHE: ${{ runner.temp }}/gleam-ios
+        run: bash scripts/check-package.sh --ios
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+          compression-level: 0
+          name: cli-build
+          path: out/nkzw-gleam-*.tgz

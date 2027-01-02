@@ -447,8 +447,12 @@ private enum StoreSmoke {
             let observer = GleamStore(storage: storage, observeNetwork: false)
             let thread = CommandLine.arguments[3]
             // A read-only pairing can follow this chat but can't access the other phone’s composer.
-            let draft = try? await observer.api.chat(ChatQuery(thread: thread, action: "promptDraft"))
-            precondition(draft == nil)
+            do {
+                _ = try await observer.api.chat(ChatQuery(thread: thread, action: "promptDraft"))
+                fatalError("A read-only device accessed a private draft")
+            } catch is ChatFailure {
+                // Require a matching, authenticated denial. Transport and decoding failures must fail this test.
+            }
             _ = await liveChat(thread, store: observer, observer: true)
             return
         }

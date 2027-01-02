@@ -14,6 +14,10 @@ Use the thread’s review overlay for every desktop **Expand** action. Follow `C
 
 ## Testing
 
+Start with the narrowest check that reproduces the failure. Use `vp test run <file>` for Vitest, `node --test mobile/test/<file>.test.mjs` for relay behavior and `vp run build && node scripts/<suite>.mjs` for one desktop journey. Run `vp run verify` for the combined local checks. The website, hosted runner, packed CLI and simulator walkthrough have separate checks.
+
+Assert user-visible results or durable state. Synchronize on events and observable conditions with bounded waits. Keep each desktop suite independent so it can run alongside the others.
+
 Run desktop tests and screenshots with `launchTestApp` from `scripts/test-app.mjs` and an isolated `GLEAM_DATA` directory. Keep windows hidden and non-activating. Leave the user's running app and profile alone. Use the fixture or an isolated Codex home for interactions.
 
 ## iPhone changes

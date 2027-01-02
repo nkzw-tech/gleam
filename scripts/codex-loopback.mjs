@@ -137,8 +137,9 @@ requires_openai_auth = false
 trust_level = "trusted"
 `,
   );
-  const launch = (folder, codexHome = home) =>
-    launchTestApp({
+  const errors = [];
+  const launch = async (folder, codexHome = home) => {
+    const instance = await launchTestApp({
       args: ['.'],
       cwd: root,
       env: {
@@ -149,14 +150,16 @@ trust_level = "trusted"
         PATH: process.env.PATH,
       },
     });
+    const window = await instance.firstWindow();
+    window.on('pageerror', (e) => errors.push(folder + ': ' + e.message));
+    return instance;
+  };
   app = await launch('data');
   await app.evaluate(({ dialog }, cwd) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [cwd] });
   }, cwd);
   const page = await app.firstWindow();
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  const errors = [];
-  page.on('pageerror', (e) => errors.push(e.message));
   page.setDefaultTimeout(12_000);
   const button = (name) =>
     page.getByRole('button', { exact: true, name }).filter({ visible: true }).first();
@@ -231,7 +234,6 @@ trust_level = "trusted"
   const other = await second.firstWindow();
   await other.emulateMedia({ reducedMotion: 'reduce' });
   other.setDefaultTimeout(7500);
-  other.on('pageerror', (e) => errors.push(e.message));
   await other.locator('.prose').first().waitFor();
   const unread = other.locator('.navEntry .unreadDot');
   await unread.waitFor();
@@ -321,23 +323,25 @@ trust_level = "trusted"
     async (cwd) => (await window.gleam.codex('create', { cwd })).id,
     cwd,
   );
-  const delivered = await other.evaluate(async (threadId) => {
-    const finished = Promise.withResolvers();
+  await other.evaluate(async (threadId) => {
     const stop = window.gleam.listen((event) => {
       if (event.threadId === threadId && event.type === 'completed') {
-        finished.resolve();
+        window.finishedReport = event.status;
+        stop();
       }
     });
     await window.gleam.codex('send', { text: 'Show report', threadId });
-    await finished.promise;
-    stop();
-    return (await window.gleam.codex('read', { threadId })).items;
   }, fresh);
+  await other.waitForFunction(() => window.finishedReport);
+  assert.equal(await other.evaluate(() => window.finishedReport), 'completed');
+  const delivered = await other.evaluate(
+    async (threadId) => (await window.gleam.codex('read', { threadId })).items,
+    fresh,
+  );
   assert(
     delivered.some((item) => item.type === 'assistant' && item.text.includes('[Native report]')),
     JSON.stringify(delivered),
   );
-  assert.deepEqual(errors, []);
   console.log(
     'Codex loopback passed: native app-server, new project, skills, streaming, Markdown, title, persisted history and side questions.',
   );
@@ -392,16 +396,35 @@ trust_level = "trusted"
     hold.resolve();
     await spinner.waitFor({ state: 'detached' });
     await observer.locator('.prose').first().waitFor();
+    // Only advance the observer's renderer. The real daemon, writer and HTTP
+    // server keep wall time. The observer must still fetch and display the data.
+    await observer.clock.install();
+    const pollObserver = async (target) => {
+      for (let i = 0; i < 3 && !(await target.isVisible()); i++) {
+        await observer.clock.fastForward(3600);
+        await observer.evaluate(() => new Promise(requestAnimationFrame));
+      }
+      await target.waitFor();
+    };
     const before = await observer.locator('.prose').count();
     await run(threadId, 'Running with Gleam open');
     await spinner.waitFor({ state: 'attached' });
-    await observer.locator('.mine').filter({ hasText: 'Running with Gleam open' }).waitFor();
+    await pollObserver(observer.locator('.mine').filter({ hasText: 'Running with Gleam open' }));
     hold.resolve();
     await spinner.waitFor({ state: 'detached' });
     await observer.locator('.prose').nth(before).waitFor();
     assert(requests.at(-1).includes('mockup/SKILL.md'));
+    const queuedTurn = requests.length;
     await run(threadId, 'Queue test');
-    await observer.locator('.mine').filter({ hasText: 'Queue test' }).waitFor();
+    await spinner.waitFor({ state: 'attached' });
+    // Wait until Codex has actually submitted this turn to the model and the
+    // observer has joined it before checking a cross-client queue update.
+    const deadline = Date.now() + 8000;
+    while (requests.length === queuedTurn && Date.now() < deadline) {
+      await delay(25);
+    }
+    assert(requests.at(-1).includes('Queue test'));
+    await pollObserver(observer.locator('.mine').filter({ hasText: 'Queue test' }));
     const enqueue = (key) =>
       writer.evaluate((params) => window.gleam.codex('enqueue', params), {
         clientUserMessageId: 'gleam-desktop-' + key,
@@ -409,12 +432,14 @@ trust_level = "trusted"
         threadId,
       });
     assert(await enqueue('first'));
+    const followUp = observer.locator('.queuedCard').filter({ hasText: 'Follow up' });
+    await pollObserver(followUp);
     assert(await enqueue('first'));
     const listQueue = () =>
       observer.evaluate((threadId) => window.gleam.codex('queue', { threadId }), threadId);
     const entries = await listQueue();
     assert.equal(entries.length, 1);
-    await observer.locator('.queuedCard').filter({ hasText: 'Follow up' }).waitFor();
+    assert.equal(await followUp.count(), 1);
     assert(
       await observer.evaluate((params) => window.gleam.codex('dequeue', params), {
         queuedSubmissionId: entries[0].queuedId,
@@ -586,6 +611,7 @@ trust_level = "trusted"
       'Shared Codex daemon passed: background turns, queue, phone tool delivery and desktop mockup recovery.',
     );
   }
+  assert.deepEqual(errors, []);
 } catch (error) {
   if (daemon && app) {
     console.error((await (await app.firstWindow()).locator('body').innerText()).slice(-600));

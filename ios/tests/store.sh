@@ -189,7 +189,9 @@ try {
     };
   }
   const executable = join(root, "store");
+  // Compile this single-use fixture as one module, without re-parsing every source per file.
   await run("swiftc", [
+    "-whole-module-optimization", "-Onone",
     "-swift-version", "5", "Gleam/Store/SQLite.swift", "Gleam/Store/ChatCache.swift", "Gleam/Store/GleamDatabase.swift",
     "Gleam/Store/Downloads.swift", "Gleam/Store/Models.swift", "Gleam/Store/Uploads.swift", "Gleam/Chats/ChatHomeIndex.swift",
     "Gleam/Store/GleamStore.swift", "Gleam/Chats/ChatClient.swift", "WidgetShared/WidgetEdit.swift", "Gleam/Store/Server.swift", "tests/StorageSmoke.swift", "tests/StoreSmoke.swift",

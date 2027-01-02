@@ -22,7 +22,7 @@ final class Walkthrough: XCTestCase {
     }
     @MainActor private func tap(_ name: String) {
         let b = button(name)
-        XCTAssertTrue(b.waitForExistence(timeout: 6), name)
+        XCTAssertTrue(b.exists || b.waitForExistence(timeout: 6), name)
         b.tap()
     }
 
@@ -156,7 +156,10 @@ final class Walkthrough: XCTestCase {
         app.terminate()
         app.launch()
         XCTAssertTrue(app.tabBars.buttons["Happo-one"].waitForExistence(timeout: 6))
-        sleep(2)
+        // The tab can come from disk. Opening an uncached thread requires a new authenticated request.
+        tap("Ski conditions")
+        let forecast = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Open forecast'")).firstMatch
+        XCTAssertTrue(forecast.waitForExistence(timeout: 6))
         XCTAssertFalse(button("Sign in to Cloudflare Access").exists)
     }
 
@@ -269,8 +272,8 @@ final class Walkthrough: XCTestCase {
 
     @MainActor func testPhone() {
         launch()
-        XCTAssertTrue(button("Happo-one").waitForExistence(timeout:8))
-        sleep(2)
+        XCTAssertTrue(app.tabBars.buttons["Happo-one"].waitForExistence(timeout: 8))
+        XCTAssertTrue(button("Ski conditions").waitForExistence(timeout: 8))
         capture("Home")
         XCTAssertFalse(app.buttons["Offline access"].exists)
         app.tabBars.buttons["Apps"].tap()
@@ -279,20 +282,26 @@ final class Walkthrough: XCTestCase {
         capture("Settings")
         tap("Done")
         app.tabBars.buttons["Happo-one"].tap()
+        XCTAssertTrue(app.staticTexts["Hakuba · 1,831 m"].waitForExistence(timeout: 8))
         capture("Happo")
-        XCTAssertTrue(app.staticTexts["Hakuba · 1,831 m"].waitForExistence(timeout: 2))
         app.tabBars.buttons["Chats"].tap()
         app.tabBars.buttons["Happo-one"].tap()
-        capture("Reopened")
         XCTAssertTrue(app.staticTexts["Hakuba · 1,831 m"].waitForExistence(timeout: 8))
+        capture("Reopened")
         XCTAssertFalse(app.staticTexts["Showing an earlier download"].exists)
         app.tabBars.buttons["Apps"].tap()
+        XCTAssertTrue(button("Packing").waitForExistence(timeout: 5))
         capture("Apps")
         tap("Packing")
+        XCTAssertTrue(app.staticTexts["Hakuba"].waitForExistence(timeout: 5))
+        let helmet = button("Helmet")
+        XCTAssertTrue(helmet.waitForExistence(timeout: 5))
         capture("Packing")
-        XCTAssertTrue(app.staticTexts["Hakuba"].waitForExistence(timeout:5))
-        tap("Helmet")
-        tap("Helmet")
+        let checked = helmet.isSelected
+        helmet.tap()
+        XCTAssertTrue(helmet.wait(for: \.isSelected, toEqual: !checked, timeout: 3))
+        helmet.tap()
+        XCTAssertTrue(helmet.wait(for: \.isSelected, toEqual: checked, timeout: 3))
         XCTAssertTrue(app.tabBars.buttons["Apps"].isHittable)
         let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.005, dy: 0.45))
         edge.press(forDuration: 0.06, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.45)))
@@ -413,12 +422,16 @@ final class Walkthrough: XCTestCase {
     @MainActor func testChatOptions() {
         launch()
         app.tabBars.buttons["Chats"].tap()
-        let row = button("Trip planning")
-        XCTAssertTrue(row.waitForExistence(timeout: 7))
-        row.press(forDuration: 0.8)
+        // Use the same menu through the chat title. Long-pressing a draggable
+        // row can stall XCTest for a minute while waiting for animation idle.
+        tap("Trip planning")
+        let title = app.navigationBars.buttons.matching(NSPredicate(format: "label CONTAINS 'Trip planning'")).firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        title.tap()
         XCTAssertTrue(button("Branch chat").waitForExistence(timeout: 4))
         tap("Mark as unread")
-        XCTAssertTrue(button("Unread, Trip planning").exists || button("Trip planning, Unread").waitForExistence(timeout: 4))
+        let unread = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Trip planning' AND label CONTAINS 'Unread'")).firstMatch
+        XCTAssertTrue(unread.waitForExistence(timeout: 4))
         tap("Ski conditions")
         let link = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Open forecast'")).firstMatch
         XCTAssertTrue(link.waitForExistence(timeout: 6))
@@ -1281,6 +1294,9 @@ final class Walkthrough: XCTestCase {
         tap("Archived items")
         tap("Restore")
         XCTAssertTrue(button("Restore").waitForNonExistence(timeout: 5))
+        app.navigationBars.buttons.firstMatch.tap()
+        tap("Done")
+        XCTAssertTrue(button("Packing").waitForExistence(timeout: 5))
     }
 }
 #endif

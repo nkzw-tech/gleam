@@ -13,6 +13,7 @@ import { PlusIcon } from '@phosphor-icons/react/Plus';
 import { useEffect, useState } from 'react';
 import { machineIcons, machineId, type Machine, type MachineView } from '../agent/machines.ts';
 import { targets, thisMachine, type Route } from './destinations.ts';
+import { DeviceName } from './DeviceName.tsx';
 import { DeviceIcon } from './MachineIcon.tsx';
 import { isClaude } from './models.ts';
 import { ungrouped } from './projects.ts';
@@ -43,15 +44,15 @@ function Phone({
 }) {
   return (
     <section className="machineGroup">
-      <b>Paired phones</b>
+      <b>Paired devices</b>
       <SegmentedControl
-        label="Phone access"
+        label="Device access"
         onChange={(v) => change(v as Machine['phone'])}
         options={[...phoneOptions]}
         value={value}
       />
       {value === 'control' && (
-        <p>Paired phones with control access can run commands on this workspace.</p>
+        <p>Paired devices with control access can run commands on this workspace.</p>
       )}
     </section>
   );
@@ -135,8 +136,6 @@ function MachineEditor({
   machine?: MachineView;
 }) {
   const { projects } = useWorkspace();
-  const [draft, rename] = useState<string>();
-  const name = draft ?? device.name;
   const { icon } = device;
   const agents = machine?.agents ?? [];
   const links = machine?.links ?? {};
@@ -235,25 +234,8 @@ function MachineEditor({
     <>
       <section className="machineGroup">
         <div className="machinePreview">
-          <TextField
-            aria-label="Workspace name"
-            maxLength={80}
-            onBlur={() => {
-              const next = name.trim();
-              if (next && next !== device.name) {
-                edit({ name: next });
-              }
-              rename(undefined);
-            }}
-            onChange={(e) => rename(e.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-                event.currentTarget.blur();
-              }
-            }}
-            value={name}
-          />
-          <DeviceIcon device={{ icon, name }} size={28} />
+          <DeviceName label="Workspace name" name={device.name} onSave={(name) => edit({ name })} />
+          <DeviceIcon device={{ icon, name: device.name }} size={28} />
         </div>
         <div aria-label="Workspace icon" className="machineIconTray" role="group">
           {machineIcons.map((mark) => (

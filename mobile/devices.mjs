@@ -58,13 +58,17 @@ export function decodeClaim(code, claim, origin) {
   box.setAAD(Buffer.from('gleam-pair-v1:' + origin));
   box.setAuthTag(bytes.subarray(-16));
   const message = Buffer.concat([box.update(bytes.subarray(12, -16)), box.final()]);
-  if (message.length !== 64) {
+  // A new invitation advertises support for an optional device family.
+  // Old clients still send exactly the two original 32-byte fields.
+  const family = message.subarray(64).toString('utf8');
+  if (message.length < 64 || !['', 'iPad', 'iPhone'].includes(family)) {
     throw Error('Invalid pairing request.');
   }
   return {
     check: hash(message).slice(0, 8),
+    family,
     key: message.subarray(0, 32).toString('base64'),
-    token: 'g1_' + message.subarray(32).toString('hex'),
+    token: 'g1_' + message.subarray(32, 64).toString('hex'),
   };
 }
 /** @typedef {(operation:string,id:string,mode?:string)=>Promise<any>} Manage */
@@ -78,7 +82,14 @@ export async function register(home, manage, { key, token }, mode, name, source)
   }
   const path = join(dir, id);
   const tmp = path + '.tmp';
-  const metadata = { added: Date.now(), mode, name, source };
+  const names = new Set(devices(home).map((device) => device.name));
+  const base = name.trim().slice(0, 80);
+  let candidate = base;
+  for (let i = 2; names.has(candidate); i++) {
+    const suffix = ' ' + i;
+    candidate = base.slice(0, 80 - suffix.length) + suffix;
+  }
+  const metadata = { added: Date.now(), mode, name: candidate, source };
   entry(id).setPassword(key);
   try {
     writeFileSync(tmp, JSON.stringify(metadata), { mode: 0o600 });
@@ -104,10 +115,21 @@ export async function revoke(home, manage, id) {
   unlinkSync(path);
   entry(id).deletePassword();
 }
-/** @param {string} home @param {string} origin @param {Manage} manage @param {string} action @param {string} [value] @param {string} [mode] */
-export async function pairing(home, origin, manage, action, value, mode) {
+/** @param {string} home @param {string} origin @param {Manage} manage @param {string} action @param {string} [value] @param {string} [mode] @param {string} [name] */
+export async function pairing(home, origin, manage, action, value, mode, name) {
   const file = join(home, 'invitation.json');
   if (action === 'list') {
+    return { devices: devices(home) };
+  }
+  if (action === 'rename') {
+    const device = devices(home).find((d) => d.id === value);
+    const next = name?.trim();
+    if (!device || !next || next.length > 80 || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(next)) {
+      throw Error('Choose a paired device and a name of up to 80 characters.');
+    }
+    const path = join(root(home), device.id);
+    writeFileSync(path + '.tmp', JSON.stringify({ ...device, name: next }), { mode: 0o600 });
+    renameSync(path + '.tmp', path);
     return { devices: devices(home) };
   }
   if (action === 'permissions' && value && mode) {
@@ -136,7 +158,7 @@ export async function pairing(home, origin, manage, action, value, mode) {
   if (action === 'start') {
     mkdirSync(home, { mode: 0o700, recursive: true });
     const code = randomBytes(16).toString('hex');
-    const link = 'gleam://pair?host=' + encodeURIComponent(origin) + '#' + code;
+    const link = 'gleam://pair?host=' + encodeURIComponent(origin) + '&family=1#' + code;
     const expires = Date.now() + 120_000;
     await manage('invite', hash(code));
     const tmp = file + '.' + randomBytes(8).toString('hex');
@@ -179,7 +201,7 @@ export async function pairing(home, origin, manage, action, value, mode) {
   }
   unlinkSync(file);
   await manage('cancel', id);
-  await register(home, manage, credentials, mode, 'Device · ' + check);
+  await register(home, manage, credentials, mode, credentials.family || 'Device · ' + check);
   return { devices: devices(home) };
 }
 /** @param {string} home @param {string} origin @param {Manage} manage */
@@ -229,8 +251,8 @@ export async function interactive(home, origin, manage) {
 
 // The trusted Xcode channel installs a per-device credential. Reinstalling the
 // same bundle must not invalidate offline messages sealed before the upgrade.
-/** @param {string} home @param {Manage} manage @param {string} device @param {string} [requested] */
-export async function wired(home, manage, device, requested) {
+/** @param {string} home @param {Manage} manage @param {string} device @param {string} [requested] @param {string} [name] */
+export async function wired(home, manage, device, requested, name) {
   const source = hash(device);
   const prior = devices(home).find((d) => d.source === source);
   if (prior) {
@@ -263,6 +285,13 @@ export async function wired(home, manage, device, requested) {
   }
   const key = randomBytes(32).toString('base64');
   const credentials = { key, token: 'g1_' + hash('gleam-wired-v1:' + key) };
-  await register(home, manage, credentials, mode, 'Device · ' + source.slice(0, 8), source);
+  await register(
+    home,
+    manage,
+    credentials,
+    mode,
+    name?.trim() || 'Device · ' + source.slice(0, 8),
+    source,
+  );
   return credentials;
 }

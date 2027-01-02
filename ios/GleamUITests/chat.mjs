@@ -460,7 +460,11 @@ const access = createServer((req, res) => {
   } else {
     const proxy = request(
       {
-        headers: { authorization: req.headers.authorization },
+        headers: {
+          authorization: req.headers.authorization,
+          'content-type': req.headers['content-type'] ?? '',
+          'x-gleam-context-version': req.headers['x-gleam-context-version'] ?? '',
+        },
         host: '127.0.0.1',
         method: req.method,
         path: req.url,

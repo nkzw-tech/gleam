@@ -70,6 +70,7 @@ export type Gleam = {
     action: string,
     value?: string,
     mode?: string,
+    name?: string,
   ) => Promise<{
     check?: string;
     devices?: Array<{ added: number; id: string; mode: string; name: string }>;

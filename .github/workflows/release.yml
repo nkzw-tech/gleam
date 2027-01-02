@@ -13,55 +13,27 @@ on:
         default: false
 
 permissions:
+  actions: read
   contents: read
 concurrency: gleam-release
 
 jobs:
   build:
-    runs-on: xcode-27
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.checked.outputs.run }}
+      desktop: ${{ steps.checked.outputs.desktop }}
+      cli: ${{ steps.checked.outputs.cli }}
     steps:
-      - name: Verify the iOS toolchain
-        run: |
-          xcodebuild -version
-          test "$(xcrun --sdk iphoneos --show-sdk-version)" = 27.3
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: voidzero-dev/setup-vp@3496cbd4e491436c9ab28d631857a07692cf5a74
-        with:
-          node-version: '26'
-          run-install: false
-      - name: Verify release inputs
-        if: inputs.publish
+      - name: Find verified main archives for this exact commit
+        id: checked
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          test "$GITHUB_REPOSITORY" = nkzw-tech/gleam
-          if [[ "$(gh repo view "$GITHUB_REPOSITORY" --json visibility --jq .visibility)" != PUBLIC ]]; then
-            echo "::error::Make the Gleam repository public before publishing."
-            exit 1
-          fi
-          version=$(node -p "require('./package.json').version")
-          test "$GITHUB_REF" = "refs/tags/v$version"
-          test "$(uname -m)" = arm64
-      - run: |
-          vp install --frozen-lockfile
-          vp run verify:mobile
-          vp check
-          vp test run
-          vp run build
-          node scripts/package.mjs
-          bash scripts/check-package.sh --ios
-      - run: ditto -c -k --keepParent out/Gleam.app out/Gleam.zip
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: tester-build
-          path: |
-            out/Gleam.zip
-            out/nkzw-gleam-*.tgz
-          if-no-files-found: error
+          PUBLISH: ${{ inputs.publish }}
+        run: node scripts/release-build.mjs
 
   sign:
     if: inputs.publish && inputs.target != 'cli'
@@ -77,9 +49,14 @@ jobs:
           node-version: '26'
           run-install: false
       - run: vp install --frozen-lockfile
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: tester-build
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.build.outputs.run }}
+          artifact-ids: ${{ needs.build.outputs.desktop }}
+          merge-multiple: true
       - name: Import Developer ID into a temporary keychain
         shell: bash
         env:
@@ -118,6 +95,7 @@ jobs:
         run: |
           set -euo pipefail
           ditto -x -k Gleam.zip .
+          test "$(jq -r .version Gleam.app/Contents/Resources/app/package.json)" = "${GITHUB_REF_NAME#v}"
           node --input-type=module <<'JS'
           import { sign } from '@electron/osx-sign';
           await sign({ app: 'Gleam.app', identity: process.env.APPLE_SIGNING_IDENTITY, platform: 'darwin' });
@@ -135,6 +113,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: signed-mac
+          compression-level: 0
           path: Gleam-darwin-arm64-*.zip
           if-no-files-found: error
   publish:
@@ -147,6 +126,7 @@ jobs:
     environment: npm-release
     permissions:
       contents: read
+      actions: read
       id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -159,19 +139,32 @@ jobs:
           cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: tester-build
-      - run: npm publish ./nkzw-gleam-*.tgz --access public --provenance --tag latest
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.build.outputs.run }}
+          artifact-ids: ${{ needs.build.outputs.cli }}
+          merge-multiple: true
+      - run: |
+          archive="nkzw-gleam-${GITHUB_REF_NAME#v}.tgz"
+          test "$(tar -xOf "$archive" package/package.json | jq -r '.name + "@" + .version')" = "@nkzw/gleam@${GITHUB_REF_NAME#v}"
+          npm publish "./$archive" --access public --provenance --tag latest
   desktop:
-    needs: [sign, publish]
+    needs: [build, sign, publish]
     if: >-
       !cancelled() && needs.sign.result == 'success' &&
       (inputs.target == 'desktop' || needs.publish.result == 'success')
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: write
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
+          name: signed-mac
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.build.outputs.run }}
+          artifact-ids: ${{ needs.build.outputs.cli }}
           merge-multiple: true
       - env:
           GH_TOKEN: ${{ github.token }}

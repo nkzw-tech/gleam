@@ -8,9 +8,10 @@ cd "$tmp"
 unset GLEAM_REMOTE GLEAM_HOST GLEAM_SERVER CODEX_THREAD_ID
 export GLEAM_CLI_HOME="$tmp/cli" GLEAM_VOID_HOME="$tmp/config" CODEX_HOME="$tmp/codex" GLEAM_HOME="$tmp/db"
 npm install --prefix "$tmp" --no-fund --no-audit "$archive"
+original_path=$PATH
 export PATH="$tmp/node_modules/.bin:$PATH"
 gleam --version
-GLEAM_DATA="$tmp/workspace" gleam workspace pair | grep -Eq '^Enter [0-9]{6} '
+GLEAM_DATA="$tmp/workspace" gleam workspace pair | grep -E '^Enter [0-9]{6} ' >/dev/null
 test -f "$tmp/workspace/workspaces/invite"
 # A temporary npm install can disappear before SSH starts the worker.
 worker="$GLEAM_CLI_HOME/workers/current/mobile"
@@ -18,7 +19,7 @@ test -f "$worker/claude.mjs"
 test -f "$worker/claude-plugin/.claude-plugin/plugin.json"
 test -f "$worker/../skills/mockup/SKILL.md"
 GLEAM_DATA="$tmp/workspace" node "$worker/workspaceHost.mjs" workspace serve </dev/null
-GLEAM_DATA="$tmp/workspace" gleam workspace pair | grep -Eq '^Enter [0-9]{6} '
+GLEAM_DATA="$tmp/workspace" gleam workspace pair | grep -E '^Enter [0-9]{6} ' >/dev/null
 test ! -e "$GLEAM_CLI_HOME/node_modules"
 # Exercise the packaged desktop path without installing anything on the runner.
 if [[ "$(uname -s)-$(uname -m)" == Darwin-arm64 ]]; then
@@ -101,10 +102,25 @@ JS
 node_modules/.bin/vp build
 if [[ "${1:-}" == --ios ]]; then
   cd ../ios
+  # Keep the temporary CLI bin path out of Xcode's linker inputs.
+  export PATH="$original_path"
+  derived="$tmp/build"
+  if [[ -n "${GLEAM_IOS_CACHE:-}" ]]; then
+    # Xcode keys its build graph by absolute path and input timestamps. Fresh
+    # CLI installs randomize both, so mirror only changed files at a stable path.
+    [[ "$GLEAM_IOS_CACHE" = /* ]] || { echo 'GLEAM_IOS_CACHE must be absolute' >&2; exit 1; }
+    cache="$GLEAM_IOS_CACHE/packed-iphone"
+    mkdir -p "$cache/source"
+    rsync -rc --delete ./ "$cache/source/"
+    cd "$cache/source"
+    derived="$cache/build"
+  fi
   xcodebuild -quiet -project Gleam.xcodeproj -scheme Gleam -configuration Release \
-    -destination generic/platform=iOS -derivedDataPath "$tmp/build" \
+    -destination generic/platform=iOS -derivedDataPath "$derived" \
+    -disableAutomaticPackageResolution -skipPackageUpdates \
+    COMPILER_INDEX_STORE_ENABLE=NO DEBUG_INFORMATION_FORMAT=dwarf \
     GLEAM_BUNDLE_ID=dev.gleam.personal.fixture CODE_SIGNING_ALLOWED=NO build
-  app="$tmp/build/Build/Products/Release-iphoneos/Gleam.app"
+  app="$derived/Build/Products/Release-iphoneos/Gleam.app"
   test -x "$app/Gleam"
   extension="$app/PlugIns/GleamWidgets.appex"
   test -x "$extension/GleamWidgets"

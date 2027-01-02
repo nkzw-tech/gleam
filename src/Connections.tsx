@@ -21,7 +21,7 @@ Set these Worker secrets before deploying. Keep a private copy outside the repos
 
 - Generate \`GLEAM_RUNNER_TOKEN\` and \`GLEAM_PHONE_TOKEN\` separately with \`openssl rand -hex 32\`.
 - Generate \`GLEAM_PHONE_KEY\` with \`openssl rand -base64 32\`.
-- For Claude Code, set \`GLEAM_ANTHROPIC_API_KEY\`. To start new iPhone chats with Claude, set \`GLEAM_PHONE_AGENT\` to \`claude\`.
+- For Claude Code, set \`GLEAM_ANTHROPIC_API_KEY\`. To start new mobile chats with Claude, set \`GLEAM_PHONE_AGENT\` to \`claude\`.
 
 ~~~sh
 node prepare.mjs

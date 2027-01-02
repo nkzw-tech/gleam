@@ -301,10 +301,12 @@ export function desktopCompanion(
 }
 
 // Use the installed relay's CLI and profile rather than an arbitrary binary on PATH.
-export async function mobileDevices(action: string, value?: string, mode?: string) {
+export async function mobileDevices(action: string, value?: string, mode?: string, name?: string) {
   if (
     !available() ||
-    !['list', 'start', 'poll', 'approve', 'cancel', 'remove', 'permissions'].includes(action)
+    !['list', 'start', 'poll', 'approve', 'cancel', 'remove', 'permissions', 'rename'].includes(
+      action,
+    )
   ) {
     throw Error('Install the Gleam relay first.');
   }
@@ -313,6 +315,18 @@ export async function mobileDevices(action: string, value?: string, mode?: strin
   }
   if (mode !== undefined && !['read', 'control'].includes(mode)) {
     throw Error('Invalid permissions.');
+  }
+  if (action === 'rename') {
+    if (
+      value?.length !== 64 ||
+      typeof name !== 'string' ||
+      !name.trim() ||
+      name.length > 80 ||
+      name.includes('\0')
+    ) {
+      throw Error('Choose a device and a name of up to 80 characters.');
+    }
+    return runMobileCommand(['devices', value, '--name=' + name]);
   }
   const command = action === 'list' ? ['devices'] : ['pair', '--pairing', action];
   if (value) {
