@@ -101,9 +101,13 @@ try {
   const mobileDrop = (drop) =>
     app.evaluate(
       ({ BrowserWindow, MessageChannelMain }, action) =>
-        new Promise((resolve) => {
+        new Promise((resolve, reject) => {
           const { port1, port2 } = new MessageChannelMain();
-          const timer = setTimeout(() => resolve(false), 3000);
+          // Match the desktop companion's deadline and distinguish a missing reply from a rejection.
+          const timer = setTimeout(() => {
+            port1.close();
+            reject(new Error('No mobile-drop reply within 8s for ' + JSON.stringify(action)));
+          }, 8000);
           port1.once('message', ({ data }) => {
             clearTimeout(timer);
             port1.close();
@@ -117,6 +121,7 @@ try {
   assert.equal(await mobileDrop({ before: 'example', id: 'other', type: 'project' }), true);
   await page.locator('.projectBlock:first-child[data-project-id="other"]').waitFor();
   assert.equal(await mobileDrop({ before: 'other', id: 'example', type: 'project' }), true);
+  await page.locator('.projectBlock:first-child[data-project-id="example"]').waitFor();
   assert.equal(await mobileDrop({ id: 'welcome', project: 'other', type: 'thread' }), true);
   await other.locator('.projectName small').waitFor();
   assert.equal(await mobileDrop({ id: 'welcome', project: 'example', type: 'thread' }), true);
